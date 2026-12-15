@@ -1,0 +1,728 @@
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { getAdapterMetadataById } from '../src/adapters/metadata';
+import { ACCENT_IDS, FLAVOR_IDS, PALETTES, getFlavorPalette } from '../src/shared/palette';
+import {
+  applyOledDeepening,
+  instantiateStyleBundle,
+  matchesSectionRules,
+  matchesStyleRule,
+} from '../src/shared/style-template';
+import type {
+  AccentId,
+  CompiledStyleBundle,
+  FlavorId,
+  StyleMatchRule,
+  StyleMatchRuleType,
+} from '../src/shared/types';
+
+const ROOT = process.cwd();
+const VENDOR_DIR = path.join(ROOT, 'vendor', 'catppuccin-userstyles');
+const VENDOR_LIB_DIR = path.join(VENDOR_DIR, 'lib');
+const VENDOR_STYLES_DIR = path.join(VENDOR_DIR, 'styles');
+const VENDOR_EXT_DIR = path.join(VENDOR_DIR, 'external-css');
+const GENERATED_STYLES_DIR = path.join(ROOT, 'generated', 'styles');
+const LIB_URL_PREFIX = 'https://userstyles.catppuccin.com/lib';
+
+// ---------------------------------------------------------------------------
+// Independent Local LESS Compiler Helper for Byte-for-Byte Verification
+// ---------------------------------------------------------------------------
+
+interface LessFileLoadResult {
+  contents: string;
+  filename: string;
+}
+
+interface LessFileManagerInstance {
+  supports(filename: string): boolean;
+  supportsSync(): boolean;
+  loadFile(filename: string): Promise<LessFileLoadResult>;
+}
+
+interface LessModule {
+  FileManager: new () => LessFileManagerInstance;
+  environment: { addFileManager(fm: LessFileManagerInstance): void };
+  render(
+    input: string,
+    options: {
+      filename?: string;
+      globalVars?: Record<string, string | number>;
+      compress?: boolean;
+    },
+  ): Promise<{ css: string }>;
+}
+
+interface UsercssMetaModule {
+  parse(
+    source: string,
+    options?: { allowErrors?: boolean },
+  ): {
+    metadata: {
+      vars?: Record<string, { default: string | number }>;
+    };
+  };
+}
+
+const require = createRequire(import.meta.url);
+const less = require('less') as LessModule;
+const usercssMeta = require('usercss-meta') as UsercssMetaModule;
+
+class TestLocalLibFileManager extends less.FileManager {
+  override supports(filename: string): boolean {
+    return filename.startsWith(LIB_URL_PREFIX);
+  }
+  override supportsSync(): boolean {
+    return false;
+  }
+  override async loadFile(filename: string): Promise<LessFileLoadResult> {
+    const localPath = path.join(VENDOR_LIB_DIR, filename.slice(LIB_URL_PREFIX.length));
+    const contents = await fs.promises.readFile(localPath, 'utf8');
+    return { contents, filename: localPath };
+  }
+}
+
+less.environment.addFileManager(new TestLocalLibFileManager());
+
+const externalIndex: Record<string, string> = JSON.parse(
+  fs.readFileSync(path.join(VENDOR_EXT_DIR, 'index.json'), 'utf8'),
+) as Record<string, string>;
+
+function skipQuoted(str: string, start: number): number {
+  const q = str[start];
+  let i = start + 1;
+  while (i < str.length) {
+    if (str[i] === '\\') i += 2;
+    else if (str[i] === q) return i + 1;
+    else i++;
+  }
+  return str.length;
+}
+
+function minifyExternalCss(raw: string): string {
+  let out = '';
+  let i = 0;
+  const len = raw.length;
+  while (i < len) {
+    const ch = raw[i]!;
+    const next = raw[i + 1];
+    if (ch === '/' && next === '*') {
+      const end = raw.indexOf('*/', i + 2);
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const end = skipQuoted(raw, i);
+      out += raw.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      while (i < len && /\s/.test(raw[i]!)) i++;
+      if (out.length > 0 && i < len) {
+        const prev = out[out.length - 1]!;
+        const after = raw[i]!;
+        if (!'{};:,>~+'.includes(prev) && !'{};:,>~+'.includes(after)) {
+          out += ' ';
+        }
+      }
+      continue;
+    }
+    if (ch === '}' && out.endsWith(';')) {
+      out = out.slice(0, -1);
+    }
+    out += ch;
+    i++;
+  }
+  return out.trim();
+}
+
+function parseMozDocRules(header: string): StyleMatchRule[] {
+  const rules: StyleMatchRule[] = [];
+  const fnRe = /\b(domain|url-prefix|url|regexp)\s*\(/g;
+  let match: RegExpExecArray | null;
+  while ((match = fnRe.exec(header)) !== null) {
+    const type = match[1] as StyleMatchRuleType;
+    let p = match.index + match[0].length;
+    while (p < header.length && /\s/.test(header[p]!)) p++;
+    let value = '';
+    if (header[p] === '"' || header[p] === "'") {
+      const q = header[p]!;
+      p++;
+      while (p < header.length) {
+        const c = header[p]!;
+        if (c === '\\' && p + 1 < header.length) {
+          const nxt = header[p + 1]!;
+          if (type === 'regexp') {
+            if (nxt === '\\' || nxt === q) value += nxt;
+            else value += `\\${nxt}`;
+          } else {
+            value += nxt;
+          }
+          p += 2;
+        } else if (c === q) {
+          p++;
+          break;
+        } else {
+          value += c;
+          p++;
+        }
+      }
+    } else {
+      const start = p;
+      while (p < header.length && header[p] !== ')') p++;
+      value = header.slice(start, p).trim();
+    }
+    if (value) rules.push({ type, value });
+  }
+  return rules;
+}
+
+function unwrapAndNormalizeLessCss(
+  rawCss: string,
+): Array<{ rules: StyleMatchRule[]; css: string }> {
+  const sections: Array<{ rules: StyleMatchRule[]; css: string }> = [];
+  let i = 0;
+  const len = rawCss.length;
+  let globalBuf = '';
+
+  while (i < len) {
+    const idx = rawCss.indexOf('@-moz-document', i);
+    if (idx === -1) {
+      globalBuf += rawCss.slice(i);
+      break;
+    }
+    globalBuf += rawCss.slice(i, idx);
+
+    let p = idx + '@-moz-document'.length;
+    let inS = false;
+    let inD = false;
+    while (p < len) {
+      const c = rawCss[p]!;
+      if (inS) {
+        if (c === '\\') p += 2;
+        else {
+          if (c === "'") inS = false;
+          p++;
+        }
+      } else if (inD) {
+        if (c === '\\') p += 2;
+        else {
+          if (c === '"') inD = false;
+          p++;
+        }
+      } else if (c === "'") {
+        inS = true;
+        p++;
+      } else if (c === '"') {
+        inD = true;
+        p++;
+      } else if (c === '{') {
+        break;
+      } else {
+        p++;
+      }
+    }
+
+    const header = rawCss.slice(idx + '@-moz-document'.length, p).trim();
+    const rules = parseMozDocRules(header);
+
+    let depth = 1;
+    let j = p + 1;
+    while (j < len && depth > 0) {
+      const c = rawCss[j]!;
+      if (c === '"' || c === "'") {
+        j = skipQuoted(rawCss, j);
+        continue;
+      }
+      if (c === '{') depth++;
+      else if (c === '}') depth--;
+      j++;
+    }
+    const body = rawCss.slice(p + 1, j - 1).trim();
+    if (body) sections.push({ rules, css: body });
+    i = j;
+  }
+
+  const trimmedGlobal = globalBuf.trim();
+  if (trimmedGlobal) {
+    sections.unshift({ rules: [], css: trimmedGlobal });
+  }
+
+  // Inline external @imports and fold identical prefers-color-scheme media blocks
+  return sections.map((sec) => {
+    const inlined = sec.css.replace(
+      /@import\s+(?:url\(\s*)?(["'])(https?:\/\/[^"']+)\1\s*\)?\s*;/gi,
+      (_m, _q, url: string) => {
+        const localRel = externalIndex[url];
+        if (!localRel) throw new Error(`Missing vendored external CSS for ${url}`);
+        return minifyExternalCss(
+          fs.readFileSync(path.join(VENDOR_EXT_DIR, localRel), 'utf8'),
+        );
+      },
+    );
+
+    // Fold adjacent identical @media (prefers-color-scheme: light/dark)
+    const chunks: string[] = [];
+    let pos = 0;
+    let lastEmit = 0;
+    const readMedia = (start: number) => {
+      const m = inlined
+        .slice(start, start + 48)
+        .match(/^@media\s*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)\s*\{/);
+      if (!m) return null;
+      const bodyStart = start + m[0].length;
+      let d = 1;
+      let k = bodyStart;
+      while (k < inlined.length && d > 0) {
+        const ch = inlined[k]!;
+        if (ch === '"' || ch === "'") {
+          k = skipQuoted(inlined, k);
+          continue;
+        }
+        if (ch === '{') d++;
+        else if (ch === '}') d--;
+        k++;
+      }
+      if (d !== 0) return null;
+      return { scheme: m[1]!, body: inlined.slice(bodyStart, k - 1), end: k };
+    };
+
+    while (pos < inlined.length) {
+      const next = inlined.indexOf('@media', pos);
+      if (next === -1) break;
+      const first = readMedia(next);
+      if (first) {
+        let p2 = first.end;
+        while (p2 < inlined.length && /\s/.test(inlined[p2]!)) p2++;
+        const second = readMedia(p2);
+        if (second && second.scheme !== first.scheme && first.body === second.body) {
+          chunks.push(inlined.slice(lastEmit, next), first.body);
+          lastEmit = second.end;
+          pos = second.end;
+          continue;
+        }
+      }
+      pos = next + 6;
+    }
+    const folded = lastEmit === 0 ? inlined : chunks.concat(inlined.slice(lastEmit)).join('');
+    return { rules: sec.rules, css: folded };
+  });
+}
+
+async function compileFreshUpstream(
+  slug: string,
+  flavor: FlavorId,
+  accent: AccentId,
+  url: string,
+  hostname: string,
+): Promise<string> {
+  const lessPath = path.join(VENDOR_STYLES_DIR, slug, 'catppuccin.user.less');
+  const lessRaw = fs.readFileSync(lessPath, 'utf8').replaceAll('\r\n', '\n');
+  const { metadata } = usercssMeta.parse(lessRaw, { allowErrors: true });
+  const defaultVars: Record<string, string | number> = {};
+  for (const [k, v] of Object.entries(metadata.vars ?? {})) {
+    defaultVars[k] = v.default;
+  }
+
+  const out = await less.render(lessRaw, {
+    filename: lessPath,
+    globalVars: {
+      ...defaultVars,
+      lightFlavor: flavor,
+      darkFlavor: flavor,
+      accentColor: accent,
+    },
+    compress: true,
+  });
+
+  const sections = unwrapAndNormalizeLessCss(out.css);
+  return sections
+    .filter((s) => matchesSectionRules(s.rules, url, hostname))
+    .map((s) => s.css)
+    .join('\n');
+}
+
+function readBundle(id: string): CompiledStyleBundle {
+  return JSON.parse(
+    fs.readFileSync(path.join(GENERATED_STYLES_DIR, `${id}.json`), 'utf8'),
+  ) as CompiledStyleBundle;
+}
+
+describe('Upstream style-template rule matching', () => {
+  it('evaluates domain, url-prefix, url, regexp, and empty rule lists accurately', () => {
+    expect(
+      matchesStyleRule({ type: 'domain', value: 'github.com' }, 'https://github.com/a', 'github.com'),
+    ).toBe(true);
+    expect(
+      matchesStyleRule(
+        { type: 'domain', value: 'github.com' },
+        'https://gist.github.com/a',
+        'gist.github.com',
+      ),
+    ).toBe(true);
+    expect(
+      matchesStyleRule(
+        { type: 'domain', value: 'github.com' },
+        'https://mygithub.com/a',
+        'mygithub.com',
+      ),
+    ).toBe(false);
+
+    expect(
+      matchesStyleRule(
+        { type: 'url-prefix', value: 'https://viewscreen.githubusercontent.com/markdown/mermaid' },
+        'https://viewscreen.githubusercontent.com/markdown/mermaid?color_mode=dark',
+        'viewscreen.githubusercontent.com',
+      ),
+    ).toBe(true);
+
+    expect(
+      matchesStyleRule(
+        { type: 'url', value: 'https://example.com/exact' },
+        'https://example.com/exact',
+        'example.com',
+      ),
+    ).toBe(true);
+    expect(
+      matchesStyleRule(
+        { type: 'url', value: 'https://example.com/exact' },
+        'https://example.com/exact/extra',
+        'example.com',
+      ),
+    ).toBe(false);
+
+    expect(
+      matchesStyleRule(
+        { type: 'regexp', value: 'https?://(www\\.)?google\\.co\\.[a-z]{2}/.*' },
+        'https://www.google.co.uk/search?q=catppuccin',
+        'www.google.co.uk',
+      ),
+    ).toBe(true);
+    expect(
+      matchesStyleRule({ type: 'regexp', value: '[invalid((' }, 'https://example.com/', 'example.com'),
+    ).toBe(false);
+
+    expect(matchesSectionRules([], 'https://any.example/', 'any.example')).toBe(true);
+  });
+});
+
+describe('Upstream compiled bundles structural audit (all 128 bundles)', () => {
+  it('parses all 128 bundles cleanly with 0 leaked @-moz-document, 0 remote @import, and complete 4x14 slot coverage', () => {
+    const files = fs
+      .readdirSync(GENERATED_STYLES_DIR)
+      .filter((f) => f.endsWith('.json'))
+      .sort();
+
+    expect(files).toHaveLength(128);
+
+    // Excluded broken/dangerous upstream styles must NEVER be compiled
+    for (const excluded of [
+      'lingva',
+      'perplexity',
+      'stylus',
+      'boringproxy',
+      'openmediavault',
+      'homepage',
+      'microsoft-word',
+      'shinigami-eyes',
+      'indie-wiki-buddy',
+    ]) {
+      expect(files).not.toContain(`${excluded}.json`);
+    }
+
+    for (const file of files) {
+      const bundle = JSON.parse(
+        fs.readFileSync(path.join(GENERATED_STYLES_DIR, file), 'utf8'),
+      ) as CompiledStyleBundle;
+
+      expect(bundle.version, file).toBe(1);
+      expect(bundle.id, file).toBe(file.slice(0, -5));
+      expect(bundle.groups.length, file).toBeGreaterThan(0);
+
+      for (const flavor of FLAVOR_IDS) {
+        const gIdx = bundle.flavorGroup[flavor];
+        expect(typeof gIdx, `${file}: flavorGroup[${flavor}]`).toBe('number');
+        const group = bundle.groups[gIdx]!;
+        expect(group, `${file}: group ${gIdx}`).toBeDefined();
+        expect(group.flavorSlots[flavor]?.length, `${file}: flavorSlots[${flavor}]`).toBe(
+          group.flavorSlotCount,
+        );
+        const accentMap = group.accentSlots[flavor];
+        expect(accentMap, `${file}: accentSlots[${flavor}]`).toBeDefined();
+        for (const accent of ACCENT_IDS) {
+          expect(Array.isArray(accentMap?.[accent]), `${file}: ${flavor}/${accent}`).toBe(true);
+        }
+      }
+
+      for (const group of bundle.groups) {
+        expect(group.sections.length, file).toBeGreaterThan(0);
+        for (const sec of group.sections) {
+          expect(sec.template, `${file}: leaked @-moz-document`).not.toContain('@-moz-document');
+          expect(sec.template, `${file}: leaked remote @import`).not.toMatch(
+            /@import\s+(?:url\()?["']?https?:/i,
+          );
+          for (const rule of sec.rules) {
+            if (rule.type === 'regexp') {
+              expect(() => new RegExp(`^(?:${rule.value})$`), `${file}: regex ${rule.value}`).not.toThrow();
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('verifies YouTube PR #2341 + 2026 v2_0 Fix covers color-version tokens, wordmark SVG, feed nudge, drawer, channel metadata, watch rail, comments, expand button, and wash lights', () => {
+    const meta = getAdapterMetadataById('youtube');
+    expect(meta?.upstreamRef).toBe('PR #2341 + 2026 v2_0 Fix');
+
+    const ytBundle = readBundle('youtube');
+    const mochaCss = instantiateStyleBundle(
+      ytBundle,
+      'mocha',
+      'mauve',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      'www.youtube.com',
+    );
+    const latteCss = instantiateStyleBundle(
+      ytBundle,
+      'latte',
+      'blue',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      'www.youtube.com',
+    );
+
+    expect(mochaCss.length).toBeGreaterThan(150_000);
+    expect(latteCss.length).toBeGreaterThan(150_000);
+
+    // 2026 YouTube color-version="v2_0" baseline & decoded --t[16-hex] tokens (both :root[dark] & :root:not([dark]))
+    expect(mochaCss).toContain(':root[dark]');
+    expect(mochaCss).toContain(':root:not([dark])');
+    expect(mochaCss).toContain('[color-version]');
+    expect(mochaCss).toContain('--yt-sys-color-baseline--base-background:#1e1e2e !important');
+    expect(mochaCss).toContain('--yt-sys-color-baseline--text-primary:#cdd6f4 !important');
+    expect(mochaCss).toContain('--yt-sys-color-baseline--call-to-action:#cba6f7 !important');
+    expect(mochaCss).toContain('--tffc2fd3a644f6275:#cdd6f4 !important');
+    expect(mochaCss).toContain('--t3e41d7b17b187f69:#1e1e2e !important');
+
+    expect(latteCss).toContain('--yt-sys-color-baseline--base-background:#eff1f5 !important');
+    expect(latteCss).toContain('--yt-sys-color-baseline--text-primary:#4c4f69 !important');
+    expect(latteCss).toContain('--yt-sys-color-baseline--call-to-action:#1e66f5 !important');
+    expect(latteCss).toContain('--tffc2fd3a644f6275:#4c4f69 !important');
+    expect(latteCss).toContain('--t3e41d7b17b187f69:#eff1f5 !important');
+
+    // Bug 1: Wordmark SVG stroke:none & fill:@text, and NO global --iron-icon-stroke-color on root
+    expect(mochaCss).toContain('#youtube-paths path');
+    expect(mochaCss).toContain('stroke:none !important');
+    expect(mochaCss).not.toContain('--iron-icon-stroke-color:#cdd6f4 !important');
+
+    // Bug 2: Feed Nudge Card
+    expect(mochaCss).toContain('ytd-feed-nudge-renderer #content-wrapper.ytd-feed-nudge-renderer');
+    expect(mochaCss).toContain('ytd-feed-nudge-renderer #title-container.ytd-feed-nudge-renderer');
+
+    // Bug 3: Channel Header Metadata
+    expect(mochaCss).toContain('yt-page-header-view-model');
+    expect(mochaCss).toContain('yt-content-metadata-view-model');
+
+    // Bug 4: Comments "Sort by", author handle, & 2026 Watch right rail
+    expect(mochaCss).toContain('yt-dropdown-menu #icon-label.yt-dropdown-menu');
+    expect(mochaCss).toContain('#author-text.yt-simple-endpoint.ytd-comment-view-model');
+    expect(mochaCss).toContain('ytd-author-comment-badge-renderer');
+    expect(mochaCss).toContain('.ytSideRailViewModelCollapsedContainer');
+    expect(mochaCss).toContain('.ytSpecButtonShapeWithLabelLabel');
+
+    // Bug 5: Description "more" / "Show less" button
+    expect(mochaCss).toContain('tp-yt-paper-button#expand.ytd-text-inline-expander');
+    expect(latteCss).toContain('--ytd-text-inline-expander-button-color:#4c4f69 !important');
+
+    // Bug 6: Slide-Out Guide Drawer
+    expect(mochaCss).toContain('tp-yt-app-drawer #contentContainer.tp-yt-app-drawer');
+    expect(mochaCss).toContain('--app-drawer-content-container-background-color:#1e1e2e !important');
+    expect(latteCss).toContain('--app-drawer-content-container-background-color:#eff1f5 !important');
+
+    // Bug 7: White Wash Overlays zeroed
+    expect(mochaCss).toContain('.contribYtLightShapeStaticWashLight');
+    expect(mochaCss).toMatch(/\.contribYtLightShapeStaticWashLight[^{]*\{background:transparent !important\}/);
+  });
+
+  it('verifies Gmail GM3 Fix bundle covers GM3/DT tokens, unread/read/selected rows, reading pane media/newsletter safety, and Compose modal', () => {
+    const meta = getAdapterMetadataById('gmail');
+    expect(meta?.upstreamRef).toBe('GM3 Fix');
+    expect(meta?.caveat).toBeUndefined();
+
+    const gmailBundle = readBundle('gmail');
+    const url = 'https://mail.google.com/mail/u/0/#inbox';
+    const mochaCss = instantiateStyleBundle(gmailBundle, 'mocha', 'mauve', url, 'mail.google.com');
+    const latteCss = instantiateStyleBundle(gmailBundle, 'latte', 'blue', url, 'mail.google.com');
+
+    expect(mochaCss.length).toBeGreaterThan(25_000);
+    expect(latteCss.length).toBeGreaterThan(25_000);
+
+    // Modern GM3 & Workspace DT tokens with !important
+    expect(mochaCss).toContain('--gm3-sys-color-background:#1e1e2e !important');
+    expect(mochaCss).toContain('--gm3-sys-color-primary:#cba6f7 !important');
+    expect(mochaCss).toContain('--gm3-sys-color-on-primary:#11111b !important');
+    expect(mochaCss).toContain('--dt-surface:#1e1e2e !important');
+
+    expect(latteCss).toContain('--gm3-sys-color-background:#eff1f5 !important');
+    expect(latteCss).toContain('--gm3-sys-color-primary:#1e66f5 !important');
+    expect(latteCss).toContain('--gm3-sys-color-on-primary:#eff1f5 !important');
+
+    // Unread (.zE), Read (.yO), Selected (.x7), Reading pane (.a3s), Compose Send (.aoO.T-I-atl)
+    expect(mochaCss).toContain('tr.zA.zE');
+    expect(mochaCss).toContain('tr.zA.yO');
+    expect(mochaCss).toContain('tr.zA.x7');
+    expect(mochaCss).toContain('.a3s');
+    expect(mochaCss).toContain('.aoO.T-I-atl');
+
+    // Embedded email media safety & dark-mode white newsletter legibility (#4c4f69 ink)
+    expect(mochaCss).toMatch(/\.a3s[^}]*img[^}]*filter:none\s*!important/);
+    expect(mochaCss).toContain('#4c4f69');
+  });
+
+  it('verifies OLED crust deepening deepens dark base/mantle/crust cleanly without corrupting non-palette tokens', () => {
+    const ghBundle = readBundle('github');
+    const url = 'https://github.com/catppuccin/userstyles';
+
+    const stdMocha = instantiateStyleBundle(ghBundle, 'mocha', 'mauve', url, 'github.com', false);
+    const oledMocha = instantiateStyleBundle(ghBundle, 'mocha', 'mauve', url, 'github.com', true);
+    const oledPalette = getFlavorPalette('mocha', true);
+
+    expect(oledMocha).not.toBe(stdMocha);
+    expect(oledMocha).toContain(oledPalette.colors.crust.hex);
+    expect(oledMocha).toContain(oledPalette.colors.mantle.hex);
+    expect(oledMocha).toContain(oledPalette.colors.base.hex);
+    // Standard mocha text & mauve accent must remain intact
+    expect(oledMocha).toContain(PALETTES.mocha.colors.text.hex);
+    expect(oledMocha).toContain(PALETTES.mocha.colors.mauve.hex);
+
+    // OLED deepening on Latte must be a strict byte-for-byte no-op
+    const stdLatte = instantiateStyleBundle(ghBundle, 'latte', 'blue', url, 'github.com', false);
+    const oledLatte = instantiateStyleBundle(ghBundle, 'latte', 'blue', url, 'github.com', true);
+    expect(oledLatte).toBe(stdLatte);
+
+    // Unit check: does not corrupt 8-digit hex suffixes or non-palette hexes
+    const sample = 'a{color:#cba6f7;background:#11111b;border:#1e1e2e80;box-shadow:0 0 0 rgb(24, 24, 37)}';
+    const deepened = applyOledDeepening(sample, 'mocha');
+    expect(deepened).toBe(
+      'a{color:#cba6f7;background:#000000;border:#09090f80;box-shadow:0 0 0 rgb(5, 5, 8)}',
+    );
+  });
+});
+
+describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () => {
+  const KEY_STYLES: ReadonlyArray<{
+    readonly bundleId: string;
+    readonly vendorSlug: string;
+    readonly url: string;
+    readonly flavors: readonly FlavorId[];
+    readonly accents: readonly AccentId[];
+  }> = [
+    {
+      bundleId: 'youtube',
+      vendorSlug: 'youtube',
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      flavors: ['latte', 'frappe', 'macchiato', 'mocha'],
+      accents: ['mauve', 'blue', 'red'],
+    },
+    {
+      bundleId: 'github',
+      vendorSlug: 'github',
+      url: 'https://github.com/catppuccin/userstyles',
+      flavors: ['latte', 'frappe', 'macchiato', 'mocha'],
+      accents: ['mauve', 'blue', 'peach'],
+    },
+    {
+      bundleId: 'reddit',
+      vendorSlug: 'reddit',
+      url: 'https://www.reddit.com/r/unixporn/',
+      flavors: ['latte', 'mocha'],
+      accents: ['mauve', 'peach'],
+    },
+    {
+      bundleId: 'wikipedia',
+      vendorSlug: 'wikipedia',
+      url: 'https://en.wikipedia.org/wiki/Catppuccin',
+      flavors: ['latte', 'mocha'],
+      accents: ['mauve', 'sapphire'],
+    },
+    {
+      bundleId: 'chatgpt',
+      vendorSlug: 'chatgpt',
+      url: 'https://chatgpt.com/',
+      flavors: ['latte', 'mocha'],
+      accents: ['mauve', 'teal'],
+    },
+    {
+      bundleId: 'twitter',
+      vendorSlug: 'twitter',
+      url: 'https://x.com/home',
+      flavors: ['latte', 'mocha'],
+      accents: ['mauve', 'sky'],
+    },
+    {
+      bundleId: 'twitch',
+      vendorSlug: 'twitch',
+      url: 'https://www.twitch.tv/directory',
+      flavors: ['latte', 'mocha'],
+      accents: ['mauve', 'lavender'],
+    },
+    {
+      bundleId: 'seventv-twitch',
+      vendorSlug: 'seventv',
+      url: 'https://www.twitch.tv/directory',
+      flavors: ['latte', 'mocha'],
+      accents: ['mauve', 'blue'],
+    },
+    {
+      bundleId: 'google',
+      vendorSlug: 'google',
+      url: 'https://www.google.com/search?q=catppuccin',
+      flavors: ['latte', 'mocha'],
+      accents: ['mauve', 'blue'],
+    },
+    {
+      bundleId: 'gmail',
+      vendorSlug: 'gmail',
+      url: 'https://mail.google.com/mail/u/0/#inbox',
+      flavors: ['latte', 'frappe', 'macchiato', 'mocha'],
+      accents: ['mauve', 'blue', 'peach'],
+    },
+  ];
+
+  it('matches fresh less.render() 100.000% byte-for-byte on youtube (PR #2341 + 2026 v2_0 Fix), github, reddit, wikipedia, chatgpt, twitter, twitch, seventv-twitch, google, and gmail (GM3 Fix)', async () => {
+    for (const target of KEY_STYLES) {
+      const bundle = readBundle(target.bundleId);
+      const hostname = new URL(target.url).hostname;
+
+      for (const flavor of target.flavors) {
+        for (const accent of target.accents) {
+          const expected = await compileFreshUpstream(
+            target.vendorSlug,
+            flavor,
+            accent,
+            target.url,
+            hostname,
+          );
+          const actual = instantiateStyleBundle(
+            bundle,
+            flavor,
+            accent,
+            target.url,
+            hostname,
+            false,
+          );
+
+          expect(actual.length, `${target.bundleId} (${flavor}/${accent}) non-empty`).toBeGreaterThan(
+            100,
+          );
+          expect(
+            actual,
+            `${target.bundleId} (${flavor}/${accent}) must match fresh less.render() byte-for-byte`,
+          ).toBe(expected);
+        }
+      }
+    }
+  }, 60_000);
+});

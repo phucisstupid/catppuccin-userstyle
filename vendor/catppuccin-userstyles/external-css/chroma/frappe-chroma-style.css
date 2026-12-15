@@ -1,0 +1,263 @@
+.chroma {
+  color: #c6d0f5;
+  background-color: #303446;
+}
+.chroma .cl {
+  color: #c6d0f5;
+}
+.chroma .err {
+  color: #e78284;
+}
+.chroma .x {
+  color: #c6d0f5;
+}
+.chroma .hl {
+  background-color: #51576d;
+}
+.chroma .lnt {
+  color: #838ba7;
+}
+.chroma .ln {
+  color: #838ba7;
+}
+.chroma .k {
+  color: #ca9ee6;
+}
+.chroma .kr {
+  color: #ca9ee6;
+}
+.chroma .kp {
+  color: #f4b8e4;
+}
+.chroma .kc {
+  color: #ca9ee6;
+}
+.chroma .kd {
+  color: #e78284;
+  font-style: italic;
+}
+.chroma .kn {
+  color: #ca9ee6;
+}
+.chroma .kt {
+  color: #e5c890;
+}
+.chroma .n {
+  color: #c6d0f5;
+}
+.chroma .nc {
+  color: #e5c890;
+}
+.chroma .no {
+  color: #c6d0f5;
+}
+.chroma .nd {
+  color: #c6d0f5;
+  font-weight: bold;
+}
+.chroma .ni {
+  color: #c6d0f5;
+}
+.chroma .ne {
+  color: #e5c890;
+}
+.chroma .nf {
+  color: #8caaee;
+}
+.chroma .fm {
+  color: #8caaee;
+}
+.chroma .nl {
+  color: #81c8be;
+  font-style: italic;
+}
+.chroma .nn {
+  color: #c6d0f5;
+}
+.chroma .py {
+  color: #ef9f76;
+}
+.chroma .nt {
+  color: #8caaee;
+}
+.chroma .nv {
+  color: #c6d0f5;
+  font-style: italic;
+}
+.chroma .vc {
+  color: #e5c890;
+  font-style: italic;
+}
+.chroma .vg {
+  color: #c6d0f5;
+  font-style: italic;
+}
+.chroma .vi {
+  color: #c6d0f5;
+  font-style: italic;
+}
+.chroma .vm {
+  color: #f2d5cf;
+}
+.chroma .na {
+  color: #a6d189;
+}
+.chroma .nb {
+  color: #e78284;
+  font-style: italic;
+}
+.chroma .bp {
+  color: #e78284;
+}
+.chroma .nx {
+  color: #c6d0f5;
+}
+.chroma .l {
+  color: #c6d0f5;
+}
+.chroma .ld {
+  color: #c6d0f5;
+}
+.chroma .s {
+  color: #a6d189;
+}
+.chroma .sc {
+  color: #a6d189;
+}
+.chroma .s1 {
+  color: #a6d189;
+}
+.chroma .s2 {
+  color: #a6d189;
+}
+.chroma .sb {
+  color: #a6d189;
+}
+.chroma .sx {
+  color: #a6d189;
+}
+.chroma .ss {
+  color: #a6d189;
+}
+.chroma .si {
+  color: #a6d189;
+}
+.chroma .sa {
+  color: #e78284;
+}
+.chroma .dl {
+  color: #8caaee;
+}
+.chroma .se {
+  color: #f4b8e4;
+}
+.chroma .sr {
+  color: #f4b8e4;
+}
+.chroma .sd {
+  color: #a6d189;
+}
+.chroma .sh {
+  color: #a6d189;
+}
+.chroma .m {
+  color: #ef9f76;
+}
+.chroma .mb {
+  color: #ef9f76;
+}
+.chroma .mh {
+  color: #ef9f76;
+}
+.chroma .mi {
+  color: #ef9f76;
+}
+.chroma .mf {
+  color: #ef9f76;
+}
+.chroma .il {
+  color: #ef9f76;
+}
+.chroma .mo {
+  color: #ef9f76;
+}
+.chroma .o {
+  color: #99d1db;
+  font-weight: bold;
+}
+.chroma .ow {
+  color: #ca9ee6;
+  font-weight: bold;
+}
+.chroma .c {
+  color: #949cbb;
+  font-style: italic;
+}
+.chroma .c1 {
+  color: #949cbb;
+  font-style: italic;
+}
+.chroma .cm {
+  color: #949cbb;
+  font-style: italic;
+}
+.chroma .cs {
+  color: #949cbb;
+  font-style: italic;
+}
+.chroma .ch {
+  color: #949cbb;
+  font-style: italic;
+}
+.chroma .cp {
+  color: #f4b8e4;
+  font-style: italic;
+}
+.chroma .cpf {
+  color: #f4b8e4;
+  font-weight: bold;
+}
+.chroma .g {
+  color: #c6d0f5;
+}
+.chroma .gi {
+  color: #a6d189;
+  background-color: #414559;
+}
+.chroma .gd {
+  color: #e78284;
+  background-color: #414559;
+}
+.chroma .ge {
+  color: #c6d0f5;
+  font-style: italic;
+}
+.chroma .gs {
+  color: #c6d0f5;
+  font-weight: bold;
+}
+.chroma .gl {
+  color: #c6d0f5;
+  text-decoration: underline;
+}
+.chroma .gh {
+  color: #ef9f76;
+  font-weight: bold;
+}
+.chroma .gu {
+  color: #ef9f76;
+  font-weight: bold;
+}
+.chroma .go {
+  color: #c6d0f5;
+}
+.chroma .gp {
+  color: #c6d0f5;
+}
+.chroma .gr {
+  color: #e78284;
+}
+.chroma .gt {
+  color: #e78284;
+}
+

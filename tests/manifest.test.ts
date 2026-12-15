@@ -1,0 +1,216 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const ROOT = process.cwd();
+const CHROME_DIST = path.join(ROOT, 'dist', 'chrome');
+const FIREFOX_DIST = path.join(ROOT, 'dist', 'firefox');
+const GENERATED_STYLES_DIR = path.join(ROOT, 'generated', 'styles');
+
+interface ManifestShape {
+  manifest_version: number;
+  name: string;
+  version: string;
+  description: string;
+  icons: Record<string, string>;
+  action: {
+    default_popup?: string;
+    default_title?: string;
+    default_icon?: Record<string, string>;
+  };
+  options_ui?: {
+    page: string;
+    open_in_tab?: boolean;
+  };
+  permissions?: string[];
+  host_permissions?: string[];
+  web_accessible_resources?: unknown[];
+  content_scripts?: Array<{
+    matches: string[];
+    js?: string[];
+    run_at?: string;
+    all_frames?: boolean;
+  }>;
+  commands?: Record<string, { suggested_key?: Record<string, string>; description?: string }>;
+  background?: {
+    service_worker?: string;
+    scripts?: string[];
+    type?: string;
+  };
+  minimum_chrome_version?: string;
+  browser_specific_settings?: {
+    gecko?: {
+      id?: string;
+      strict_min_version?: string;
+      data_collection_permissions?: {
+        required?: string[];
+      };
+    };
+  };
+}
+
+function readJson<T>(filePath: string): T {
+  return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+
+function assertPngValid(absPath: string): void {
+  expect(fs.existsSync(absPath), `Expected icon file to exist: ${absPath}`).toBe(true);
+  const buf = fs.readFileSync(absPath);
+  expect(buf.byteLength).toBeGreaterThan(64);
+  expect(buf.subarray(0, 8).equals(PNG_SIGNATURE)).toBe(true);
+}
+
+describe('MV3 built manifests (Chrome & Firefox)', () => {
+  const pkg = readJson<{ version: string }>(path.join(ROOT, 'package.json'));
+  const chromeManifestPath = path.join(CHROME_DIST, 'manifest.json');
+  const firefoxManifestPath = path.join(FIREFOX_DIST, 'manifest.json');
+
+  it('produces built manifest.json files for both Chrome and Firefox', () => {
+    expect(fs.existsSync(chromeManifestPath)).toBe(true);
+    expect(fs.existsSync(firefoxManifestPath)).toBe(true);
+  });
+
+  it('satisfies shared MV3 manifest requirements (all_frames: true, no styles/* in web_accessible_resources)', () => {
+    for (const [browser, distDir, manifestPath] of [
+      ['chrome', CHROME_DIST, chromeManifestPath],
+      ['firefox', FIREFOX_DIST, firefoxManifestPath],
+    ] as const) {
+      const m = readJson<ManifestShape>(manifestPath);
+
+      expect(m.manifest_version, `${browser} manifest_version`).toBe(3);
+      expect(m.version, `${browser} version matches package.json`).toBe(pkg.version);
+      expect(m.name).toBeTruthy();
+      expect(m.description).toBeTruthy();
+
+      expect(m.permissions).toEqual(expect.arrayContaining(['storage', 'scripting', 'activeTab']));
+      expect(m.host_permissions).toEqual(
+        expect.arrayContaining(['http://*/*', 'https://*/*']),
+      );
+
+      // Zero-FOUC content script configuration with iframe support for curated embeds (e.g. GitHub Mermaid)
+      expect(m.content_scripts).toBeDefined();
+      expect(m.content_scripts?.length).toBe(1);
+      const cs = m.content_scripts![0]!;
+      expect(cs.run_at).toBe('document_start');
+      expect(cs.js).toEqual(['content.js']);
+      expect(cs.all_frames).toBe(true);
+      expect(cs.matches).toEqual(expect.arrayContaining(['http://*/*', 'https://*/*']));
+
+      // Anti-fingerprinting: styles/* must NEVER be exposed in web_accessible_resources
+      const warJson = JSON.stringify(m.web_accessible_resources ?? []);
+      expect(warJson, `${browser}: styles/* must not be web_accessible`).not.toContain('styles');
+
+      // Action popup, options UI, and keyboard command
+      expect(m.action.default_popup).toBe('ui/popup/popup.html');
+      expect(m.options_ui?.page).toBe('ui/options/options.html');
+      expect(m.commands?.['toggle-site']).toBeDefined();
+
+      // Verify all icon PNGs exist in dist and have valid PNG signatures
+      for (const size of ['16', '32', '48', '128']) {
+        const iconRel = m.icons[size];
+        expect(iconRel, `${browser} icon ${size}`).toBeTruthy();
+        assertPngValid(path.join(distDir, iconRel!));
+        expect(m.action.default_icon?.[size]).toBe(iconRel);
+      }
+    }
+  });
+
+  it('enforces Chrome MV3 service_worker compliance with zero Firefox-only fields', () => {
+    const chrome = readJson<ManifestShape>(chromeManifestPath);
+
+    expect(chrome.background?.service_worker).toBe('background.js');
+    expect(chrome.background?.scripts).toBeUndefined();
+    expect(chrome.browser_specific_settings).toBeUndefined();
+    expect(chrome.minimum_chrome_version).toBeTruthy();
+
+    const bgPath = path.join(CHROME_DIST, chrome.background!.service_worker!);
+    expect(fs.existsSync(bgPath)).toBe(true);
+    expect(fs.statSync(bgPath).size).toBeGreaterThan(100);
+  });
+
+  it('enforces Firefox MV3 background.scripts and gecko/AMO compliance', () => {
+    const firefox = readJson<ManifestShape>(firefoxManifestPath);
+
+    expect(firefox.background?.scripts).toEqual(['background.js']);
+    expect(firefox.background?.service_worker).toBeUndefined();
+
+    const gecko = firefox.browser_specific_settings?.gecko;
+    expect(gecko).toBeDefined();
+    expect(gecko?.id).toMatch(/^[^@\s]+@[^@\s]+\.[^@\s]+$/);
+    expect(parseFloat(gecko?.strict_min_version ?? '0')).toBeGreaterThanOrEqual(109.0);
+    expect(gecko?.data_collection_permissions?.required).toEqual(['none']);
+
+    for (const script of firefox.background!.scripts!) {
+      const scriptPath = path.join(FIREFOX_DIST, script);
+      expect(fs.existsSync(scriptPath)).toBe(true);
+      expect(fs.statSync(scriptPath).size).toBeGreaterThan(100);
+    }
+  });
+
+  it('verifies ALL built content, popup, options, shared UI artifacts, all 128 styles/*.json bundles, and MV3 CSP', () => {
+    const expectedBundles = fs
+      .readdirSync(GENERATED_STYLES_DIR)
+      .filter((f) => f.endsWith('.json'))
+      .sort();
+    expect(expectedBundles).toHaveLength(128);
+
+    for (const [browser, distDir] of [
+      ['chrome', CHROME_DIST],
+      ['firefox', FIREFOX_DIST],
+    ] as const) {
+      const m = readJson<ManifestShape>(path.join(distDir, 'manifest.json'));
+
+      const contentJs = path.join(distDir, m.content_scripts![0]!.js![0]!);
+      expect(fs.existsSync(contentJs), `[${browser}] Missing ${contentJs}`).toBe(true);
+      expect(fs.statSync(contentJs).size).toBeGreaterThan(100);
+
+      const popupHtml = path.join(distDir, m.action.default_popup!);
+      expect(fs.existsSync(popupHtml), `[${browser}] Missing ${popupHtml}`).toBe(true);
+      expect(fs.existsSync(path.join(path.dirname(popupHtml), 'popup.js'))).toBe(true);
+      expect(fs.existsSync(path.join(path.dirname(popupHtml), 'popup.css'))).toBe(true);
+
+      const optionsHtml = path.join(distDir, m.options_ui!.page);
+      expect(fs.existsSync(optionsHtml), `[${browser}] Missing ${optionsHtml}`).toBe(true);
+      expect(fs.existsSync(path.join(path.dirname(optionsHtml), 'options.js'))).toBe(true);
+      expect(fs.existsSync(path.join(path.dirname(optionsHtml), 'options.css'))).toBe(true);
+
+      const sharedThemeCss = path.join(distDir, 'ui', 'shared', 'theme.css');
+      expect(fs.existsSync(sharedThemeCss), `[${browser}] Missing ${sharedThemeCss}`).toBe(true);
+
+      // All 128 compiled upstream bundles present inside dist/<browser>/styles/
+      const distStylesDir = path.join(distDir, 'styles');
+      expect(fs.existsSync(distStylesDir), `[${browser}] Missing styles/`).toBe(true);
+      const distBundles = fs
+        .readdirSync(distStylesDir)
+        .filter((f) => f.endsWith('.json'))
+        .sort();
+      expect(distBundles, `[${browser}] styles/*.json count`).toEqual(expectedBundles);
+      expect(distBundles).toContain('youtube.json');
+      expect(distBundles).toContain('github.json');
+      expect(distBundles).toContain('seventv-twitch.json');
+
+      // Strict MV3 Extension CSP compliance on UI HTML
+      for (const htmlFile of [popupHtml, optionsHtml]) {
+        const html = fs.readFileSync(htmlFile, 'utf8');
+        expect(html, `${htmlFile}: no inline <script>`).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);
+        expect(html, `${htmlFile}: no inline event handlers`).not.toMatch(/\son[a-z]+\s*=/i);
+        expect(html, `${htmlFile}: no external stylesheet/script CDN URLs`).not.toMatch(
+          /(?:href|src)\s*=\s*["']https?:\/\//i,
+        );
+      }
+    }
+  });
+
+  it('verifies packaged dist/catppuccin-chrome.zip and dist/catppuccin-firefox.xpi archives exist and are valid ZIPs', () => {
+    for (const archive of ['catppuccin-chrome.zip', 'catppuccin-firefox.xpi']) {
+      const absPath = path.join(ROOT, 'dist', archive);
+      expect(fs.existsSync(absPath), `Missing packaged archive ${archive}`).toBe(true);
+      const buf = fs.readFileSync(absPath);
+      expect(buf.byteLength).toBeGreaterThan(500_000); // Contains all 128 upstream bundles + extension assets
+      expect(buf.subarray(0, 4).equals(ZIP_SIGNATURE), `${archive} valid ZIP magic`).toBe(true);
+    }
+  });
+});

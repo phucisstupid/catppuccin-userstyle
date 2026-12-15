@@ -1,0 +1,3118 @@
+/* ==UserStyle==
+@name YouTube Catppuccin
+@namespace github.com/catppuccin/userstyles/styles/youtube
+@homepageURL https://github.com/catppuccin/userstyles/tree/main/styles/youtube
+@version 2026.10.22
+@updateURL https://github.com/catppuccin/userstyles/raw/main/styles/youtube/catppuccin.user.less
+@supportURL https://github.com/catppuccin/userstyles/issues?q=is%3Aopen+is%3Aissue+label%3Ayoutube
+@description Soothing pastel theme for YouTube
+@author Catppuccin
+@license MIT
+
+@preprocessor less
+@var select lightFlavor "Light Flavor" ["latte:Latte*", "frappe:Frappé", "macchiato:Macchiato", "mocha:Mocha"]
+@var select darkFlavor "Dark Flavor" ["latte:Latte", "frappe:Frappé", "macchiato:Macchiato", "mocha:Mocha*"]
+@var select accentColor "Accent" ["rosewater:Rosewater", "flamingo:Flamingo", "pink:Pink", "mauve:Mauve*", "red:Red", "maroon:Maroon", "peach:Peach", "yellow:Yellow", "green:Green", "teal:Teal", "blue:Blue", "sapphire:Sapphire", "sky:Sky", "lavender:Lavender", "subtext0:Gray"]
+
+@var checkbox logo "Enable YouTube logo" 1
+@var checkbox oled "Enable black bars" 0
+@var checkbox sponsorBlock "Enable SponsorBlock segments" 1
+==/UserStyle== */
+
+@import "https://userstyles.catppuccin.com/lib/std/v1.less";
+
+@-moz-document domain("youtube.com") {
+  :root[dark] {
+    #catppuccin(@darkFlavor);
+  }
+  :root:not([dark]) {
+    #catppuccin(@lightFlavor);
+  }
+
+  #catppuccin(@flavor) {
+    #lib.palette();
+    #lib.defaults();
+
+    @white: if(@flavor = latte, @base, @text);
+    @black: if(@flavor = latte, @text, @base);
+    @on-accent: if(@flavor = latte, @base, @crust);
+
+    color: @text;
+    background: @base !important;
+
+    body {
+      background-color: @base !important;
+      color: @text;
+    }
+
+    #--variables() {
+      &,
+      [dark],
+      [light],
+      [system-icons],
+      [darker-dark-theme],
+      [color-version],
+      &[dark],
+      &[light],
+      &[system-icons],
+      &[darker-dark-theme],
+      &[color-version] {
+        --efyt-control-bar-background-color: @mantle;
+        --dimmer-text: @text;
+
+        /* Newest Variables (YouTube color-version="v2_0" baseline tokens) */
+        --yt-sys-color-baseline--base-background: @base;
+        --yt-sys-color-baseline--menu-background: @mantle;
+        --yt-sys-color-baseline--surface-container: @mantle;
+        --yt-sys-color-baseline--raised-background: @mantle;
+        --yt-sys-color-baseline--additive-background: @surface0;
+        --yt-sys-color-baseline--additive-background-inverse: fade(@base, 12%);
+        --yt-sys-color-baseline--inverted-background: @text;
+        --yt-sys-color-baseline--inverted-background-hover: @subtext1;
+        --yt-sys-color-baseline--frosted-glass-desktop: fade(@base, 80%);
+        --yt-sys-color-baseline--frosted-glass-mobile: fade(@base, 80%);
+        --yt-sys-color-baseline--frost-container-heavy: fade(@base, 95%);
+        --yt-sys-color-baseline--frost-container-semi-heavy: fade(@base, 75%);
+        --yt-sys-color-baseline--frost-container-medium: fade(@base, 60%);
+        --yt-sys-color-baseline--frost-container-light: fade(@base, 30%);
+        --yt-sys-color-baseline--scrim-background-gradient-1: fade(@base, 0%);
+        --yt-sys-color-baseline--scrim-background-gradient-2: fade(@base, 30%);
+        --yt-sys-color-baseline--scrim-background-gradient-3: fade(@base, 60%);
+        --yt-sys-color-baseline--scrim-background-gradient-4: fade(@base, 90%);
+        --yt-sys-color-baseline--scrim-background-gradient-5: @base;
+        --yt-sys-color-baseline--wordmark-text: @text;
+        --yt-sys-color-baseline--text-primary: @text;
+        --yt-sys-color-baseline--text-primary-inverse: @on-accent;
+        --yt-sys-color-baseline--text-secondary: @subtext0;
+        --yt-sys-color-baseline--text-secondary-inverse: @subtext0;
+        --yt-sys-color-baseline--text-disabled: @overlay1;
+        --yt-sys-color-baseline--text-disabled-inverse: @overlay1;
+        --yt-sys-color-baseline--text-complete: @green;
+        --yt-sys-color-baseline--text-warning: @yellow;
+        --yt-sys-color-baseline--text-error: @red;
+        --yt-sys-color-baseline--background-complete: fade(@green, 20%);
+        --yt-sys-color-baseline--background-warning: fade(@yellow, 20%);
+        --yt-sys-color-baseline--error-background-red: fade(@red, 20%);
+        --yt-sys-color-baseline--icon-warning: @yellow;
+        --yt-sys-color-baseline--call-to-action: @accent;
+        --yt-sys-color-baseline--call-to-action-hover: @accent;
+        --yt-sys-color-baseline--call-to-action-inverse: @accent;
+        --yt-sys-color-baseline--suggested-action: fade(@accent, 20%);
+        --yt-sys-color-baseline--suggested-action-hover: fade(@accent, 30%);
+        --yt-sys-color-baseline--suggested-action-inverse: fade(@accent, 15%);
+        --yt-sys-color-baseline--outline: @surface1;
+        --yt-sys-color-baseline--outline-opaque: @surface1;
+        --yt-sys-color-baseline--outline-inverse: fade(@base, 20%);
+        --yt-sys-color-baseline--outline-inverse-opaque: @overlay0;
+        --yt-sys-color-baseline--outline-rim: fade(@surface2, 35%);
+        --yt-sys-color-baseline--outline-rim-inverse: fade(@surface2, 35%);
+        --yt-sys-color-baseline--outline-wash: transparent;
+        --yt-sys-color-baseline--button-chip-background-hover: @surface1;
+        --yt-sys-color-baseline--mono-filled-hover: @subtext1;
+        --yt-sys-color-baseline--mono-filled-hover-inverse: @surface1;
+        --yt-sys-color-baseline--mono-tonal-hover: @surface1;
+        --yt-sys-color-baseline--mono-tonal-hover-inverse: fade(@base, 20%);
+        --yt-sys-color-baseline--solid-background: @text;
+        --yt-sys-color-baseline--solid-background-inverse: @base;
+        --yt-sys-color-baseline--solid-rim: fade(@surface2, 35%);
+        --yt-sys-color-baseline--solid-rim-inverse: fade(@surface2, 35%);
+        --yt-sys-color-baseline--solid-wash: transparent;
+        --yt-sys-color-baseline--solid-wash-inverse: transparent;
+        --yt-sys-color-baseline--tonal-background: @surface0;
+        --yt-sys-color-baseline--tonal-background-inverse: fade(@base, 12%);
+        --yt-sys-color-baseline--tonal-rim: fade(@surface2, 35%);
+        --yt-sys-color-baseline--tonal-rim-inverse: fade(@surface2, 35%);
+        --yt-sys-color-baseline--tonal-wash: transparent;
+        --yt-sys-color-baseline--tonal-wash-inverse: transparent;
+        --yt-sys-color-baseline--tonal-hover-light: fade(@text, 10%);
+        --yt-sys-color-baseline--tonal-state-layer: fade(@text, 10%);
+        --yt-sys-color-baseline--tonal-touch-light: fade(@text, 15%);
+        --yt-sys-color-baseline--filled-hover-light: @subtext1;
+        --yt-sys-color-baseline--filled-state-layer: @surface2;
+        --yt-sys-color-baseline--filled-touch-light: @text;
+        --yt-sys-color-baseline--state-mono-filled-hovered: fade(@text, 6%);
+        --yt-sys-color-baseline--state-mono-filled-pressed: fade(@text, 12%);
+        --yt-sys-color-baseline--state-mono-standard-hovered: fade(@text, 8%);
+        --yt-sys-color-baseline--state-mono-standard-pressed: fade(@text, 12%);
+        --yt-sys-color-baseline--touch-response: @text;
+        --yt-sys-color-baseline--touch-response-inverse: @base;
+        --yt-sys-color-baseline--brand-red-contrast: @red;
+        --yt-sys-color-baseline--error-indicator: @red;
+        --yt-sys-color-baseline--error-indicator-inverse: @red;
+        --yt-sys-color-baseline--red-indicator: @accent;
+        --yt-sys-color-baseline--themed-green: @green;
+        --yt-sys-color-baseline--themed-green-inverse: @green;
+        --yt-sys-color-baseline--themed-overlay-background: fade(@crust, 80%);
+        --yt-sys-color-baseline--overlay-additive-background: fade(@black, 60%);
+        --yt-sys-color-baseline--overlay-background-brand: fade(@accent, 90%);
+        --yt-sys-color-baseline--overlay-background-extra-light: fade(@black, 5%);
+        --yt-sys-color-baseline--overlay-background-light: fade(@black, 12%);
+        --yt-sys-color-baseline--overlay-background-medium-light: fade(@black, 45%);
+        --yt-sys-color-baseline--overlay-background-medium-heavy: fade(@black, 55%);
+        --yt-sys-color-baseline--overlay-background-medium: fade(@black, 65%);
+        --yt-sys-color-baseline--overlay-background-heavy: fade(@black, 80%);
+        --yt-sys-color-baseline--overlay-background-solid: @black;
+        --yt-sys-color-baseline--overlay-button-primary: fade(@white, 30%);
+        --yt-sys-color-baseline--overlay-button-secondary: fade(@white, 10%);
+        --yt-sys-color-baseline--overlay-button-secondary-darker: fade(@white, 20%);
+        --yt-sys-color-baseline--overlay-call-to-action: @accent;
+        --yt-sys-color-baseline--overlay-call-to-action-hover: @accent;
+        --yt-sys-color-baseline--overlay-filled-hover: @white;
+        --yt-sys-color-baseline--overlay-green: @green;
+        --yt-sys-color-baseline--overlay-outline: fade(@white, 30%);
+        --yt-sys-color-baseline--overlay-outline-inverse: fade(@white, 30%);
+        --yt-sys-color-baseline--overlay-outline-rim: fade(@white, 20%);
+        --yt-sys-color-baseline--overlay-outline-rim-inverse: fade(@white, 20%);
+        --yt-sys-color-baseline--overlay-solid-background: @white;
+        --yt-sys-color-baseline--overlay-solid-background-inverse: @black;
+        --yt-sys-color-baseline--overlay-solid-rim: fade(@white, 20%);
+        --yt-sys-color-baseline--overlay-solid-rim-inverse: fade(@white, 20%);
+        --yt-sys-color-baseline--overlay-solid-wash: transparent;
+        --yt-sys-color-baseline--overlay-solid-wash-inverse: transparent;
+        --yt-sys-color-baseline--overlay-text-primary: @white;
+        --yt-sys-color-baseline--overlay-text-primary-inverse: @black;
+        --yt-sys-color-baseline--overlay-text-secondary: fade(@white, 70%);
+        --yt-sys-color-baseline--overlay-text-disabled: fade(@white, 35%);
+        --yt-sys-color-baseline--overlay-tonal-background: fade(@white, 25%);
+        --yt-sys-color-baseline--overlay-tonal-background-inverse: fade(@white, 15%);
+        --yt-sys-color-baseline--overlay-tonal-hover: fade(@white, 20%);
+        --yt-sys-color-baseline--overlay-tonal-rim: fade(@white, 15%);
+        --yt-sys-color-baseline--overlay-tonal-rim-inverse: fade(@white, 15%);
+        --yt-sys-color-baseline--overlay-tonal-wash: transparent;
+        --yt-sys-color-baseline--overlay-tonal-wash-inverse: transparent;
+        --yt-sys-color-baseline--overlay-touch-response: @white;
+        --yt-sys-color-baseline--overlay-touch-response-inverse: @black;
+        --yt-sys-color-baseline--state-overlay-filled-hovered: fade(@black, 20%);
+        --yt-sys-color-baseline--state-overlay-filled-pressed: fade(@black, 30%);
+        --yt-sys-color-baseline--state-overlay-standard-hovered: fade(@white, 8%);
+        --yt-sys-color-baseline--state-overlay-standard-pressed: fade(@white, 12%);
+        --yt-sys-color-baseline--shadow-medium: fade(@crust, 45%);
+        --yt-sys-color-baseline--static-ad-yellow: @peach;
+        --yt-sys-color-baseline--static-black: @black;
+        --yt-sys-color-baseline--static-brand-black: @black;
+        --yt-sys-color-baseline--static-brand-red: @accent;
+        --yt-sys-color-baseline--static-brand-white: @white;
+        --yt-sys-color-baseline--static-clear-black: transparent;
+        --yt-sys-color-baseline--static-clear-color: transparent;
+        --yt-sys-color-baseline--static-dark-grey: @surface2;
+        --yt-sys-color-baseline--static-grey: @subtext0;
+        --yt-sys-color-baseline--static-white-background: @white;
+        --yt-sys-color-baseline--system-bar: @text;
+
+        /* YouTube 2026 compiled Closure/Wiz baseline tokens (--t[16-hex]) */
+        --tffc2fd3a644f6275: @text;
+        --t4a6da19e16bf221a: @subtext0;
+        --tf3fc855af2285f5f: @surface1;
+        --t285d1cbb17921f77: @white;
+        --t2d807bb79e75606d: @accent;
+        --t7f4f2c6d54836ce0: @surface0;
+        --t518e925f61bdcb91: @mantle;
+        --t3e41d7b17b187f69: @base;
+        --t7e34d5baa4ea6277: @overlay1;
+        --t6216186c28b3834b: @on-accent;
+        --t20480717de80f555: @surface1;
+        --t904a88c623ca27ab: @green;
+        --td545df04e2c659d7: @red;
+        --tfa3475c508f5dfef: fade(@accent, 20%);
+        --t1405e70a39276293: @text;
+        --ta342ea0f35bf4c3e: fade(@white, 70%);
+        --tdc8af6750f0dad0d: @black;
+        --taf7bd2f2e5a02772: @accent;
+        --t08a7c6c176cbc5c2: @mantle;
+        --tc87f6a7f05e65fc4: @surface0;
+        --t416e5931fc464589: @surface1;
+        --t4aeaa857de8a786b: @subtext0;
+        --t581a941c058c725b: fade(@white, 30%);
+        --t0f59291ce5504543: @black;
+        --t854c79338d8ca8a7: @red;
+        --t7f9b7e1603e20b94: @text;
+        --tb628117fc164ad87: @accent;
+        --t0a1249f7c9e82b5e: fade(@base, 20%);
+        --tc48eb5c6edf0ed47: fade(@white, 20%);
+        --t0ccd1ace000d5e93: fade(@crust, 80%);
+        --t5208fd177a788cfa: @red;
+        --t4fb0f67b251e1a42: @text;
+        --t617db776af0de196: @accent;
+        --t8cdc9846a76caf1f: @subtext1;
+        --t4726c68ef6d7b08f: fade(@green, 20%);
+        --ta889dfda9605a358: fade(@base, 80%);
+        --t02c0a2c868c14ce8: @overlay0;
+        --t374de7a0f7f6b6a4: @accent;
+        --tf4689f158df519fa: @white;
+        --tdb76da5c4d1d803c: fade(@white, 15%);
+        --t1aab759cd9ddbe39: fade(@text, 8%);
+        --t441a0e44e495381a: fade(@accent, 15%);
+        --t4d7776c28db21122: @green;
+        --t7d8b8e5ee291aec0: fade(@base, 12%);
+        --td8562cdc203bc683: @surface1;
+        --t6eabc52017589ee0: @white;
+        --td1cb54b6818912d6: @black;
+        --tf0a0d1154827847f: fade(@yellow, 20%);
+        --t3f3bdb4140d3ead7: @yellow;
+        --t231ac42975008fa5: @green;
+        --t9bc0b740242da017: fade(@accent, 30%);
+        --tc4b26042d4cb141f: @overlay1;
+        --td9c19f4f8cecd56e: @subtext0;
+        --ta08e036410c14538: @base;
+        --tad8443faed66c111: @subtext1;
+        --t6931aa1826b373b2: transparent;
+        --taf1bdd961423c15f: transparent;
+        --ted4236536899e4b3: transparent;
+        --t9d7bdcaefc975d44: transparent;
+        --td4ea17e4c4a20281: transparent;
+        --t4a98c17ec97d8ef6: transparent;
+        --te0d9048420b3be81: fade(@surface2, 35%);
+        --t7c4965c11f8537c0: fade(@surface2, 35%);
+        --t53dda9125e8d1324: fade(@surface2, 35%);
+        --t47d3098c82ccc96f: fade(@surface2, 35%);
+        --t432fbdbd7f2f3f71: fade(@surface2, 35%);
+        --t544e31714f63d53c: fade(@surface2, 35%);
+        --td009ac6ce5c83138: fade(@white, 20%);
+        --taa47847c79d99d2c: fade(@white, 20%);
+        --ta057e2d872f2a0d4: fade(@text, 6%);
+        --t2c3e55cb638348df: fade(@text, 12%);
+        --tf5f050c65aebead5: fade(@text, 12%);
+        --tbdeaf5bc17152abc: @mantle;
+        --t832f22ce6618e99e: @text;
+        --t45b2a38314924357: @base;
+        --t5355e7dcd3a33a2f: fade(@base, 95%);
+        --t25a42c37f53e50e0: fade(@base, 75%);
+        --tc54fd20dab7048eb: fade(@base, 60%);
+        --tf8fd38cbdab81862: fade(@base, 30%);
+        --t5978da8d584b8fe9: fade(@base, 80%);
+
+        --app-drawer-content-container-background-color: @base;
+        --contenteditable-root-style-placeholder-with-aria-color: @subtext0;
+        --yt-attributed-string-link-hover-color: @text;
+        --ytd-anchored-panel-background-color: @mantle;
+        --ytd-icon-color: @subtext1;
+        --ytd-metadata-line-color: @subtext0;
+        --ytd-paper-input-container-underline-color: @subtext0;
+        --yt-basic-foreground-title-color: @subtext0;
+        --yt-button-color: @text;
+        --yt-button-icon-button-text-color: @subtext0;
+        --yt-button-compact-background-color: @surface0;
+        --yt-button-compact-text-color: @subtext0;
+        --yt-expandable-color: @text;
+        --yt-expandable-unselected-color: @subtext0;
+        --yt-formatted-string-bold-color: @text;
+        --yt-formatted-string-contenteditable-endpoint-background: @surface0;
+        --yt-formatted-string-contenteditable-endpoint-color: @text;
+        --yt-formatted-string-deemphasize-color: @subtext0;
+        --yt-compact-link-color: @text;
+        --yt-compact-link-icon-color: @text;
+        --yt-page-navigation-container-color: @surface0;
+        --yt-playlist-byline-color: @subtext0;
+        --yt-text-input-form-field-underline-color: @subtext0;
+        --ytd-menu-renderer-button-color: @text;
+        --ytd-text-inline-expander-button-color: @subtext0;
+        --reel-metadata-color: @text;
+
+        --yt-spec-white-1: @text;
+        --yt-spec-white-2: @subtext0;
+        --yt-spec-white-3: @subtext1;
+        --yt-spec-white-4: darken(@subtext1, 5%);
+        --yt-spec-black-1: @overlay1;
+        --yt-spec-black-2: @overlay0;
+        --yt-spec-black-3: @surface2;
+        --yt-spec-black-4: @surface1;
+        --yt-spec-black-pure: @surface0;
+        --yt-spec-grey-1: @text;
+        --yt-spec-grey-2: @subtext0;
+        --yt-spec-grey-3: @subtext1;
+        --yt-spec-grey-4: @overlay2;
+        --yt-spec-grey-5: @overlay1;
+        --yt-brand-youtube-red: @accent;
+        --yt-brand-medium-red: @accent;
+        --yt-brand-light-red: @accent;
+        --yt-spec-red-30: @peach;
+        --yt-spec-red-70: @red;
+        --yt-spec-red-indicator: @accent;
+        --yt-spec-pale-blue: @sky;
+        --yt-spec-light-blue: @sky;
+        --yt-spec-dark-blue: @sapphire;
+        --yt-spec-navy-blue: @teal;
+        --yt-spec-light-green: @green;
+        --yt-spec-dark-green: @green;
+        --yt-spec-yellow: @peach;
+        --yt-spec-black-pure-alpha-5: fade(@crust, 5%);
+        --yt-spec-black-pure-alpha-10: fade(@crust, 10%);
+        --yt-spec-black-pure-alpha-15: fade(@crust, 15%);
+        --yt-spec-black-pure-alpha-30: fade(@crust, 30%);
+        --yt-spec-black-pure-alpha-60: fade(@crust, 60%);
+        --yt-spec-black-pure-alpha-80: fade(@crust, 80%);
+        --yt-spec-black-1-alpha-98: fade(@crust, 98%);
+        --yt-spec-black-1-alpha-95: fade(@crust, 95%);
+        --yt-spec-white-1-alpha-10: fade(@text, 10%);
+        --yt-spec-white-1-alpha-20: fade(@text, 20%);
+        --yt-spec-white-1-alpha-25: fade(@text, 25%);
+        --yt-spec-white-1-alpha-30: fade(@text, 30%);
+        --yt-spec-white-1-alpha-70: fade(@text, 70%);
+        --yt-spec-white-1-alpha-95: fade(@text, 95%);
+        --yt-spec-white-1-alpha-98: fade(@text, 98%);
+        --yt-brand-medium-red-alpha-90: fade(@accent, 90%);
+        --yt-brand-medium-red-alpha-30: fade(@accent, 30%);
+        --yt-brand-light-red-alpha-30: fade(@accent, 30%);
+        --yt-spec-light-blue-alpha-30: fade(@sapphire, 30%);
+        --yt-spec-dark-blue-alpha-30: fade(@sapphire, 30%);
+
+        --yt-spec-base-background: @base;
+        --yt-spec-raised-background: @surface0;
+        --yt-spec-menu-background: @mantle;
+        --yt-spec-inverted-background: @text;
+        --yt-spec-additive-background: @surface0;
+        --yt-spec-outline: @surface1;
+        --yt-spec-shadow: fade(@crust, 75%);
+        --yt-spec-text-primary: @text;
+        --yt-spec-text-secondary: @subtext0;
+        --yt-spec-text-disabled: @overlay1;
+        --yt-spec-text-primary-inverse: @on-accent;
+        --yt-spec-call-to-action: @accent;
+        --yt-spec-call-to-action-inverse: @accent;
+        --yt-spec-suggested-action: fade(@accent, 20%);
+        --yt-spec-suggested-action-inverse: @text;
+        --yt-spec-icon-active-other: @text;
+        --yt-spec-button-chip-background-hover: @surface1;
+        --yt-spec-touch-response: @surface0;
+
+        --yt-spec-touch-response-inverse: @accent;
+        --yt-spec-brand-icon-active: @accent;
+        --yt-spec-brand-button-background: @accent;
+        --yt-spec-brand-link-text: @sapphire;
+        --yt-spec-wordmark-text: @text;
+        --yt-spec-error-indicator: @red;
+        --yt-spec-themed-blue: @accent;
+        --yt-spec-themed-green: @green;
+        --yt-spec-ad-indicator: @teal;
+        --yt-spec-themed-overlay-background: fade(@crust, 80%);
+        --yt-spec-commerce-badge-background: @green;
+        --yt-spec-static-brand-red: @accent;
+        --yt-spec-static-brand-white: @white;
+        --yt-spec-static-brand-black: @black;
+        --yt-spec-static-clear-color: transparent;
+        --yt-spec-static-clear-black: transparent;
+        --yt-spec-static-ad-yellow: @peach;
+        --yt-spec-static-grey: @subtext0;
+        --yt-spec-static-overlay-background-solid: @black;
+        --yt-spec-static-overlay-background-heavy: fade(@black, 80%);
+        --yt-spec-static-overlay-background-medium: fade(@black, 60%);
+        --yt-spec-static-overlay-background-light: fade(@black, 12%);
+        --yt-spec-static-overlay-text-primary: @white;
+        --yt-spec-static-overlay-text-secondary: fade(@white, 70%);
+        --yt-spec-static-overlay-text-disabled: fade(@white, 35%);
+        --yt-spec-static-overlay-call-to-action: @accent;
+        --yt-spec-static-overlay-icon-active-other: @crust;
+        --yt-spec-static-overlay-icon-inactive: @surface1;
+        --yt-spec-static-overlay-icon-disabled: @surface2;
+        --yt-spec-static-overlay-button-primary: @accent;
+        --yt-spec-static-overlay-touch-response: @overlay1;
+        --yt-spec-static-overlay-touch-response-inverse: @surface1;
+        --yt-spec-static-overlay-background-brand: @accent;
+        --yt-spec-assistive-feed-themed-gradient-1: @subtext0;
+        --yt-spec-assistive-feed-themed-gradient-2: @lavender;
+        --yt-spec-assistive-feed-themed-gradient-3: @red;
+        --yt-spec-brand-background-solid: @base;
+        --yt-spec-brand-background-primary: @base;
+        --yt-spec-brand-background-secondary: @mantle;
+        --yt-spec-general-background-a: @base;
+        --yt-spec-general-background-b: @base;
+        --yt-spec-general-background-c: @crust;
+        --yt-spec-error-background: @base;
+        --yt-spec-10-percent-layer: @surface1;
+        --yt-spec-snackbar-background: @mantle;
+        --yt-spec-snackbar-background-updated: @mantle;
+        --yt-spec-badge-chip-background: if(
+          @flavor = latte,
+          @crust,
+          @surface0
+        );
+        --yt-spec-verified-badge-background: @overlay0;
+        --yt-spec-call-to-action-fadeoutd: fade(@sapphire, 70%);
+        --yt-spec-call-to-action-hover: @accent;
+        --yt-spec-brand-button-background-hover: @accent;
+        --yt-spec-brand-link-text-fadeoutd: fade(
+          @accent,
+          70%
+        );
+        --yt-spec-filled-button-focus-outline: @surface0;
+        --yt-spec-static-overlay-button-hover: @surface1;
+        --yt-spec-mono-filled-hover: @surface1;
+        --yt-spec-commerce-filled-hover: @accent;
+        --yt-spec-mono-tonal-hover: @surface1;
+        --yt-spec-commerce-tonal-hover: @surface2;
+        --yt-spec-static-overlay-filled-hover: @overlay1;
+        --yt-spec-static-overlay-tonal-hover: @surface1;
+        --yt-spec-paper-tab-ink: fade(@text, 70%);
+        --yt-spec-filled-button-text: @text;
+        --yt-spec-selected-nav-text: @text;
+        --iron-icon-fill-color: @text;
+
+        --yt-spec-overlay-text-primary: @white;
+        --yt-spec-overlay-background-medium-light: fade(@black, 60%);
+        --yt-spec-overlay-background-heavy: fade(@black, 80%);
+        --yt-spec-overlay-background-solid: @black;
+
+        /* Search bar */
+        --ytd-searchbox-border-color: @surface0;
+        --ytd-searchbox-legacy-border-color: @surface0;
+        --ytd-searchbox-legacy-border-shadow-color: fade(
+          @crust,
+          100%
+        );
+        --ytd-searchbox-legacy-button-color: @mantle;
+        --ytd-searchbox-legacy-button-border-color: @surface0;
+        --ytd-searchbox-legacy-button-focus-color: @accent;
+        --ytd-searchbox-legacy-button-hover-color: @mantle;
+        --ytd-searchbox-legacy-button-hover-border-color: @surface0;
+        --ytd-searchbox-legacy-button-icon-color: @accent;
+        --ytd-searchbox-background: @base;
+        --ytd-searchbox-text-color: @text;
+
+        /* System icons */
+        --yt-spec-icon-inactive: @text;
+        --yt-spec-icon-disabled: @overlay1;
+        --yt-spec-brand-icon-inactive: @overlay2;
+
+        /* Live chat */
+        --yt-live-chat-background-color: @base;
+        --yt-live-chat-primary-text-color: @text;
+        --yt-live-chat-action-panel-background-color: @base;
+        --yt-live-chat-banner-border-color: @surface0;
+        --yt-live-chat-header-background-color: @base;
+        --yt-live-chat-verified-color: @text;
+        --yt-live-chat-secondary-background-color: @surface1;
+        --yt-live-chat-toast-background-color: @surface2;
+        --yt-live-chat-mode-change-background-color: @base;
+        --yt-live-chat-secondary-text-color: @subtext0;
+        --yt-live-chat-tertiary-text-color: fade(@text, 46%);
+        --yt-live-chat-text-input-field-inactive-underline-color: @subtext0;
+
+        --yt-live-chat-text-input-field-placeholder-color: @subtext0;
+        --yt-live-chat-enabled-send-button-color: @text;
+        --yt-live-chat-disabled-icon-button-color: @subtext1;
+        --yt-live-chat-picker-button-hover-color: @accent;
+        --yt-live-chat-mention-background-color: @accent;
+        --yt-live-chat-mention-text-color: @text;
+        --yt-live-chat-deleted-message-color: @subtext0;
+        --yt-live-chat-deleted-message-bar-color: @subtext1;
+        --yt-live-chat-reconnect-message-color: @text;
+        --yt-live-chat-disabled-button-background-color: @overlay0;
+        --yt-live-chat-sub-panel-background-color: @base;
+        --yt-live-chat-sub-panel-background-color-transparent: @mantle;
+        --yt-live-chat-moderator-color: @lavender;
+        --yt-live-chat-owner-color: @peach;
+        --yt-live-chat-message-highlight-background-color: @base;
+        --yt-live-chat-sponsor-color: @green;
+        --yt-live-chat-overlay-color: fade(@mantle, 50%);
+        --yt-live-chat-dialog-background-color: @base;
+        --yt-emoji-picker-variant-selector-bg-color: @base;
+        --yt-live-chat-moderation-mode-hover-background-color: fade(
+          @mantle,
+          70%
+        );
+        --yt-grey: @subtext0;
+        --yt-live-chat-text-input-field-suggestion-background-color: @subtext0;
+
+        --yt-live-chat-text-input-field-suggestion-background-color-hover: @subtext1;
+
+        --yt-emoji-picker-base-with-variants-border: @surface0;
+        --yt-emoji-picker-category-button-color: @subtext1;
+        --yt-emoji-picker-search-background-color: @surface0;
+        --yt-emoji-picker-search-color: @text;
+        --yt-emoji-picker-search-placeholder-color: @accent;
+        --yt-live-chat-slider-active-color: @accent;
+        --yt-live-chat-slider-container-color: @surface0;
+        --yt-live-chat-slider-markers-color: @text;
+        --yt-live-chat-banner-gradient-scrim: linear-gradient(
+          @mantle,
+          transparent
+        );
+        --yt-live-chat-action-panel-gradient-scrim: linear-gradient(
+          to top,
+          @mantle,
+          transparent
+        );
+        --yt-live-chat-automod-button-background-color-hover: fade(
+          @crust,
+          50%
+        );
+        --yt-live-chat-automod-button-explanation-color: fade(
+          @accent,
+          30%
+        );
+        --yt-live-chat-shimmer-background-color: fade(@crust, 60%);
+        --yt-live-chat-shimmer-linear-gradient: linear-gradient(
+          0deg,
+          fade(@text, 90%) 40%,
+          fade(@base, 70%) 50%,
+          fade(@text, 90%) 60%
+        );
+        --yt-live-chat-vem-background-color: @mantle;
+        --yt-live-chat-product-picker-icon-color: fade(@text, 50%);
+        --yt-live-chat-product-picker-hover-color: @overlay0;
+        --yt-live-chat-product-picker-disabled-icon-color: fade(
+          @text,
+          70%
+        );
+        --yt-live-chat-action-panel-background-color-transparent: (null);
+
+        --paper-tooltip-background: @surface2;
+        --paper-tooltip-text-color: @text;
+        .ytTooltipContainerDefaultTooltipContent {
+          background: var(--paper-tooltip-background);
+          color: var(--paper-tooltip-text-color);
+        }
+
+        /* Links */
+        --yt-endpoint-color: @text;
+        --yt-endpoint-visited-color: @text;
+        --yt-endpoint-hover-color: @accent;
+
+        --sb-dark-red-outline: @accent;
+        --sb-main-bg-color: @base;
+        --sb-main-fg-color: @text;
+        --sb-grey-bg-color: @base;
+        --sb-grey-fg-color: @subtext0;
+        --sb-red-bg-color: @accent;
+
+        & when (@sponsorBlock = 1) {
+          --sb-category-sponsor: @green;
+          --sb-category-selfpromo: @yellow;
+          --sb-category-exclusive_access: @teal;
+          --sb-category-interaction: @mauve;
+          --sb-category-poi_highlight: @pink;
+          --sb-category-intro: @sky;
+          --sb-category-outro: @blue;
+          --sb-category-preview: @sapphire;
+          --sb-category-filler: @lavender;
+          --sb-category-music_offtopic: @peach;
+        }
+      }
+
+      &:not(.style-scope) {
+        --primary-text-color: @text;
+        --primary-background-color: @base;
+        --secondary-text-color: @subtext0;
+        --disabled-text-color: @subtext1;
+        --divider-color: @overlay0;
+        --error-color: @red;
+        --primary-color: @accent;
+        --light-primary-color: @accent;
+        --dark-primary-color: @blue;
+        --accent-color: @accent;
+        --light-accent-color: @accent;
+        --dark-accent-color: @accent;
+        --light-theme-background-color: @base;
+        --light-theme-base-color: @text;
+        --light-theme-text-color: @text;
+        --light-theme-secondary-color: @subtext0;
+        --light-theme-disabled-color: @subtext1;
+        --light-theme-divider-color: @overlay0;
+        --dark-theme-background-color: @base;
+        --dark-theme-base-color: @text;
+        --dark-theme-text-color: @text;
+        --dark-theme-secondary-color: @subtext0;
+        --dark-theme-disabled-color: @subtext1;
+        --dark-theme-divider-color: @overlay0;
+        --paper-button-ink-color: @subtext1;
+        --paper-dialog-background-color: @mantle;
+        --paper-dropdown-error-color: @red;
+        --paper-dropdown-menu-color: @subtext0;
+        --paper-dropdown-menu-focus-color: @text;
+        --paper-dropdown-menu-icon-color: @subtext0;
+        --paper-listbox-background-color: @mantle;
+        --paper-listbox-color: @text;
+        --paper-menu-background-color: @mantle;
+        --paper-menu-button-dropdown-background: @mantle;
+        --paper-menu-color: @text;
+        --paper-menu-disabled-color: @subtext1;
+        --paper-progress-active-color: @accent;
+        --paper-progress-container-color: @surface0;
+        --paper-tabs-selection-bar-color: @text;
+        --paper-checkbox-checked-color: @accent;
+        --paper-checkbox-checked-ink-color: @accent;
+        --paper-checkbox-checkmark-color: @crust;
+        --paper-checkbox-label-color: @text;
+        --paper-checkbox-unchecked-color: @text;
+        --paper-checkbox-unchecked-ink-color: @text;
+        --paper-radio-button-checked-color: @accent;
+        --paper-radio-button-checked-ink-color: @accent;
+        --paper-radio-button-label-color: @text;
+        --paper-radio-button-unchecked-color: @text;
+        --paper-radio-button-unchecked-ink-color: @text;
+        --paper-toggle-button-checked-bar-color: @subtext1;
+        --paper-toggle-button-checked-button-color: @accent;
+        --paper-toggle-button-checked-ink-color: @accent;
+        --paper-toggle-button-unchecked-bar-color: @subtext1;
+        --paper-toggle-button-unchecked-button-color: @subtext0;
+        --paper-toggle-button-unchecked-ink-color: @surface0;
+        --paper-spinner-color: @subtext0;
+        --paper-spinner-layer-1-color: @subtext0;
+        --paper-spinner-layer-2-color: @subtext0;
+        --paper-spinner-layer-3-color: @subtext0;
+        --paper-spinner-layer-4-color: @subtext0;
+        --paper-input-container-color: @subtext0;
+        --paper-input-container-input-color: @text;
+        --paper-input-container-focus-color: @accent;
+        --paper-input-container-invalid-color: @red;
+        --paper-input-container-underline-color: @text;
+        --paper-input-container-underline-focus-color: @text;
+      }
+    }
+
+    #--variables() !important;
+
+    /* Misc */
+
+    & when (@logo = 0) {
+      ytd-topbar-logo-renderer,
+      svg.ytd-consent-bump-v2-lightbox {
+        display: none;
+      }
+    }
+
+    #progress.yt-page-navigation-progress {
+      background: @accent;
+    }
+
+    /* Selected chapter */
+    ytd-macro-markers-list-item-renderer {
+      --ytd-macro-markers-list-item-background-color: @surface0;
+      --ytd-macro-markers-list-item-title-color: @text;
+      --ytd-macro-markers-list-item-secondary-color: @subtext1;
+      --ytd-macro-markers-list-item-timestamp-background-color: @surface1;
+
+      h3.ytd-macro-markers-list-item-renderer {
+        color: @text;
+      }
+    }
+
+    ytd-playlist-panel-video-renderer {
+      --yt-lightsource-section2-color: @surface1;
+      --yt-lightsource-section4-color: @surface2;
+      --yt-lightsource-primary-title-color: @text;
+      --yt-lightsource-secondary-title-color: @text;
+      --yt-active-playlist-panel-background-color: @surface0;
+
+      &[selected],
+      &:hover:not(.dragging) {
+        background-color: @surface0;
+      }
+
+      h4.ytd-playlist-panel-video-renderer,
+      #byline.ytd-playlist-panel-video-renderer {
+        color: @text;
+      }
+
+      #index.ytd-playlist-panel-video-renderer,
+      #video-info.ytd-playlist-panel-video-renderer {
+        color: @subtext0;
+      }
+    }
+
+    ytd-playlist-panel-renderer {
+      #container.ytd-playlist-panel-renderer {
+        border-color: @surface0;
+      }
+
+      .header.ytd-playlist-panel-renderer {
+        background-color: @mantle;
+      }
+
+      .playlist-items.ytd-playlist-panel-renderer {
+        background-color: @base;
+      }
+
+      .title.ytd-playlist-panel-renderer,
+      #next-video-title.ytd-playlist-panel-renderer,
+      #trailing-button.ytd-playlist-panel-renderer {
+        color: @text;
+      }
+
+      .byline-title.ytd-playlist-panel-renderer,
+      .publisher.ytd-playlist-panel-renderer,
+      .index-message-wrapper.ytd-playlist-panel-renderer {
+        color: @subtext0;
+      }
+
+      &[collapsible][collapsed][use-color-palette]
+        .header.ytd-playlist-panel-renderer {
+        --iron-icon-fill-color: @text;
+        background-color: @base;
+      }
+    }
+
+    #container.ytd-masthead {
+      --iron-icon-fill-color: @text;
+    }
+
+    #background.ytd-masthead,
+    #frosted-glass.ytd-app,
+    ytd-masthead.shell,
+    ytd-masthead.shell.dark,
+    ytd-masthead.shell.theater {
+      --yt-frosted-glass-desktop: @base;
+      --yt-spec-frosted-glass-desktop: @base;
+      background: @base !important;
+      background-color: @base !important;
+    }
+
+    ytd-masthead[frosted-glass-mode="without-chipbar"]:not([theater])
+      #background.ytd-masthead,
+    #frosted-glass.with-chipbar.ytd-app {
+      background: fade(@base, 80%) !important;
+    }
+
+    #guide-button.ytd-app,
+    #guide-icon.ytd-masthead,
+    yt-icon-button.ytd-masthead,
+    #buttons.ytd-masthead .ytd-masthead[is-icon-button],
+    #voice-search-button.ytd-masthead .ytd-masthead[is-icon-button] {
+      color: @text;
+    }
+
+    #guide-icon.ytd-app {
+      fill: @text;
+    }
+
+    #voice-search-button.ytd-masthead,
+    yt-icon-button.ytd-masthead:hover,
+    ytd-notification-topbar-button-renderer.ytd-masthead:hover,
+    ytd-topbar-menu-button-renderer.ytd-masthead:hover {
+      background-color: @surface0;
+    }
+
+    #chips-wrapper.ytd-feed-filter-chip-bar-renderer,
+    ytd-feed-filter-chip-bar-renderer[component-style="FEED_FILTER_CHIP_BAR_STYLE_TYPE_HASHTAG_LANDING_PAGE"]
+      #chips-wrapper.ytd-feed-filter-chip-bar-renderer,
+    ytd-feed-filter-chip-bar-renderer[component-style="FEED_FILTER_CHIP_BAR_STYLE_TYPE_CHANNEL_PAGE_GRID"]
+      #chips-wrapper.ytd-feed-filter-chip-bar-renderer,
+    ytd-feed-filter-chip-bar-renderer[component-style="FEED_FILTER_CHIP_BAR_STYLE_TYPE_PLAYLIST_PAGE"]
+      #chips-wrapper.ytd-feed-filter-chip-bar-renderer,
+    #left-arrow-button.ytd-feed-filter-chip-bar-renderer,
+    #right-arrow-button.ytd-feed-filter-chip-bar-renderer,
+    ytd-feed-filter-chip-bar-renderer[frosted-glass-mode="with-chipbar"]
+      ytd-button-renderer.ytd-feed-filter-chip-bar-renderer,
+    .ytChipBarViewModelLeftArrow,
+    .ytChipBarViewModelRightArrow,
+    .ytChipsShelfViewModelGradientButton .ytChipsShelfViewModelLeftArrow,
+    .ytChipsShelfViewModelGradientButton .ytChipsShelfViewModelRightArrow,
+    .ytChipsShelfViewModelFloatingButton .ytChipsShelfViewModelLeftArrowShape,
+    .ytChipsShelfViewModelFloatingButton .ytChipsShelfViewModelRightArrowShape {
+      --iron-icon-fill-color: @text;
+      background: @base;
+    }
+
+    .ytChipsShelfViewModelHost {
+      color: @text;
+    }
+
+    ytd-topbar-menu-button-renderer.style-default[is-icon-button],
+    ytd-topbar-menu-button-renderer.style-text[is-icon-button] {
+      color: @text;
+    }
+    ytd-topbar-menu-button-renderer[is-paper-button][disabled],
+    ytd-topbar-menu-button-renderer[is-icon-button][disabled] {
+      color: @subtext1;
+    }
+    #country-code.ytd-topbar-logo-renderer {
+      color: @subtext0;
+    }
+
+    #left-arrow.ytd-feed-filter-chip-bar-renderer::after {
+      background: linear-gradient(to right, @base 20%, transparent 80%);
+    }
+
+    #right-arrow.ytd-feed-filter-chip-bar-renderer::before {
+      background: linear-gradient(to left, @base 20%, transparent 80%);
+    }
+
+    .ytp-progress-list when not(@flavor = latte) {
+      background: fade(@surface0, 80%);
+    }
+    .ytp-load-progress when not(@flavor = latte) {
+      background: fade(@overlay0, 100%);
+    }
+
+    ytd-expandable-metadata-renderer {
+      --yt-lightsource-section1-color: @base;
+      --yt-lightsource-section2-color: @surface0;
+      --yt-lightsource-section3-color: @surface1;
+      --yt-lightsource-section4-color: @surface2;
+      --yt-lightsource-primary-title-color: @text;
+      --yt-lightsource-secondary-title-color: @subtext0;
+      background: @surface0;
+
+      &:not([is-expanded]) #header.ytd-expandable-metadata-renderer {
+        background-color: @surface0;
+      }
+
+      #collapsed-title.ytd-expandable-metadata-renderer,
+      #prominent-collapsed-label.ytd-expandable-metadata-renderer {
+        color: @text;
+      }
+
+      #expanded-title.ytd-expandable-metadata-renderer,
+      #collapsed-label.ytd-expandable-metadata-renderer {
+        color: @subtext0;
+      }
+    }
+
+    yt-live-chat-renderer {
+      --yt-button-default-text-color: @text;
+      --yt-button-default-background-color: @base;
+      --yt-button-dark-text-color: @base;
+      --yt-button-dark-background-color: @accent;
+      --yt-button-payment-background-color: @accent;
+    }
+
+    yt-icon-button.yt-live-chat-item-list-renderer {
+      background-color: @accent;
+      color: @base;
+
+      &:hover {
+        background-color: darken(@accent, 5%);
+      }
+    }
+
+    /* Skeleton */
+    #guide-skeleton,
+    #home-container-skeleton,
+    #grid-container-skeleton,
+    #home-chips {
+      background-color: @base;
+      z-index: -1;
+    }
+    #home-chips {
+      border-color: @surface0;
+    }
+
+    ytd-app {
+      --app-drawer-content-container-background-color: @base !important;
+      background: @base !important;
+    }
+
+    #guide-content.ytd-app,
+    tp-yt-app-drawer #contentContainer.tp-yt-app-drawer,
+    tp-yt-app-drawer.ytd-app #contentContainer.tp-yt-app-drawer,
+    ytd-mini-guide-renderer.ytd-app {
+      background: @base !important;
+      background-color: @base !important;
+    }
+
+    #scrim.tp-yt-app-drawer {
+      background: fade(@crust, 65%) !important;
+    }
+
+    /* Feed Nudge Card (e.g. "Your watch history is off" / signed-out feed nudge) */
+    ytd-feed-nudge-renderer {
+      #dismissible.ytd-feed-nudge-renderer {
+        background-color: @mantle !important;
+        border-color: @surface1 !important;
+      }
+
+      &[trim-style="gradient-trim-1"] #dismissible.ytd-feed-nudge-renderer::before {
+        background: linear-gradient(to right, @accent, @lavender, @teal) !important;
+      }
+
+      #content-wrapper.ytd-feed-nudge-renderer,
+      &[is-dark-theme] #content-wrapper.ytd-feed-nudge-renderer,
+      &[background-style="FEED_NUDGE_BACKGROUND_STYLE_LINEAR_GRADIENT"]
+        #content-wrapper.ytd-feed-nudge-renderer,
+      &[background-style="FEED_NUDGE_BACKGROUND_STYLE_LINEAR_GRADIENT"][is-dark-theme]
+        #content-wrapper.ytd-feed-nudge-renderer {
+        background: @mantle !important;
+        background-color: @mantle !important;
+      }
+
+      #title-container.ytd-feed-nudge-renderer {
+        color: @text !important;
+      }
+
+      #subtitle-container.ytd-feed-nudge-renderer {
+        color: @subtext0 !important;
+
+        a {
+          color: @accent !important;
+        }
+      }
+    }
+
+    /* Sidebar / Guide */
+    .guide-icon.ytd-mini-guide-entry-renderer,
+    .title.ytd-mini-guide-entry-renderer,
+    ytd-mini-guide-entry-renderer[is-active]
+      .guide-icon.ytd-mini-guide-entry-renderer,
+    .title.ytd-guide-entry-renderer,
+    .guide-icon.ytd-guide-entry-renderer,
+    ytd-guide-entry-renderer[active] .guide-icon.ytd-guide-entry-renderer,
+    #endpoint.yt-simple-endpoint.ytd-guide-entry-renderer,
+    #guide-section-title.ytd-guide-section-renderer,
+    yt-formatted-string.ytd-guide-signin-promo-renderer {
+      color: @text;
+    }
+
+    ytd-mini-guide-entry-renderer.hovered,
+    ytd-mini-guide-entry-renderer:focus,
+    ytd-mini-guide-entry-renderer:hover,
+    ytd-guide-entry-renderer[active],
+    #endpoint.yt-simple-endpoint.ytd-guide-entry-renderer:focus,
+    #endpoint.yt-simple-endpoint.ytd-guide-entry-renderer:hover {
+      background-color: @surface0;
+    }
+
+    #endpoint.yt-simple-endpoint.ytd-guide-entry-renderer:active {
+      background-color: @surface1;
+    }
+
+    #sections.ytd-guide-renderer > .ytd-guide-renderer:not(:last-child),
+    #guide-links-primary.ytd-guide-renderer,
+    ytd-guide-collapsible-section-entry-renderer.ytd-guide-section-renderer:not(
+        :first-child
+      ) {
+      border-color: @surface0;
+    }
+
+    #guide-links-primary.ytd-guide-renderer > a,
+    #guide-links-secondary.ytd-guide-renderer > a,
+    #footer.ytd-guide-renderer > #vat-notice {
+      color: @subtext0;
+    }
+
+    #footer.ytd-guide-renderer > #copyright {
+      color: @subtext1;
+    }
+
+    #newness-dot.ytd-guide-entry-renderer {
+      background-color: @accent;
+    }
+
+    #guide-skeleton .guide-ghost-icon,
+    #guide-skeleton .guide-ghost-text,
+    .masthead-skeleton-icon,
+    #home-page-skeleton .skeleton-bg-color,
+    .watch-skeleton .skeleton-bg-color {
+      background-color: @surface1;
+    }
+
+    .ytGhostCommentsGhostFill,
+    .ytGhostCommentsCircle,
+    .ytdGhostCommentsRendererGhostLine,
+    .ytdGhostCommentsRendererCircle,
+    .ytdGhostCommentsRendererGhostText,
+    .ytdGhostGridRendererSkeletonBgColor,
+    .ytdGhostCardGhostColor,
+    .ytGhostGridViewModelGhostColor,
+    .ytdGhostShelfViewModelShelfTitle,
+    .ytGhostChipShelfChip,
+    .ytdChipsShelfWithVideoShelfGhostCardViewModelTitle,
+    .ytdGhostWatchMetadataRendererTitle .ytdGhostWatchMetadataRendererLine {
+      background-color: @surface0;
+    }
+    .ytdGhostCommentsRendererGhostInput {
+      border-bottom-color: @surface0;
+    }
+    #avatar-image.ytd-rich-grid-media {
+      background-color: @surface0 !important;
+    }
+
+    ytd-guide-collapsible-section-entry-renderer[is-collapsible]
+      #section-items.ytd-guide-collapsible-section-entry-renderer::before {
+      border-bottom-color: @surface0;
+      border-left-color: @surface0;
+    }
+    #expander-collapser-button.ytd-guide-collapsible-section-entry-renderer {
+      color: @text;
+    }
+
+    /* Ambient mode */
+    #cinematics,
+    #cinematic-container {
+      display: none;
+    }
+
+    .ytp-settings-button.ytp-hd-quality-badge::after,
+    .ytp-settings-button.ytp-hdr-quality-badge::after,
+    .ytp-settings-button.ytp-hbr-quality-badge::after,
+    .ytp-settings-button.ytp-4k-quality-badge::after,
+    .ytp-settings-button.ytp-5k-quality-badge::after,
+    .ytp-settings-button.ytp-8k-quality-badge::after,
+    .ytp-settings-button.ytp-3d-badge-grey::after,
+    .ytp-settings-button.ytp-3d-badge::after {
+      background-color: @accent;
+    }
+
+    /* Icons & Topbar Wordmark Logo */
+
+    [fill="red"],
+    [fill="#F00"],
+    [fill="#FF0000"],
+    [fill="#f03"],
+    [fill="#FF0033"] {
+      fill: @accent;
+    }
+
+    [fill="white"] {
+      fill: @white;
+    }
+
+    ytd-topbar-logo-renderer,
+    ytd-logo,
+    .ytIconWrapperHost.ytd-logo,
+    yt-icon.ytd-logo {
+      color: @text !important;
+      --iron-icon-fill-color: @text !important;
+      --iron-icon-stroke-color: none !important;
+
+      svg,
+      svg path {
+        stroke: none !important;
+      }
+
+      #youtube-paths path,
+      #youtube-red-paths path {
+        fill: @text !important;
+        stroke: none !important;
+      }
+
+      [fill="red"],
+      [fill="#F00"],
+      [fill="#FF0000"],
+      [fill="#f03"],
+      [fill="#FF0033"] {
+        fill: @accent !important;
+      }
+
+      [fill="white"],
+      [fill="#fff"],
+      [fill="#FFF"],
+      [fill="#FFFFFF"] {
+        fill: @on-accent !important;
+      }
+    }
+
+    ytd-masthead svg#yt-ringo2-svg #youtube-paths path,
+    ytd-masthead svg#yt-logo-svg #youtube-paths path,
+    ytd-masthead svg#yt-logo-updated-svg #youtube-paths path,
+    ytd-masthead svg#yt-logo-red-svg #youtube-red-paths path,
+    ytd-masthead svg#yt-logo-red-updated-svg #youtube-red-paths path,
+    ytd-masthead.dark svg#yt-logo-svg #youtube-paths path,
+    ytd-masthead.dark svg#yt-logo-updated-svg #youtube-paths path,
+    ytd-masthead.dark svg#yt-logo-red-svg #youtube-red-paths path,
+    ytd-masthead.dark svg#yt-logo-red-updated-svg #youtube-red-paths path,
+    ytd-masthead.theater svg#yt-logo-svg #youtube-paths path,
+    ytd-masthead.theater svg#yt-logo-red-svg #youtube-red-paths path,
+    yt-upsell-dialog-renderer #youtube-paths path,
+    yt-upsell-dialog-renderer #youtube-red-paths path {
+      fill: @text !important;
+      stroke: none !important;
+    }
+
+    /* Inner play-triangle inside branded red/accent YouTube icons (e.g. sidebar Music/Kids/TV) */
+    .yt-spec-icon-shape svg:has([fill="red"], [fill="#F00"], [fill="#FF0000"], [fill="#f03"], [fill="#FF0033"]),
+    .ytSpecIconShapeHost:not(:where(yt-share-target-renderer *)) svg:has([fill="red"], [fill="#F00"], [fill="#FF0000"], [fill="#f03"], [fill="#FF0033"]) {
+      [fill="#FAFAFA"],
+      [fill="#fff"],
+      [fill="#FFF"],
+      [fill="#FFFFFF"],
+      [fill="white"] {
+        fill: @on-accent;
+      }
+    }
+
+    /* Eliminate hardcoded white wash-light overlays & fix touch feedback fills on buttons */
+    .contribYtLightShapeStaticWashLight,
+    .contribYtLightShapeStaticWashLightSolid,
+    .contribYtLightShapeStaticWashLightTonal,
+    .contribYtLightShapeStaticWashLightSolidInverse,
+    .contribYtLightShapeStaticWashLightTonalInverse,
+    .contribYtLightShapeStaticWashLightOverlaySolid,
+    .contribYtLightShapeStaticWashLightOverlayTonal,
+    .contribYtLightShapeDynamicWashLight {
+      background: transparent !important;
+    }
+
+    .contribYtLightShapeStaticRimLightSolid::before,
+    .contribYtLightShapeStaticRimLightTonal::before,
+    .contribYtLightShapeStaticRimLightOutline::before,
+    .contribYtLightShapeStaticRimLightSolidInverse::before,
+    .contribYtLightShapeStaticRimLightTonalInverse::before,
+    .contribYtLightShapeStaticRimLightOutlineInverse::before {
+      background: linear-gradient(fade(@surface2, 30%), transparent 75%) !important;
+    }
+
+    .ytSpecTouchFeedbackShapeTouchResponse {
+      .ytSpecTouchFeedbackShapeFill {
+        background-color: @text !important;
+      }
+      .ytSpecTouchFeedbackShapeStroke {
+        border-color: @surface2 !important;
+      }
+    }
+    .ytSpecTouchFeedbackShapeTouchResponseInverse {
+      .ytSpecTouchFeedbackShapeFill {
+        background-color: @base !important;
+      }
+      .ytSpecTouchFeedbackShapeStroke {
+        border-color: @base !important;
+      }
+    }
+    .ytSpecTouchFeedbackShapeOverlayTouchResponse {
+      .ytSpecTouchFeedbackShapeFill {
+        background-color: @white !important;
+      }
+      .ytSpecTouchFeedbackShapeStroke {
+        border-color: fade(@white, 30%) !important;
+      }
+    }
+    .ytSpecTouchFeedbackShapeOverlayTouchResponseInverse {
+      .ytSpecTouchFeedbackShapeFill {
+        background-color: @black !important;
+      }
+      .ytSpecTouchFeedbackShapeStroke {
+        border-color: fade(@black, 30%) !important;
+      }
+    }
+    .ytLightTouchFeedbackShapeHoverOverlayDefault .ytLightTouchFeedbackShapeHoverOverlay {
+      background-color: fade(@text, 8%) !important;
+    }
+    .ytLightTouchFeedbackShapeHoverOverlayInverse .ytLightTouchFeedbackShapeHoverOverlay {
+      background-color: fade(@base, 10%) !important;
+    }
+
+    /* Notifications Bell and Indicator */
+    .ytSpecIconBadgeShapeStyleOverlay .ytSpecIconBadgeShapeIcon,
+    .ytSpecIconBadgeShapeBadge {
+      color: @text;
+    }
+    .ytSpecIconBadgeShapeTypeNotification .ytSpecIconBadgeShapeBadge {
+      background-color: @accent;
+      color: @base;
+    }
+
+    /* Buttons */
+
+    .yt-spec-button-shape-next--mono,
+    .ytSpecButtonShapeNextMono {
+      &.yt-spec-button-shape-next--tonal,
+      &.ytSpecButtonShapeNextTonal {
+        color: @text;
+        background-color: @surface0;
+
+        [fill="rgb(3,3,3)"],
+        [fill="rgb(0,0,0)"],
+        [fill="rgb(255,255,255)"] {
+          fill: @text;
+        }
+
+        [stroke="rgb(0,0,0)"],
+        [stroke="rgb(255,255,255)"] {
+          stroke: @text;
+        }
+
+        /* Accent for filled-in thumbs up (like button) */
+        [animated-icon-type="LIKE"] {
+          g path[fill] {
+            fill: @accent;
+
+            + [stroke] {
+              stroke: @accent;
+            }
+          }
+        }
+
+        &:hover {
+          background-color: @surface1;
+        }
+      }
+
+      &.yt-spec-button-shape-next--outline,
+      &.ytSpecButtonShapeNextOutline {
+        color: @text;
+        border-color: @surface2;
+
+        &:hover {
+          background-color: @surface2;
+        }
+      }
+
+      &.yt-spec-button-shape-next--text,
+      &.ytSpecButtonShapeNextText {
+        color: @text;
+
+        /* Accent for filled-in thumbs up (like button) */
+        path[d="M3,11h3v10H3V11z M18.77,11h-4.23l1.52-4.94C16.38,5.03,15.54,4,14.38,4c-0.58,0-1.14,0.24-1.52,0.65L7,11v10h10.43 c1.06,0,1.98-0.67,2.19-1.61l1.34-6C21.23,12.15,20.18,11,18.77,11z"] {
+          fill: @accent;
+        }
+
+        &:hover {
+          background-color: @surface1;
+        }
+      }
+
+      &.yt-spec-button-shape-next--filled,
+      &.ytSpecButtonShapeNextFilled {
+        color: @base;
+        background-color: @accent;
+
+        &:hover {
+          background-color: darken(@accent, 5%);
+        }
+      }
+    }
+
+    .yt-spec-button-shape-next--disabled,
+    .ytSpecButtonShapeNextDisabled {
+      color: @overlay1;
+    }
+
+    .yt-spec-button-shape-next--overlay,
+    .ytSpecButtonShapeNextOverlay {
+      &.yt-spec-button-shape-next--tonal,
+      &.ytSpecButtonShapeNextTonal {
+        color: @text;
+        background-color: @surface0;
+        &:hover {
+          background-color: @surface1;
+        }
+      }
+      &.yt-spec-button-shape-next--text,
+      &.ytSpecButtonShapeNextText {
+        color: @text;
+        &:hover {
+          background-color: @surface0;
+        }
+      }
+
+      &.yt-spec-button-shape-next--filled,
+      &.ytSpecButtonShapeNextFilled {
+        color: @base;
+        background-color: @accent;
+      }
+
+      &.yt-spec-button-shape-next--outline,
+      &.ytSpecButtonShapeNextOutline {
+        color: @text;
+        border-color: @surface1;
+        &:hover {
+          background: @surface0;
+        }
+      }
+    }
+
+    .yt-spec-button-shape-next--call-to-action,
+    .ytSpecButtonShapeNextCallToAction {
+      &.yt-spec-button-shape-next--outline,
+      &.ytSpecButtonShapeNextOutline {
+        color: @accent;
+        border-color: @surface2;
+
+        &:hover {
+          background-color: fade(@accent, 30%);
+          color: @accent;
+        }
+      }
+
+      &.yt-spec-button-shape-next--text,
+      &.ytSpecButtonShapeNextText {
+        color: @accent;
+
+        &:hover {
+          background-color: fade(@accent, 30%);
+        }
+      }
+
+      &.yt-spec-button-shape-next--filled,
+      &.ytSpecButtonShapeNextFilled {
+        color: @base;
+        background-color: @accent;
+
+        &:hover {
+          background-color: lighten(@accent, 5%);
+        }
+      }
+    }
+
+    .yt-spec-button-shape-next--disabled.yt-spec-button-shape-next--filled,
+    .ytSpecButtonShapeNextDisabled.ytSpecButtonShapeNextFilled {
+      color: @subtext0;
+      background-color: fade(@surface1, 70%);
+    }
+
+    .ytSpecButtonShapeNextSizeXs.ytSpecButtonShapeNextSegmentedStart::after,
+    .ytSpecButtonShapeNextSizeS.ytSpecButtonShapeNextSegmentedStart::after,
+    .ytSpecButtonShapeNextSizeM.ytSpecButtonShapeNextSegmentedStart::after,
+    .ytSpecButtonShapeNextSizeL.ytSpecButtonShapeNextSegmentedStart::after,
+    .ytSpecButtonShapeNextSizeXl.ytSpecButtonShapeNextSegmentedStart::after {
+      background: @surface1;
+    }
+
+    .ytSpecButtonShapeNextMonoInverse {
+      &.ytSpecButtonShapeNextFilled {
+        color: @text;
+        background-color: @base;
+      }
+      &.ytSpecButtonShapeNextTonal {
+        color: @base;
+        background-color: fade(@base, 15%);
+        &:hover {
+          background-color: fade(@base, 25%);
+        }
+      }
+      &.ytSpecButtonShapeNextText {
+        color: @base;
+        &:hover {
+          background-color: fade(@base, 15%);
+        }
+      }
+      &.ytSpecButtonShapeNextOutline {
+        color: @base;
+        border-color: fade(@base, 25%);
+      }
+      &.ytSpecButtonShapeNextFocused {
+        color: @base;
+        border-color: @base;
+      }
+    }
+
+    yt-button-renderer,
+    ytd-button-renderer {
+      &.style-primary[is-paper-button],
+      &.style-mono-filled[is-paper-button] {
+        background-color: @accent;
+        color: @base;
+      }
+      &.style-mono-filled[is-paper-button]:hover {
+        background-color: darken(@accent, 5%);
+      }
+      &.style-mono-tonal[is-paper-button] {
+        background-color: @surface0;
+        &:hover {
+          background-color: @surface1;
+        }
+      }
+      &.style-suggestive[is-paper-button],
+      &.style-blue-text[is-paper-button],
+      &.style-blue-text[is-icon-button] {
+        color: @accent;
+      }
+      &.style-suggestive[is-paper-button] tp-yt-paper-button {
+        border-color: @accent;
+      }
+    }
+
+    ytd-toggle-button-renderer {
+      &.style-default[is-paper-button] {
+        background-color: @surface0;
+        color: @subtext0;
+      }
+      &.style-primary[is-paper-button] {
+        background-color: @accent;
+        color: @base;
+      }
+      &.style-default-active[is-icon-button],
+      &.style-default-active[is-paper-button],
+      &.style-suggestive[is-paper-button],
+      &.style-blue-text[is-paper-button] {
+        color: @accent;
+      }
+      &.style-suggestive[is-paper-button] {
+        border-color: @accent;
+      }
+      &.style-default-active[system-icons] {
+        color: @text;
+      }
+    }
+
+    tp-yt-paper-button.ytd-subscribe-button-renderer[subscribed] {
+      background-color: @surface0;
+      color: @subtext0;
+    }
+
+    /* Search box */
+
+    .ytSearchboxComponentHost,
+    .ytSearchboxComponentHostDark {
+      color: var(--ytd-searchbox-text-color);
+    }
+
+    .ytSearchboxComponentInputBox,
+    .ytSearchboxComponentInputBoxDark,
+    .ytSearchboxComponentInputBoxUnified {
+      background: var(--ytd-searchbox-background);
+      color: var(--ytd-searchbox-text-color);
+      border-color: var(--ytd-searchbox-border-color);
+      box-shadow: none;
+    }
+
+    .ytSearchboxComponentInputWrapperIsFocused,
+    .ytSearchboxComponentSuggestionsContainerShowMoreButtonContainer {
+      background: @mantle;
+    }
+
+    .ytSearchboxComponentInputContainerIsFocused.ytSearchboxComponentInputContainerUnified,
+    .ytSearchboxComponentInputBoxUnified:hover,
+    .ytSearchboxComponentDesktop .ytSearchboxComponentClearButton:hover {
+      background-color: @surface0;
+    }
+
+    .ytSearchboxComponentInputBoxHasFocus,
+    .ytSearchboxComponentInputBoxHasFocusDark,
+    .ytSearchboxComponentInputBoxDark.ytSearchboxComponentInputBoxHasFocus {
+      border-color: @accent;
+    }
+
+    .ytSuggestionComponentPersonalizedSuggestion {
+      color: @text;
+    }
+    .ytSuggestionComponentHighlighted,
+    .ytSuggestionComponentSuggestionHover:hover {
+      background: @surface1;
+    }
+    .ytSuggestionComponentLargerRemovedText {
+      color: @overlay1;
+    }
+
+    .ytSearchboxComponentSuggestionsContainer,
+    .ytSearchboxComponentSuggestionsContainerDark,
+    .ytSearchboxComponentSuggestionsContainerUnified {
+      background: var(--yt-spec-raised-background);
+      border-color: var(--yt-spec-raised-background);
+    }
+
+    .ytSearchboxComponentSuggestionsContainerFooterGradient {
+      background: linear-gradient(to bottom, transparent, @mantle);
+    }
+
+    .ytSearchboxComponentSuggestionsHeader,
+    .ytSearchboxComponentReportButton,
+    .ytSuggestionComponentAskHistorySubtitle,
+    .ytSuggestionComponentEntitySubtitle,
+    .ytSuggestionComponentNewVideoText {
+      color: @subtext0;
+    }
+
+    .ytSearchboxComponentReportButton:focus-visible {
+      outline-color: @text;
+    }
+
+    .ytSuggestionComponentRemoveLinkDark {
+      color: @accent;
+    }
+
+    .ytSuggestionComponentNewVideoIcon {
+      background-color: @accent;
+    }
+
+    .ytSuggestionChipHost {
+      background-color: @surface0;
+    }
+
+    .ytSuggestionChipHostHighlighted,
+    .ytSuggestionChipHostHover {
+      background-color: @surface1;
+    }
+
+    .ytSuggestionComponentSuggestion,
+    .ytSuggestionComponentSuggestionDark {
+      color: var(--ytd-searchbox-text-color);
+    }
+
+    .ytSearchboxComponentSearchButton,
+    .ytSearchboxComponentSearchButtonDark {
+      color: var(--ytd-searchbox-text-color);
+      background: var(--yt-spec-raised-background);
+      border-color: var(--ytd-searchbox-border-color);
+    }
+
+    .ytSearchboxComponentClearButtonIcon,
+    .ytSearchboxComponentClearButtonIconDark {
+      color: var(--ytd-searchbox-text-color);
+    }
+
+    /* Video description */
+
+    // Video description background (collapsed on hover)
+    ytd-watch-metadata {
+      --yt-saturated-raised-background: @surface1 !important;
+      --yt-saturated-text-primary: @text !important;
+      --yt-saturated-text-secondary: @subtext1 !important;
+      color: @text;
+
+      #description.ytd-watch-metadata {
+        --ytd-text-inline-expander-button-color: @text !important;
+        background: @surface0 !important;
+      }
+
+      &[description-collapsed] #description.ytd-watch-metadata:hover {
+        --ytd-text-inline-expander-button-color: @text !important;
+        background: @surface1 !important;
+      }
+
+      #info-container.ytd-watch-metadata,
+      #description-placeholder.ytd-watch-metadata {
+        color: @subtext0;
+      }
+    }
+
+    #owner-sub-count.ytd-video-owner-renderer {
+      color: @subtext0;
+    }
+
+    ytd-watch-info-text,
+    .ytVideoTitleHeaderViewModelTitle {
+      color: @text;
+    }
+    ytd-watch-info-text[metadata-above-the-fold],
+    #call-to-action.ytd-rich-metadata-renderer {
+      color: @subtext0;
+    }
+    ytd-rich-metadata-renderer {
+      background-color: @surface0;
+    }
+    ytd-video-primary-info-renderer,
+    ytd-video-secondary-info-renderer,
+    ytd-rich-metadata-row-renderer[has-divider-line] {
+      border-bottom-color: @surface0;
+    }
+    ytd-watch-flexy[elevated-watch-ambient] .box.ytd-watch-flexy {
+      background: @mantle;
+    }
+    ytd-watch-flexy[split-scroll][fixed-panel-expanded]
+      #related-header.ytd-watch-flexy,
+    ytd-watch-flexy[split-scroll][fixed-panel-watch-next]
+      #related-header.ytd-watch-flexy,
+    ytd-watch-flexy[split-scroll][side-rail-dismissible-panels]
+      #related-header.ytd-watch-flexy,
+    #related-header.ytd-watch-flexy {
+      color: @text !important;
+      background-color: @base !important;
+    }
+
+    /* Modern 2026 Watch right-hand side rail ("More videos", "Description", "Comments") */
+    .ytSideRailViewModelHost {
+      color: @text;
+
+      .ytSideRailViewModelBorder {
+        border-left-color: @surface1 !important;
+      }
+
+      .ytSideRailViewModelCollapsedContainer {
+        background-color: @mantle !important;
+        color: @text !important;
+      }
+
+      .ytSideRailViewModelButton,
+      .ytSideRailViewModelButton .ytSpecButtonShapeWithLabelLabel {
+        color: @text !important;
+      }
+    }
+
+    .ytSpecButtonShapeWithLabelLabel {
+      color: @text !important;
+    }
+    .ytSpecButtonShapeWithLabelIsOverlay .ytSpecButtonShapeWithLabelLabel {
+      color: @white !important;
+    }
+
+    // Video description text (expanded) & "more" / "Show less" buttons
+    ytd-text-inline-expander {
+      --ytd-text-inline-expander-button-color: @text !important;
+      color: @text;
+
+      &[engagement-panel] {
+        --ytd-text-inline-expander-button-color: @text !important;
+        background: @surface0;
+      }
+
+      .button.ytd-text-inline-expander,
+      tp-yt-paper-button#expand.ytd-text-inline-expander,
+      tp-yt-paper-button#collapse.ytd-text-inline-expander,
+      #expand.ytd-text-inline-expander,
+      #collapse.ytd-text-inline-expander {
+        color: @text !important;
+      }
+
+      .ytAttributedStringLinkInheritColor:not(.ytAttributedStringLink) {
+        color: @text !important;
+      }
+    }
+    // Video description YouTube links
+    .ytAttributedStringHighlightTextDecorator {
+      background-color: @surface2 !important;
+    }
+
+    /* Engagement panels */
+    ytd-watch-grid:not([darker-panels])
+      #panels.ytd-watch-grid
+      ytd-engagement-panel-section-list-renderer.ytd-watch-grid,
+    ytd-engagement-panel-section-list-renderer[match-content-theme]
+      #content.ytd-engagement-panel-section-list-renderer,
+    ytd-engagement-panel-section-list-renderer[dialog]
+      #content.ytd-engagement-panel-section-list-renderer,
+    ytd-engagement-panel-section-list-renderer[dropdown],
+    ytd-engagement-panel-section-list-renderer[dropdown]
+      #content.ytd-engagement-panel-section-list-renderer,
+    ytd-engagement-panel-section-list-renderer[dropdown]
+      #footer.ytd-engagement-panel-section-list-renderer,
+    #header.ytd-engagement-panel-title-header-renderer,
+    #subheader.ytd-engagement-panel-title-header-renderer:not(:empty) {
+      background-color: @mantle;
+    }
+
+    ytd-engagement-panel-section-list-renderer[is-persistent-panel],
+    ytd-engagement-panel-section-list-renderer[darker-panels],
+    ytd-engagement-panel-title-header-renderer[darker-panels]
+      #header.ytd-engagement-panel-title-header-renderer {
+      background-color: @base;
+    }
+
+    ytd-engagement-panel-section-list-renderer,
+    #subheader.ytd-engagement-panel-title-header-renderer:not(:empty),
+    .ytPanelHeaderViewModelHost,
+    .engagementPanelHeaderViewModelHostEnableDivider {
+      border-color: @surface0;
+    }
+
+    #header.ytd-engagement-panel-title-header-renderer,
+    .engagementPanelHeaderViewModelTitle {
+      color: @text;
+    }
+
+    #contextual-info.ytd-engagement-panel-title-header-renderer,
+    #subtitle.ytd-engagement-panel-title-header-renderer,
+    .engagementPanelHeaderViewModelCloseButton {
+      color: @subtext0;
+    }
+
+    /* Links */
+    .ytAttributedStringLinkCallToActionColor,
+    .ytAttributedStringLinkOverlayCallToActionColor {
+      color: @accent;
+    }
+
+    /* Course Playlist (e.g. https://www.youtube.com/playlist?list=PLZHQObOWTQDNPOjrT6KVlfJuKtYTftqH6) */
+    .ytwCourseProgressViewModelHostProgressTitle,
+    .ytwCourseProgressViewModelHostProgressSubtitle {
+      color: @text;
+    }
+    .ytwCourseProgressViewModelHostProgressBar {
+      background-color: fade(@white, 20%);
+
+      .ytwCourseProgressViewModelHostProgressBarFill {
+        background-color: @text;
+      }
+    }
+
+    .ytwHowThisWasMadeSectionViewModelSectionTitle,
+    .ytwHowThisWasMadeSectionViewModelBodyHeader {
+      color: @text;
+    }
+
+    .ytwHowThisWasMadeSectionViewModelBodyText {
+      color: @subtext0;
+    }
+
+    // "Ask" - AI chat
+    .ytVideoDescriptionYouchatSectionViewModelSectionTitle {
+      color: @text;
+    }
+    .ytVideoDescriptionYouchatSectionViewModelSubHeaderText {
+      color: @subtext0;
+    }
+    .ytwYouChatItemViewModelHost {
+      color: @text;
+    }
+    .ytwYouChatChipsDataChip {
+      color: @text;
+      border-color: @surface2;
+
+      &:hover {
+        background-color: @surface1;
+      }
+    }
+    .chatInputViewModelChatDisclaimer {
+      color: @subtext0;
+    }
+
+    // Timeline/Transcript
+    .ytwTimelineChapterViewModelTitle,
+    .ytShelfHeaderLayoutTitle {
+      color: @text;
+    }
+    .ytwTranscriptSegmentViewModelHost {
+      color: @subtext0;
+    }
+    .ytwTranscriptSegmentViewModelTimestamp {
+      background-color: @surface2;
+      color: @subtext1;
+    }
+    .ytwTranscriptSegmentViewModelTimestampActive {
+      background-color: @overlay0;
+      color: @text;
+    }
+    ytd-transcript-footer-renderer,
+    ytd-transcript-search-box-renderer,
+    ytd-transcript-search-panel-renderer,
+    #error-container.ytd-transcript-search-panel-renderer,
+    ytd-transcript-section-header-renderer,
+    ytd-transcript-segment-list-renderer {
+      background-color: @mantle;
+    }
+    .input-container.ytd-transcript-search-box-renderer {
+      background-color: @base;
+    }
+    .icon.ytd-transcript-search-box-renderer,
+    .clear-button.ytd-transcript-search-box-renderer {
+      --iron-icon-stroke-color: @text;
+    }
+    #transcript-search-box-input.ytd-transcript-search-box-renderer {
+      color: @text;
+      caret-color: @accent;
+
+      &::placeholder {
+        color: @subtext0;
+      }
+    }
+    .segment.ytd-transcript-segment-renderer:hover,
+    .segment.ytd-transcript-segment-renderer:focus,
+    .segment.ytd-transcript-segment-renderer:active,
+    ytd-transcript-segment-renderer.active .segment.ytd-transcript-segment-renderer,
+    .transcript-section-header.ytd-transcript-section-header-renderer:hover {
+      background-color: @surface0;
+    }
+    .segment-timestamp.ytd-transcript-segment-renderer {
+      color: @accent;
+      background-color: fade(@accent, 20%);
+    }
+    .segment-text.ytd-transcript-segment-renderer,
+    yt-icon-button.ytd-transcript-segment-renderer
+      yt-icon.ytd-transcript-segment-renderer,
+    #no-results.ytd-transcript-segment-list-renderer {
+      color: @text;
+    }
+
+    // Video Attributes (Music, Games)
+    .videoAttributesSectionViewModelTitle,
+    .ytVideoAttributeViewModelTitle {
+      color: @text;
+    }
+    .ytVideoAttributeViewModelSubtitle,
+    .ytVideoAttributeViewModelSecondarySubtitle {
+      color: @subtext1;
+    }
+
+    /* Thumbnails */
+
+    .ytp-sb-unsubscribe {
+      background-color: @surface2;
+      color: @text;
+    }
+    .ytp-sb-subscribe {
+      background-color: @accent;
+      color: @base;
+    }
+
+    // Watch progress bar
+    .ytThumbnailOverlayProgressBarHostWatchedProgressBar {
+      background-color: @surface2;
+    }
+    .ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment {
+      background: @accent;
+    }
+    .ytThumbnailOverlayProgressBarHostProgressBarActiveSegment {
+      background-color: @white;
+    }
+    .ytThumbnailOverlayProgressBarHostProgressBarFixedToBottomActiveSegment {
+      background-color: fade(@white, 70%);
+    }
+    .ytThumbnailOverlayProgressBarHostProgressBarFixedToBottomInactiveSegment {
+      background-color: @surface2;
+    }
+    // Watch progress bar (legacy component)
+    ytd-thumbnail-overlay-resume-playback-renderer {
+      background-color: @surface2;
+
+      #progress.ytd-thumbnail-overlay-resume-playback-renderer {
+        background: @accent;
+      }
+    }
+
+    /* Panels, popups, tooltips */
+
+    .ytp-tooltip-bottom-text {
+      background: fade(@surface0, 90%);
+      color: @text;
+      text-shadow: none;
+    }
+
+    .ytp-popup {
+      background: fade(@surface0, 90%);
+      text-shadow: none;
+    }
+
+    .ytp-panel-menu,
+    .ytp-panel-header,
+    .ytp-panel-footer,
+    .ytp-menuitem-label,
+    .ytp-premium-label,
+    .ytp-menuitem-content,
+    .ytp-menuitem-label-count,
+    .ytp-menu-label-secondary,
+    .ytd-menu-title-renderer {
+      color: @text;
+    }
+
+    .ytp-panel-footer-content-link {
+      color: @accent;
+    }
+
+    .ytp-panel-back-button {
+      @svg: escape(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 32 32" version="1.1"><path d="m19.41 20.09-4.58-4.59 4.58-4.59L18 9.5l-6 6 6 6z" fill="@{text}"/></svg>'
+      );
+      background-image: url("data:image/svg+xml,@{svg}");
+    }
+
+    .ytp-menuitem[aria-checked="false"] .ytp-menuitem-toggle-checkbox {
+      &::after {
+        background-color: @overlay1;
+      }
+    }
+    .ytp-menuitem[aria-checked="true"] .ytp-menuitem-toggle-checkbox {
+      background-color: @surface2;
+
+      &::after {
+        background-color: @text;
+      }
+    }
+
+    .ytp-menuitem {
+      &:not([aria-disabled="true"]):hover {
+        background-color: @surface1;
+      }
+    }
+
+    /* Video player */
+
+    // Shorts and video hover preview progress bars
+    yt-progress-bar {
+      .ytProgressBarLineProgressBarPlayed,
+      .ytProgressBarPlayheadProgressBarPlayheadDot {
+        background: @accent;
+      }
+
+      .ytProgressBarLineProgressBarHovered,
+      .ytProgressBarLineProgressBarBackground {
+        background: @text; // (background) opacity is already adequately set
+      }
+    }
+
+    .ytp-cards-button {
+      .ytp-cards-button-icon {
+        use {
+          fill: @black;
+        }
+        path {
+          fill: @white;
+        }
+      }
+    }
+    .ytp-cards-teaser {
+      .ytp-cards-teaser-box {
+        background-color: @surface2;
+        border-bottom-color: @surface2;
+      }
+      .ytp-cards-teaser-text {
+        color: @text;
+      }
+    }
+
+    .html5-video-player {
+      color: @white;
+      & when (@oled = 0) {
+        background-color: @crust;
+      }
+
+      .ytp-swatch-background-color,
+      .ytp-play-progress {
+        background: @accent;
+      }
+
+      .ytp-svg-fill,
+      [fill="#fff"] {
+        fill: @white;
+      }
+
+      .ytp-volume-slider-handle {
+        &,
+        &::before {
+          background-color: @white;
+        }
+        &::after {
+          background-color: fade(@white, 20%);
+        }
+      }
+
+      .ytp-time-current,
+      .ytp-time-separator,
+      .ytp-time-duration {
+        color: @white;
+      }
+
+      .ytp-live-badge {
+        &[disabled]::before {
+          background: @accent;
+        }
+        &::before {
+          background: @overlay0;
+        }
+      }
+
+      .ytp-button,
+      .ytp-subtitles-button {
+        &[aria-pressed]::after {
+          background-color: @accent;
+        }
+      }
+
+      /* stats for nerds */
+      .ytp-sfn {
+        background: fade(@base, 80%);
+        color: @text;
+      }
+
+      .ytp-autonav-toggle-button {
+        background-color: @surface2;
+
+        &::after {
+          @svg: escape(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none"><path d="M12.75 4.5h-3c-.6 0-1.17.23-1.6.65-.42.43-.65 1-.65 1.6v22.5c0 .59.23 1.16.65 1.59.43.42 1 .66 1.6.66h3c.59 0 1.16-.24 1.59-.66.42-.43.66-1 .66-1.59V6.75c0-.6-.24-1.17-.66-1.6-.43-.42-1-.65-1.59-.65m13.5 0h-3c-.6 0-1.17.23-1.6.65-.42.43-.65 1-.65 1.6v22.5c0 .59.23 1.16.65 1.59.43.42 1 .66 1.6.66h3c.59 0 1.16-.24 1.59-.66.42-.43.66-1 .66-1.59V6.75c0-.6-.24-1.17-.66-1.6-.43-.42-1-.65-1.59-.65" fill="@{white}"/></svg>'
+          );
+          background-image: url("data:image/svg+xml,@{svg}");
+          background-color: @overlay1;
+        }
+
+        &[aria-checked="true"] {
+          &::after {
+            @svg: escape(
+              '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none"><path d="m17 8.6-6.11-3.61c-1.5-.88-3.39.2-3.39 1.94v22.13c0 1.74 1.89 2.82 3.39 1.94L17 27.4zm0 0v18.8L33 18z" fill="@{black}"/></svg>'
+            );
+            background-image: url("data:image/svg+xml,@{svg}");
+            background-color: @white;
+          }
+        }
+      }
+    }
+
+    /* Video highlight */
+    ytd-rich-item-renderer.ytd-rich-item-renderer-highlight {
+      background-color: fade(@accent, 10%);
+      box-shadow: fade(@accent, 10%) 0 0 0 10px;
+    }
+
+    #shorts-container {
+      --yt-spec-static-overlay-text-primary: @white;
+
+      .YtwFactoidRendererLabel,
+      .ytwFactoidRendererLabel {
+        color: @subtext0;
+      }
+      .YtwFactoidRendererValue,
+      .ytwFactoidRendererValue {
+        color: @text;
+      }
+
+      ytd-reel-video-renderer:not([is-watch-while-mode]) {
+        .ytSpecButtonShapeWithLabelLabel {
+          color: @subtext1 !important;
+        }
+      }
+      ytd-reel-video-renderer[is-watch-while-mode]
+        .ytSpecButtonShapeWithLabelLabel {
+        color: @white !important;
+      }
+
+      .ytdVolumeControlsMuteIcon {
+        color: @white;
+      }
+
+      /* Suggested actions over video */
+      .YtdShortsSuggestedActionStaticHostContainer,
+      .ytShortsSuggestedActionViewModelStaticHostContainer {
+        background-color: @black;
+
+        .YtdShortsSuggestedActionStaticHostLeadingIcon,
+        .ytShortsSuggestedActionViewModelStaticHostLeadingIcon,
+        .YtdShortsSuggestedActionStaticHostPrimaryText,
+        .ytShortsSuggestedActionViewModelStaticHostPrimaryText {
+          color: @white;
+        }
+      }
+    }
+    // Video/thumbnail renderer overlayed buttons
+    .ytBadgeShapeThumbnailDefaultRedesign, // Timestamp
+    // Play Next
+    .yt-spec-button-shape-next--overlay-dark.yt-spec-button-shape-next--tonal[style="background-color: rgba(0, 0, 0, 0.3);"],
+    .ytSpecButtonShapeNextOverlayDark.ytSpecButtonShapeNextTonal[style="background-color: rgba(0, 0, 0, 0.3);"],
+    .ytdVolumeControlsBackgroundScrim, // Shorts Volume Slider
+    .ytInlinePlayerControlsTopRightControlsCircleButton // Homepage
+    {
+      background: fade(@black, 60%) !important;
+      color: @white;
+    }
+
+    .yt-spec-button-shape-next--overlay-dark.yt-spec-button-shape-next--filled,
+    .ytSpecButtonShapeNextOverlayDark.ytSpecButtonShapeNextFilled {
+      background: @accent;
+      color: @base;
+    }
+
+    /* Video previews */
+
+    // Background (on hover)
+    .ytSpecTouchFeedbackShapeHoverEffect {
+      background-color: @surface0 !important;
+    }
+    .ytLockupViewModelCard,
+    ytd-compact-video-renderer[music-metadata-video-lockup] {
+      background-color: @surface0;
+    }
+    .ytLockupViewModelEndorsement {
+      color: @subtext0;
+    }
+    .ytLockupViewModelProtectBackground {
+      background-color: fade(@base, 80%);
+    }
+    .ytLockupMetadataViewModelMoveLockupOverflowMenuToBottomRight:not(
+        .ytLockupMetadataViewModelOverlay
+      )
+      .ytLockupMetadataViewModelMenuButton::before {
+      background: radial-gradient(circle, @base 60%, transparent 100%);
+    }
+    .flex-container.ytd-compact-station-renderer {
+      background-color: @base;
+    }
+    // Title
+    .ytLockupMetadataViewModelTitle,
+    #video-title.ytd-rich-grid-media,
+    h3.ytd-rich-grid-media,
+    #video-title.ytd-rich-grid-slim-media,
+    h3.ytd-rich-grid-slim-media,
+    #video-title.ytd-video-renderer,
+    .title-and-badge.ytd-video-renderer,
+    h3.ytd-compact-video-renderer,
+    h3.ytd-compact-promoted-video-renderer,
+    h3.ytd-compact-playlist-renderer,
+    h3.ytd-compact-radio-renderer,
+    h3.ytd-compact-station-renderer,
+    h3.ytd-compact-movie-renderer,
+    h3.ytd-playlist-renderer,
+    h3.ytd-playlist-video-renderer,
+    h3.ytd-grid-playlist-renderer,
+    h3.ytd-grid-radio-renderer,
+    h3.ytd-grid-show-renderer,
+    h3.ytd-grid-movie-renderer,
+    #video-title.yt-simple-endpoint.ytd-grid-video-renderer,
+    h3.ytd-grid-video-renderer,
+    #title-container.ytd-shelf-renderer,
+    #title.ytd-shelf-renderer,
+    #title.ytd-rich-shelf-renderer,
+    #header.ytd-reel-shelf-renderer,
+    #title.ytd-reel-shelf-renderer {
+      color: @text !important;
+    }
+    // Details
+    .ytLockupMetadataViewModelMetadata,
+    .ytLockupMetadataViewModelAttribution,
+    #attributed-channel-name.ytd-video-meta-block,
+    #channel-name.ytd-video-meta-block,
+    #video-info.ytd-video-meta-block,
+    #byline.ytd-video-meta-block,
+    #separator.ytd-video-meta-block,
+    #attributed-channel-name.ytd-video-renderer,
+    #channel-name.ytd-video-renderer,
+    #description-text.ytd-video-renderer,
+    .metadata-snippet-text.ytd-video-renderer,
+    .metadata-snippet-text-navigation.ytd-video-renderer,
+    #attributed-channel-name.ytd-grid-video-renderer,
+    #channel-name.ytd-grid-video-renderer,
+    #video-info.ytd-grid-video-renderer,
+    #video-count-text.ytd-compact-station-renderer,
+    .movie-metadata.ytd-compact-movie-renderer,
+    #view-more.ytd-playlist-renderer,
+    #contributor.ytd-playlist-video-renderer,
+    #stats.ytd-playlist-sidebar-primary-info-renderer,
+    #view-more.ytd-grid-playlist-renderer,
+    #view-all.ytd-grid-renderer,
+    .grid-movie-renderer-metadata.ytd-grid-movie-renderer,
+    #thumbnail-attribution.ytd-grid-channel-renderer,
+    #subtitle.ytd-shelf-renderer,
+    #title-annotation.ytd-shelf-renderer,
+    #subtitle.ytd-rich-shelf-renderer,
+    #subtitle.ytd-reel-shelf-renderer {
+      --yt-endpoint-color: @subtext0;
+      --yt-endpoint-visited-color: @subtext0;
+      color: @subtext0 !important;
+    }
+    #channel-name.ytd-video-meta-block[verified],
+    #channel-name.ytd-grid-video-renderer[verified] {
+      --yt-endpoint-color: @text;
+      --yt-endpoint-hover-color: @text;
+      --yt-endpoint-visited-color: @text;
+      color: @text !important;
+    }
+    ytd-playlist-header-renderer[no-cinematic-data],
+    ytd-playlist-header-renderer[no-cinematic-data]
+      ytd-text-inline-expander.ytd-playlist-header-renderer,
+    #label.ytd-playlist-add-to-option-renderer,
+    yt-sort-filter-sub-menu-renderer,
+    yt-sort-filter-sub-menu-renderer.ytd-playlist-show-metadata-renderer {
+      color: @text !important;
+    }
+
+    /* Dropdown menus & "Sort by" triggers (Comments, Channel, Playlist) */
+    yt-dropdown-menu {
+      #icon-label.yt-dropdown-menu,
+      #label-icon.yt-dropdown-menu,
+      #label.yt-dropdown-menu,
+      .yt-dropdown-menu[style-target="label-text"],
+      .item.yt-dropdown-menu,
+      a.yt-simple-endpoint.yt-dropdown-menu {
+        color: @text !important;
+      }
+
+      #subtitle.yt-dropdown-menu {
+        color: @subtext0 !important;
+      }
+    }
+    ytd-rich-shelf-renderer[show-bottom-divider]
+      #dismissible.ytd-rich-shelf-renderer,
+    grid-shelf-view-model.ytd-item-section-renderer,
+    ytd-exploratory-results-renderer.ytd-item-section-renderer,
+    ytd-horizontal-card-list-renderer.ytd-item-section-renderer:not(
+        :first-child
+      ),
+    ytd-reel-shelf-renderer.ytd-item-section-renderer,
+    ytd-shelf-renderer.ytd-item-section-renderer {
+      border-color: @surface0;
+    }
+    // Badges (e.g. "CC", "New")
+    .ytBadgeShapeThumbnailSpecial,
+    .ytBadgeShapeDefault {
+      color: @base;
+      background: @accent;
+    }
+    // "Fundraiser"
+    .ytBadgeShapeCommerce {
+      color: @green;
+    }
+    // "Live"
+    .ytBadgeShapeThumbnailLive,
+    .ytBadgeShapeLive {
+      background: @accent;
+      color: @base;
+    }
+    // "Verified"
+    .ytBadgeSupportedRendererBadgeShape {
+      &.ytBadgeSupportedRendererBadgeShapeStyleTypeVerified,
+      &.ytBadgeSupportedRendererBadgeShapeStyleTypeVerifiedArtist {
+        &,
+        badge-shape,
+        .ytBadgeShapeIcon {
+          background: transparent;
+        }
+
+        .ytBadgeShapeIcon {
+          color: @accent;
+        }
+      }
+    }
+    .ytBadgeShapeSimpleBlueIcon {
+      color: @subtext0;
+      background: @surface0;
+      .ytBadgeShapeIcon {
+        color: @sapphire;
+      }
+    }
+    .ytBadgeShapeStatusDefault,
+    .badge-style-type-simple.ytd-badge-supported-renderer,
+    .badge-style-type-simple-strikethrough.ytd-badge-supported-renderer,
+    .badge-style-type-accelerator.ytd-badge-supported-renderer,
+    .badge-style-type-medium-grey.ytd-badge-supported-renderer {
+      color: @subtext0;
+      background: @surface0;
+    }
+    .ytBadgeShapeStatusNew {
+      color: @accent;
+      outline-color: @accent;
+    }
+    .ytBadgeShapeStatusComplete {
+      color: @green;
+      background: fade(@green, 20%);
+    }
+    .ytBadgeShapeStatusWarning {
+      color: @yellow;
+      background: fade(@yellow, 20%);
+    }
+    .ytBadgeShapeStatusError {
+      color: @red;
+      background: fade(@red, 20%);
+    }
+    .ytBadgeShapeMembership,
+    .badge-style-type-members-only.ytd-badge-supported-renderer,
+    .badge-style-type-ypc.ytd-badge-supported-renderer {
+      color: @green;
+      background: @surface0;
+    }
+    .badge-style-type-blue.ytd-badge-supported-renderer {
+      color: @sapphire;
+      background: fade(@sapphire, 20%);
+    }
+    .badge-style-type-featured.ytd-badge-supported-renderer {
+      background: @accent;
+      color: @base;
+    }
+    .ytBadgeShapeSale,
+    .ytBadgeShapeSale .ytBadgeShapeIcon,
+    .badge-style-type-red.ytd-badge-supported-renderer,
+    .badge-style-type-live-now.ytd-badge-supported-renderer,
+    .badge-style-type-starting-soon.ytd-badge-supported-renderer {
+      color: @red;
+    }
+    .ytBadgeShapeTimely {
+      color: @subtext0;
+      .ytBadgeShapeIcon {
+        color: @accent;
+      }
+    }
+    .ytBadgeShapePromoted,
+    .ytBadgeShapeAd:not(.ytBadgeShapeOverlay) {
+      color: @text;
+    }
+
+    /* Shorts titles and views on homepage */
+    .shortsLockupViewModelHostOutsideMetadataEndpoint,
+    .shortsLockupViewModelHostOutsideMetadata {
+      color: @text;
+    }
+    .shortsLockupViewModelHostOutsideMetadataSubhead {
+      color: @subtext0;
+    }
+    .shortsLockupViewModelHostMetadataSubheadError {
+      color: @red;
+    }
+    .ytShortsSuggestedActionViewModelExtractOverlayContainer,
+    .ytShortsSuggestedActionViewModelExtractOverlayCollapsedTrailingSection,
+    .ytShortsSuggestedActionViewModelExtractOverlayExpandedTrailingSection {
+      background-color: @surface0;
+
+      &:hover {
+        background-color: @surface1;
+      }
+    }
+
+    /* Buy super thanks bar */
+    #progressContainer.tp-yt-paper-progress {
+      background-color: @mantle;
+    }
+
+    #comment-chip-container.yt-pdg-comment-chip-renderer,
+    .slider-knob-inner.tp-yt-paper-slider {
+      background: @accent;
+    }
+
+    #primaryProgress.tp-yt-paper-progress {
+      background: linear-gradient(139deg, @peach, @maroon, @red, @pink);
+    }
+
+    #container.ytd-pdg-comment-preview-renderer {
+      background-color: @mantle;
+    }
+
+    #comment-chip-price.yt-pdg-comment-chip-renderer,
+    yt-icon.yt-pdg-comment-chip-renderer {
+      color: @crust;
+    }
+
+    /* Avatar */
+    .ytSpecAvatarShapeLiveRing::after {
+      background: @accent !important;
+    }
+    .ytSpecAvatarShapeLiveBadge {
+      background-color: @accent;
+    }
+    .ytSpecAvatarShapeLiveBadgeText {
+      color: @base;
+    }
+    .ytAvatarStackViewModelTextContainer {
+      background-color: @surface0;
+      border-color: @base;
+    }
+    .ytAvatarStackViewModelAvatarDecoratedText {
+      color: @subtext0;
+    }
+
+    /* Channel pages & Content Metadata (Home / Channel / Watch lockups) */
+
+    yt-content-metadata-view-model,
+    .ytContentMetadataViewModelHost {
+      color: @subtext0;
+
+      .ytContentMetadataViewModelMetadataText,
+      .ytContentMetadataViewModelDelimiter {
+        color: @subtext0;
+      }
+    }
+
+    // Channel header & metadata (cross-polarity safe for both html[dark] and html:not([dark]))
+    yt-page-header-view-model,
+    .ytPageHeaderViewModelHost {
+      .ytPageHeaderViewModelTitle,
+      .ytPageHeaderViewModelTitle .yt-core-attributed-string {
+        color: @text !important;
+      }
+
+      // Subscribers, handle, and video statistics
+      .ytPageHeaderViewModelContentMetadata:not(.ytPageHeaderViewModelContentMetadataOverlay),
+      yt-content-metadata-view-model,
+      .ytContentMetadataViewModelHost {
+        color: @subtext0 !important;
+
+        .ytContentMetadataViewModelMetadataText,
+        .ytContentMetadataViewModelDelimiter,
+        .yt-core-attributed-string {
+          color: @subtext0 !important;
+        }
+
+        // Emphasized handle and verified badge across both Native Light & Native Dark inline styles
+        [style*="color: rgb(255, 255, 255)"],
+        [style*="color: rgb(241, 241, 241)"],
+        [style*="color: rgb(15, 15, 15)"],
+        [style*="color: rgb(3, 3, 3)"],
+        [style*="color: rgb(0, 0, 0)"],
+        [style*="font-weight: 500"] {
+          color: @text !important;
+        }
+
+        [style*="color: rgb(170, 170, 170)"],
+        [style*="color: rgb(96, 96, 96)"] {
+          color: @subtext0 !important;
+        }
+
+        a.yt-core-attributed-string__link {
+          color: @accent !important;
+        }
+      }
+    }
+    .ytPageHeaderViewModelAttribution:not(
+        .ytPageHeaderViewModelAttributionOverlay
+      ) {
+      color: @text;
+    }
+    // Channel bio
+    .ytTruncatedTextHost {
+      color: @subtext0;
+    }
+    // "...More", "and X more links"
+    .ytAttributionViewModelSuffix .ytAttributedStringLinkCallToActionColor,
+    .ytTruncatedTextAbsoluteButton {
+      color: @text;
+    }
+
+    // Channel tabs
+    .ytTabShapeTab {
+      color: @subtext0 !important;
+    }
+    .ytTabShapeTabSelected {
+      color: @text !important;
+    }
+    .tabGroupShapeSlider {
+      background-color: @text !important;
+    }
+    .ytTabShapeHost:hover .ytTabShapeTabBar {
+      background-color: @subtext1;
+    }
+
+    /* Components */
+
+    /* Menus and context sheets */
+    .ytContextualSheetLayoutHost,
+    ytd-menu-popup-renderer,
+    ytd-multi-page-menu-renderer,
+    ytd-simple-menu-header-renderer,
+    tp-yt-paper-listbox.yt-dropdown-menu {
+      background-color: @mantle;
+    }
+    ytd-simple-menu-header-renderer {
+      color: @text;
+      border-bottom-color: @surface0;
+    }
+    #back-button.ytd-simple-menu-header-renderer,
+    .ytTooltipContainerEffectMakerTooltipContent {
+      color: @text;
+    }
+    .ytTooltipContainerEffectMakerTooltipContent {
+      background-color: @surface0;
+    }
+    .snackbarViewModelHost,
+    .ytCardViewModelInverted,
+    yt-tooltip-renderer,
+    tp-yt-paper-toast.yt-notification-action-renderer {
+      --yt-button-color: @base;
+      background-color: @text;
+      color: @base;
+    }
+    .ytListItemViewModelTappable:hover,
+    .ytListItemViewModelHovered,
+    .ytListItemViewModelKeyboardFocused:focus-within,
+    tp-yt-paper-item.ytd-menu-navigation-item-renderer:hover,
+    tp-yt-paper-item.ytd-menu-navigation-item-renderer:focus,
+    tp-yt-paper-item.ytd-menu-service-item-renderer:hover,
+    tp-yt-paper-item.ytd-menu-service-item-renderer:focus,
+    tp-yt-paper-item.ytd-menu-service-item-download-renderer:hover,
+    tp-yt-paper-item.ytd-menu-custom-icon-item-renderer:hover,
+    ytd-menu-service-item-renderer[is-selected],
+    tp-yt-paper-listbox.yt-dropdown-menu tp-yt-paper-item.yt-dropdown-menu:hover,
+    tp-yt-paper-listbox.yt-dropdown-menu .iron-selected.yt-dropdown-menu,
+    #items.yt-multi-page-menu-section-renderer
+      > .yt-multi-page-menu-section-renderer:not(
+        [compact-link-style="compact-link-style-type-disclaimer"]
+      ):not(ytd-message-renderer):hover {
+      background-color: @surface0;
+    }
+    .ytListItemViewModelDivider,
+    ytd-menu-navigation-item-renderer[has-separator]:not(:last-child)::after,
+    ytd-menu-service-item-download-renderer[has-separator]:not(:last-child)::after,
+    ytd-menu-service-item-renderer[has-separator]:not(:last-child)::after {
+      background-color: @surface0;
+    }
+    .ytListItemViewModelNewContentIndicator {
+      background-color: @accent;
+    }
+    .ytPanelHeaderViewModelTitle,
+    .ytListItemViewModelHost,
+    .ytListItemViewModelTitle,
+    .ytListItemViewModelAccessory,
+    .ytListItemViewModelTrailingLabel,
+    .ytListItemLikeCountViewModelHost,
+    .ytListItemViewCountViewModelHost,
+    yt-formatted-string.ytd-menu-navigation-item-renderer,
+    .ytIconWrapperHost.ytd-menu-navigation-item-renderer,
+    yt-icon.ytd-menu-navigation-item-renderer,
+    yt-formatted-string.title.ytd-menu-service-item-renderer,
+    yt-formatted-string.ytd-menu-service-item-download-renderer,
+    yt-formatted-string.ytd-toggle-menu-service-item-renderer,
+    .action-text.ytd-menu-custom-icon-item-renderer,
+    .ytIconWrapperHost.ytd-menu-service-item-renderer,
+    yt-icon.ytd-menu-service-item-renderer,
+    #account-name.ytd-active-account-header-renderer,
+    #channel-handle.ytd-active-account-header-renderer,
+    #email.ytd-active-account-header-renderer,
+    h2.yt-multi-page-menu-section-renderer,
+    .text.ytd-notification-renderer,
+    .icon-avatar.ytd-notification-renderer yt-icon.ytd-notification-renderer {
+      color: @text;
+    }
+    .launch-icon.ytd-menu-custom-icon-item-renderer,
+    #undo.ytd-notification-text-renderer {
+      color: @accent;
+    }
+    .ytListItemViewModelDisabled,
+    .ytPanelFooterViewModelTextRow,
+    .ytPanelHeaderViewModelSubtitle,
+    #text.ytd-notification-multi-action-renderer,
+    yt-formatted-string.ytd-notification-text-renderer {
+      color: @subtext0;
+    }
+    .ytPanelFooterViewModelHost {
+      border-top-color: @surface0;
+    }
+    .ytListItemViewModelSubtitle,
+    .ytListItemViewModelSuperlabel,
+    .ytListItemViewModelSelectionText,
+    yt-formatted-string.subtitle-text.ytd-menu-service-item-renderer,
+    .metadata.ytd-notification-renderer {
+      color: @subtext1;
+    }
+    ytd-active-account-header-renderer,
+    #sections.ytd-multi-page-menu-renderer
+      > .ytd-multi-page-menu-renderer:not(:last-child),
+    #footer.ytd-multi-page-menu-renderer > .ytd-multi-page-menu-renderer {
+      border-color: @surface0;
+    }
+    /* Dialogs */
+    .ytSpecDialogLayoutHost,
+    yt-confirm-dialog-renderer[dialog][dialog][dialog] {
+      background-color: @mantle;
+
+      .ytDialogHeaderViewModelText,
+      .ytDialogHeaderViewModelHeaderBlock,
+      .ytSpecDialogLayoutTitle,
+      .ytSpecDialogLayoutContent,
+      #title.yt-confirm-dialog-renderer {
+        color: @text;
+      }
+
+      .body-text.yt-confirm-dialog-renderer {
+        color: @subtext0;
+      }
+    }
+
+    /* Dropdowns */
+    .ytDropdownViewModelTitle,
+    .ytDropdownViewModelChevronDown,
+    .ytSelectTriggerViewModelTitle,
+    .ytSelectTriggerViewModelChevronDown {
+      color: @text;
+    }
+    .ytDropdownViewModelLabel,
+    .ytDropdownViewModelSupportHint,
+    .ytSelectTriggerViewModelLabel,
+    .ytSelectTriggerViewModelTitlePlaceholder,
+    .ytSelectTriggerViewModelSupportHint {
+      color: @subtext0;
+    }
+    .ytDropdownViewModelTitlePlaceholder,
+    .ytDropdownViewModelChevronDownDisabled,
+    .ytSelectTriggerViewModelTitleDisabled,
+    .ytSelectTriggerViewModelChevronDownDisabled {
+      color: @subtext1;
+    }
+    .ytDropdownViewModelDropdownContainer,
+    .ytSelectTriggerViewModelContainer {
+      border-color: @surface0;
+    }
+    .ytDropdownViewModelDropdownContainerDisabled,
+    .ytSelectTriggerViewModelContainerDisabled {
+      color: @subtext1;
+      background-color: @surface0;
+    }
+    .ytDropdownViewModelLabelError,
+    .ytDropdownViewModelSupportError,
+    .ytSelectTriggerViewModelLabelError,
+    .ytSelectTriggerViewModelSupportError {
+      color: @red;
+    }
+    .ytDropdownViewModelDropdownContainerErrorBorder,
+    .ytSelectTriggerViewModelContainerErrorBorder {
+      border-color: @red;
+    }
+    .ytStandardsTextareaShapeTextareaContainerOutline:focus-within {
+      border-color: @text;
+    }
+
+    /* Search filters */
+    a.ytd-search-refinement-card-renderer {
+      border-color: @surface0;
+      background-color: @base;
+    }
+    #card-title.ytd-search-refinement-card-renderer,
+    #filter-group-name.ytd-search-filter-group-renderer,
+    ytd-search-filter-renderer.ytd-search-filter-group-renderer {
+      color: @text;
+      border-color: @surface0;
+    }
+    ytd-search-sub-menu-renderer[show-bottom-border]
+      #filter-menu.ytd-search-sub-menu-renderer {
+      border-bottom-color: @surface0;
+    }
+    ytd-search-filter-renderer yt-formatted-string.ytd-search-filter-renderer {
+      color: @subtext0;
+    }
+    ytd-search-filter-renderer.disabled
+      yt-formatted-string.ytd-search-filter-renderer {
+      color: @subtext1;
+    }
+
+    /* Settings */
+    ytd-settings-switch-renderer {
+      color: @text;
+    }
+    #label.ytd-settings-checkbox-renderer,
+    #text.ytd-settings-options-renderer,
+    #aside-text.ytd-settings-radio-option-renderer,
+    #label.ytd-settings-radio-option-renderer {
+      color: @subtext0;
+    }
+
+    /* Share embed */
+    #embed-panel.yt-sharing-embed-renderer {
+      background: @mantle;
+    }
+    #embed-label.yt-sharing-embed-renderer
+      yt-formatted-string.yt-sharing-embed-renderer,
+    #close-panel-icon.yt-sharing-embed-renderer,
+    .link.yt-sharing-embed-renderer,
+    #privacy-mode-info.yt-sharing-embed-renderer {
+      color: @text;
+    }
+    yt-formatted-string.yt-sharing-embed-renderer,
+    #embed-options-label.yt-sharing-embed-renderer,
+    #legal-info.yt-sharing-embed-renderer {
+      color: @subtext0;
+    }
+    #title-bar.yt-sharing-embed-renderer,
+    #additional-info.yt-sharing-embed-renderer,
+    #action-buttons.yt-sharing-embed-renderer {
+      border-color: @surface0;
+    }
+
+    /* Toggles/Switches */
+
+    .ytSwitchShapeTrack {
+      background-color: @surface2;
+    }
+    .ytSwitchShapeKnob {
+      background-color: @mantle;
+    }
+    .ytSwitchShapeTrackActive {
+      background-color: @accent;
+    }
+
+    /* Textareas */
+    .ytStandardsTextareaShapeTextarea {
+      color: @text;
+    }
+    .ytStandardsTextareaShapePlaceholder {
+      color: @subtext0;
+    }
+    .ytStandardsTextareaShapeTextarea::placeholder {
+      color: transparent !important; // defaults important overrides this
+    }
+
+    /* Comments */
+    .ytSubThreadConnection,
+    .ytSubThreadContinuation,
+    .continuation.ytd-comment-view-model {
+      border-left-color: @surface1;
+    }
+    .ytSubThreadConnection {
+      border-bottom-color: @surface1;
+    }
+    .ytSubThreadHovered > .ytSubThreadThreadline .ytSubThreadConnection,
+    .ytSubThreadHovered > .ytSubThreadThreadline .ytSubThreadContinuation,
+    ytd-comment-view-model[hovered] .continuation.ytd-comment-view-model {
+      border-left-color: @overlay0;
+    }
+    .ytSubThreadHovered > .ytSubThreadThreadline .ytSubThreadConnection {
+      border-bottom-color: @overlay0;
+    }
+    yt-formatted-string.ytd-comments-header-renderer,
+    #author-text.yt-simple-endpoint.ytd-comment-view-model,
+    #author-text.yt-simple-endpoint.ytd-comment-view-model span,
+    #content-text.ytd-comment-view-model,
+    #vote-count-middle.ytd-comment-action-buttons-renderer,
+    ytd-comment-action-buttons-renderer[system-icons][is-liked]
+      #vote-count-left.ytd-comment-action-buttons-renderer,
+    ytd-comment-action-buttons-renderer[system-icons][is-liked]
+      #vote-count-middle.ytd-comment-action-buttons-renderer,
+    #dislike-button.ytd-comment-action-buttons-renderer:hover,
+    #like-button.ytd-comment-action-buttons-renderer:hover,
+    #reply-button-end.ytd-comment-engagement-bar:hover,
+    .removed-placeholder.ytd-comment-thread-renderer,
+    .dot.ytd-comment-replies-renderer,
+    #pause-composer.ytd-comment-pause-composer-renderer,
+    .ytwCommentSuggestionsChipButton,
+    ytd-commentbox[is-creation-box] #contenteditable-textarea.ytd-commentbox {
+      color: @text !important;
+    }
+    #pause-composer.ytd-comment-pause-composer-renderer,
+    .ytwCommentImageAttachmentViewModelImageContainer,
+    .ytwCommentSuggestionsChipButton:hover,
+    .ytwCommentSuggestionsChipButton:active {
+      background-color: @surface0;
+    }
+    #content-text.ytd-comment-view-model {
+      --yt-endpoint-color: @accent;
+      --yt-endpoint-hover-color: @accent;
+      --yt-endpoint-visited-color: @accent;
+    }
+    #simplebox-placeholder.ytd-comment-simplebox-renderer,
+    #published-time-text.ytd-comment-view-model,
+    .less-button.ytd-comment-view-model,
+    .more-button.ytd-comment-view-model,
+    .translate-button.ytd-comment-view-model,
+    ytd-comment-action-buttons-renderer,
+    ytd-comment-engagement-bar,
+    #reply-button-end.ytd-comment-engagement-bar,
+    #placeholder-text.ytd-comment-reply-dialog-renderer,
+    #char-count.ytd-comment-input,
+    .ytwCommentImageAttachmentViewModelAlertIcon,
+    .ytwCommentImageAttachmentViewModelUnavailableText,
+    .ytwCommentImageAttachmentViewModelUnsupportedText,
+    .ytwCommentSuggestionsSparkIcon,
+    .ytwCommentSuggestionsDisclaimerText,
+    #comment-count.ytd-comment-action-buttons-renderer,
+    #contenteditable-textarea.ytd-commentbox[aria-label]:empty::before {
+      color: @subtext0;
+    }
+    #placeholder-area.ytd-comment-simplebox-renderer,
+    ytd-comments-header-renderer[engagement-panel],
+    .ytwCommentSuggestionsChipButton {
+      border-color: @surface0;
+    }
+    .channel-owner.ytd-comment-view-model {
+      background-color: @subtext0;
+      color: @on-accent;
+    }
+    ytd-pinned-comment-badge-renderer,
+    #label.ytd-pinned-comment-badge-renderer,
+    #icon.ytd-pinned-comment-badge-renderer {
+      color: @subtext0 !important;
+    }
+    ytd-author-comment-badge-renderer {
+      --ytd-author-comment-badge-name-color: @text !important;
+      color: @text !important;
+
+      #name.ytd-author-comment-badge-renderer,
+      #channel-name.ytd-author-comment-badge-renderer,
+      #text.ytd-channel-name,
+      yt-formatted-string,
+      &:not([creator]) #icon.ytd-author-comment-badge-renderer {
+        color: @text !important;
+      }
+
+      &[creator] {
+        --ytd-author-comment-badge-name-color: @on-accent !important;
+        --ytd-author-comment-badge-background-color: @text !important;
+        background-color: @text !important;
+        color: @on-accent !important;
+
+        #name.ytd-author-comment-badge-renderer,
+        #channel-name.ytd-author-comment-badge-renderer,
+        #text.ytd-channel-name,
+        yt-formatted-string,
+        #icon.ytd-author-comment-badge-renderer {
+          color: @on-accent !important;
+        }
+      }
+    }
+
+    /* Profile Card */
+    // (Click a user's profile picture in the comments to view.)
+    .ytProfileCardViewModelHost {
+      background-color: @mantle;
+
+      // Name and handle
+      .ytProfileIdentityInfoViewModelChannelName,
+      .ytProfileIdentityInfoViewModelMetadataHandleWithBoldFont {
+        color: @text;
+      }
+      // Verification badge
+      .ytProfileIdentityInfoViewModelBadge {
+        filter: @text-filter;
+      }
+      // Statistics
+      .ytProfileIdentityInfoViewModelMetadataContent {
+        color: @subtext0;
+      }
+
+      // Subsection (e.g. "On this channel")
+      .ytProfileInfoViewModelSectionTitle {
+        color: @text;
+      }
+      .ytProfileInfoViewModelSectionSubtitle {
+        color: @subtext1;
+      }
+      .ytProfileInfoViewModelSectionHeartIcon {
+        filter: @subtext1-filter;
+      }
+
+      // Subsection - "Recent comments on this channel"
+      .ytCommentInteractionViewModelVideoTitle {
+        color: @text;
+      }
+      .ytCommentInteractionViewModelCommentContent {
+        color: @subtext1;
+      }
+    }
+
+    /* Live chat replay */
+    .ytVideoMetadataCarouselViewModelHost,
+    .YtVideoMetadataCarouselViewModelHost {
+      background-color: @surface0;
+
+      .ytCarouselTitleViewModelTitle,
+      .YtCarouselTitleViewModelTitle,
+      .yt-core-attributed-string,
+      .yt-icon-shape {
+        color: @text;
+      }
+      .ytTextCarouselItemViewModelHost {
+        color: @subtext1;
+      }
+    }
+
+    /* Category tag pills */
+    .ytChipShapeInactive,
+    .ytChipShapeActiveRedesign {
+      background-color: @surface0;
+      color: @text;
+    }
+    .ytChipShapeInactiveRedesign {
+      color: @subtext0;
+      border-color: @surface0;
+    }
+    .ytChipShapeIconOnlyRound.ytChipShapeInactiveRedesign {
+      color: @text;
+    }
+    .ytChipShapeDisabled {
+      background-color: @surface0;
+      color: @subtext1;
+    }
+    .ytChipShapeFocused {
+      background-color: @base;
+      color: @text;
+      outline-color: @text;
+    }
+    .ytChipShapeActive {
+      background-color: @accent;
+      color: @base;
+    }
+  }
+}
+
+@-moz-document url-prefix("https://studio.youtube.com") {
+  :root[dark] {
+    #catppuccin(@darkFlavor);
+  }
+  :root {
+    #catppuccin(@lightFlavor);
+  }
+
+  #catppuccin(@flavor) {
+    #lib.palette();
+
+    [src="https://www.gstatic.com/youtube/img/creator/yt_studio_logo_white.svg"] {
+      @svg: escape(
+        '<svg viewBox="0 0 97.55 24" xmlns="http://www.w3.org/2000/svg"><path fill="@{accent}" d="M17.1 0S6.4 0 3.8.7a4.15 4.15 0 0 0-3 3C0 6.4 0 12 0 12a45 45 0 0 0 .7 8.2 4.32 4.32 0 0 0 3 3c2.7.8 13.4.8 13.4.8s10.7 0 13.4-.7a4.32 4.32 0 0 0 3-3 45 45 0 0 0 .7-8.2s.1-5.7-.6-8.3a4.32 4.32 0 0 0-3-3C27.9 0 17.1 0 17.1 0m-3.4 6.9 8.9 5.1-8.9 5.1z"/><path fill="@{text}" d="M76.3.9v4.4c0 1.1 0 2 .1 3.3h-.1A3.36 3.36 0 0 0 73.4 7c-2.3 0-3.3 2-3.3 6.6V16c0 4.9.8 6.6 3.2 6.6a3.42 3.42 0 0 0 3.2-2.4h.1l.4 2.1h2.6V.9zm6.688.4c-1.126.032-1.687.55-1.687 2.1 0 1.7.599 2.1 1.799 2.1s1.8-.5 1.8-2.1-.6-2.1-1.8-2.1zM45 1.4c-3.6 0-5 1.7-5 4.9s1.1 4.5 3.7 6.8c1.6 1.4 2.8 2.5 2.8 4.8 0 1.5-.4 2.2-1.6 2.2s-1.7-.8-1.6-3.6h-3.1c-.6 4.2.8 6.1 4.5 6.2 3.5 0 5-1.5 5-5.4 0-3.1-1.3-4.4-3.7-6.6-1.9-1.8-2.8-2.5-2.8-4.6 0-1.4.3-2.2 1.6-2.2s1.6 1.1 1.5 3.9l3.1-.2c.5-4.2-.8-6.2-4.4-6.2m7.6 1.4-.4 4.5h-1.4v2.6H52v8.8c0 2.7.4 3.8 2.6 3.8a7.4 7.4 0 0 0 3.1-.6l-.6-2.2a5.2 5.2 0 0 1-1.3.2c-.5 0-.7-.3-.7-1.7V9.9h2.2V7.3H55V2.8zM91 7c-3.3 0-4.7 1.8-4.7 6.7v2.2c0 4.7 1.1 6.7 4.6 6.7s4.7-2 4.7-6.7v-2.2C95.6 8.9 94.3 7 91 7m-31.8.3v11.4c0 2.7.9 4 2.9 4a3.46 3.46 0 0 0 3.2-2.1h.1l.3 1.8h2.7V7.3H65v12a1.51 1.51 0 0 1-1.4 1c-.7 0-1-.6-1-1.9V7.3zm22.3 0v15.1h3.2V7.3zm9.4 2c1 0 1.3 1 1.3 3.1v4.7c0 2.2-.4 3.1-1.3 3.1s-1.2-.9-1.2-3.1v-4.7c0-2 .2-3.1 1.2-3.1M75 9.4a1.56 1.56 0 0 1 1.3.8v8.5c-.2.9-.9 1.4-1.4 1.3-1 0-1.3-1-1.3-4.4v-1.9c0-3.3.3-4.3 1.4-4.3"/></svg>'
+      );
+      content: url("data:image/svg+xml,@{svg}");
+    }
+
+    &,
+    html,
+    html[dark],
+    html[dark][dark],
+    &[dark],
+    &[light],
+    [light],
+    html[light],
+    html[light][light] {
+      --yt-spec-black-pure-alpha-80: (null);
+      --yt-spec-black-pure-alpha-60: (null);
+      --yt-spec-black-1-alpha-98: (null);
+      --yt-spec-black-1-alpha-95: (null);
+      --iron-icon-fill-color: unset;
+
+      --yt-spec-text-primary: @text;
+      --ytcp-text-primary: @text;
+      --ytcp-text-primary-inverse: @base;
+      --ytcp-static-overlay-text-primary-inverse: @base;
+      --ytcp-wordmark-text: @text;
+      --ytcp-text-secondary: @subtext0;
+      --ytcp-text-disabled: @subtext1;
+      --ytcp-overlay-text-primary: @overlay2;
+
+      --ytcp-general-background-a: @base;
+      --yt-spec-base-background: @base;
+      --yt-spec-black-3: @base;
+
+      --yt-spec-brand-background-solid: @mantle;
+      --ytcp-brand-background-solid: @mantle;
+      --yt-spec-raised-background: @mantle;
+      --ytcp-general-background-b: @mantle;
+      --ytcp-analytics-reach-background: @mantle;
+      --yt-spec-black-2: @mantle;
+
+      --ytcp-general-background-c: @crust;
+      --ytcp-menu-background: @surface0;
+
+      --ytcp-container-border-color: @surface0;
+      --ytcp-container-hovered-border-color: @surface0;
+      --ytcp-line-divider-solid: @surface0;
+      --ytcp-container-border-color-inverse: @subtext0;
+      --ytcp-line-divider-solid-inverse: @subtext0;
+
+      --ytcp-call-to-action: @accent;
+      --ytcp-call-to-action-inverse: @mantle;
+      --ytcp-call-to-action-raised-background: @accent;
+      --yt-spec-brand-button-background: @accent;
+      --ytcp-call-to-action-raised-disabled: @surface2;
+      --ytcp-call-to-action-raised-disabled-background: @overlay2;
+      --ytcp-call-to-action-raised-background-inverse: @base;
+      --ytcp-call-to-action-raised-disabled-inverse: @surface2;
+      --ytcp-call-to-action-raised-disabled-background-inverse: @overlay2;
+
+      --yt-spec-brand-background-primary: @surface0;
+
+      --yt-compact-link-icon-color: @overlay2;
+      --ytcp-icon-active: @accent;
+      --ytcp-icon-inactive: @overlay2;
+      --ytcp-icon-disabled: @overlay0;
+      --ytcp-icon-active-inverse: @overlay1;
+      --ytcp-icon-disabled-inverse: @subtext1;
+
+      --ytcp-error-red: @red;
+      --ytcp-badge-red: @red;
+      --ytcp-error-red-inverse: @red;
+      --ytcp-themed-red-inverse: @red;
+      --ytcp-themed-red: @accent;
+      --ytcp-themed-blue: @accent;
+      --ytcp-badge-blue: fade(@accent, 30%);
+      --ytcp-badge-blue-solid: @blue;
+      --ytcp-themed-blue-inverse: @blue;
+      --ytcp-themed-green: @green;
+      --ytmus-genre-primary-melon: @green;
+      --ytcp-themed-green-inverse: @green;
+      --ytcp-analytics-pine: @green;
+      --ytcp-analytics-pine-inverse: @green;
+      --ytcp-analytics-parrot: @green;
+      --ytcp-themed-yellow: @peach;
+      --ytmus-genre-primary-gold: @peach;
+      --ytcp-yellow-inverse: @peach;
+      --ytcp-badge-yellow: @peach;
+      --ytcp-analytics-yellow: @peach;
+      --ytcp-analytics-apricot: @peach;
+      --ytcp-suggested-action: @teal;
+      --ytcp-analytics-overview: @teal;
+      --ytcp-analytics-revenue: @teal;
+      --ytcp-analytics-default-secondary: @teal;
+      --ytcp-analytics-royal-blue: @lavender;
+      --ytcp-analytics-reach: @lavender;
+      --ytcp-analytics-audience: @lavender;
+      --ytcp-analytics-engagement: @pink;
+      --ytcp-analytics-revenue-secondary: @pink;
+      --ytcp-analytics-bubblegum: @flamingo;
+      --ytmus-genre-primary-ruby: @flamingo;
+      --ytmus-genre-primary-salmon: @mauve;
+      --ytmus-genre-primary-orange: @maroon;
+      --ytmus-genre-primary-sky: @sky;
+      --ytmus-genre-primary-sky-inverse: @sky;
+
+      --yt-spec-badge-chip-background: @surface1;
+      --ytcp-focus-inverse: @accent;
+      --ytcp-focus: @accent;
+      --ytcp-selected-item: @accent;
+      --ytcp-hover-item: @overlay2;
+      --ytcp-chip-active-focus: @accent;
+      --ytcp-playhead: @overlay2;
+      --ytcp-playhead-inverse: @overlay2;
+    }
+
+    ytcp-button.destructive.ytls-error-dialog {
+      color: @base;
+    }
+
+    yt-formatted-string.ytls-error-dialog,
+    tp-yt-iron-icon.ytls-error-dialog {
+      color: @text;
+    }
+  }
+}
+
+@-moz-document domain("m.youtube.com") {
+  html[darker-dark-theme] {
+    #catppuccin(@darkFlavor);
+  }
+  html {
+    #catppuccin(@lightFlavor);
+  }
+
+  #catppuccin(@flavor) {
+    #lib.palette();
+
+    background-color: @base !important;
+    color: @text !important;
+
+    /* Ambient mode */
+    #cinematics {
+      mix-blend-mode: lighten;
+    }
+
+    .mobile-topbar-header[data-mode="watch"],
+    ytm-mobile-topbar-renderer:not([ambient-topbar]) {
+      background: @base;
+    }
+
+    .mobile-topbar-header[data-mode="watch"] .mobile-topbar-logo,
+    .mobile-topbar-header[data-mode="watch"] .mobile-topbar-title,
+    .mobile-topbar-header[data-mode="watch"] .mobile-topbar-header-content {
+      color: @text;
+    }
+
+    .yt-spec-bottom-sheet-layout__bottom-sheet-renderer-container,
+    .ytSpecBottomSheetLayoutContainer,
+    .modern-styling {
+      background: @surface0;
+    }
+
+    .yt-spec-bottom-sheet-layout__bottom-sheet-layout-header-wrapper,
+    .ytSpecBottomSheetLayoutHeaderWrapper {
+      border-bottom-color: @surface0;
+    }
+
+    .yt-spec-bottom-sheet-layout__bottom-sheet-content,
+    .ytSpecBottomSheetLayoutBottomSheetContent {
+      color: @text;
+    }
+
+    /* Comment box */
+    .engagement-panel-container {
+      background: @mantle;
+    }
+
+    /* Bottom bar */
+    ytm-pivot-bar-renderer {
+      background: @mantle;
+      color: @text;
+      border-top-color: @surface0;
+    }
+
+    /* Chips */
+    .chip-bar {
+      background-color: @base;
+    }
+
+    [chip-style*="STYLE_"] {
+      .chip-container {
+        color: @text;
+        background-color: @surface0;
+      }
+
+      &.selected .chip-container {
+        color: @base;
+        background-color: @accent;
+      }
+    }
+
+    /* Buttons */
+
+    .yt-spec-touch-feedback-shape--touch-response,
+    .ytSpecTouchFeedbackShapeTouchResponse {
+      .yt-spec-touch-feedback-shape__fill,
+      .ytSpecTouchFeedbackShapeFill {
+        background-color: @text;
+      }
+
+      .yt-spec-touch-feedback-shape__stroke,
+      .ytSpecTouchFeedbackShapeStroke {
+        border-color: @surface1;
+      }
+    }
+
+    .yt-spec-touch-feedback-shape--overlay-touch-response-inverse
+      .yt-spec-touch-feedback-shape__fill,
+    .ytSpecTouchFeedbackShapeOverlayTouchResponseInverse
+      .ytSpecTouchFeedbackShapeFill {
+      background-color: @accent;
+    }
+    .yt-spec-touch-feedback-shape--overlay-touch-response
+      .yt-spec-touch-feedback-shape__fill,
+    .ytSpecTouchFeedbackShapeOverlayTouchResponse
+      .ytSpecTouchFeedbackShapeFill {
+      background-color: @text;
+    }
+  }
+}

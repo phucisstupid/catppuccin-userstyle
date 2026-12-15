@@ -1,0 +1,2637 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-15T20:17:01.306Z",
+  "upstreamRepo": "https://github.com/catppuccin/userstyles",
+  "upstreamCommit": "d53d64cd619b1378d9aeef7f3101007022b6416b",
+  "youtubeOverride": {
+    "pr": 2341,
+    "url": "https://github.com/catppuccin/userstyles/pull/2341",
+    "title": "fix(youtube): update variables and selectors for new interface"
+  },
+  "counts": {
+    "upstreamTotal": 136,
+    "working": 127,
+    "workingClean": 121,
+    "workingWithCaveats": 6,
+    "excluded": 9
+  },
+  "excluded": [
+    {
+      "slug": "boringproxy",
+      "category": "excluded_placeholder_domain",
+      "reason": "Only matches placeholder domain(\"boring.example.com\"); requires manual domain editing for self-hosted instances."
+    },
+    {
+      "slug": "homepage",
+      "category": "excluded_placeholder_domain",
+      "reason": "Matches placeholder domain(\"homepage.example.com\") and overly broad regexp(\"https?://homepage\\\\..*\") which risks false-matching unrelated sites."
+    },
+    {
+      "slug": "indie-wiki-buddy",
+      "category": "extension_overlay",
+      "reason": "Third-party browser extension overlay matching 32 search/wiki domains (google.*, bing.com, duckduckgo.com, fandom.com, etc.) solely to recolor Indie Wiki Buddy banners; must not hijack primary site matching."
+    },
+    {
+      "slug": "lingva",
+      "category": "excluded_broken_upstream",
+      "reason": "Upstream issue #2364: lingva.ml migrated from Chakra UI to Bootstrap 5 (data-bs-theme); userstyle scopes exclusively to .chakra-ui-light/.chakra-ui-dark so 0 rules apply."
+    },
+    {
+      "slug": "microsoft-word",
+      "category": "excluded_broad_stale",
+      "reason": "Unmaintained; matches all of domain(\"live.com\") (hijacking Outlook Web, OneDrive, Microsoft login) with brittle obfuscated Fluent/Office hashes (.fui-FluentProvider86, ._3_LjxRBZZiG458goXcTPLs)."
+    },
+    {
+      "slug": "openmediavault",
+      "category": "excluded_placeholder_domain",
+      "reason": "Only matches placeholder domain(\"openmediavault.example.com\"); requires manual domain editing for self-hosted instances."
+    },
+    {
+      "slug": "perplexity",
+      "category": "excluded_broken_upstream",
+      "reason": "Upstream issue #1982 (significant/rewrite, pending): maintainer confirmed Perplexity frontend redesign uses OKLCH variables leaving main UI unthemed and button text/icons unreadable."
+    },
+    {
+      "slug": "shinigami-eyes",
+      "category": "extension_overlay",
+      "reason": "Third-party browser extension overlay matching 65 major domains (facebook.com, youtube.com, reddit.com, google.*, etc.) solely to recolor Shinigami Eyes labels; must not hijack primary site matching."
+    },
+    {
+      "slug": "stylus",
+      "category": "excluded_protocol",
+      "reason": "Targets moz-extension:// and chrome-extension:// URLs; browsers forbid MV3 extensions from injecting CSS into other extension pages."
+    }
+  ],
+  "styles": [
+    {
+      "slug": "advent-of-code",
+      "name": "Advent Of Code",
+      "link": "https://adventofcode.com",
+      "category": "media",
+      "upstreamCategories": [
+        "game",
+        "entertainment"
+      ],
+      "hosts": [
+        "adventofcode.com"
+      ],
+      "version": "2026.12.05",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "alacritty.org",
+      "name": "alacritty.org",
+      "link": "https://alacritty.org",
+      "category": "code",
+      "upstreamCategories": [
+        "terminal",
+        "development"
+      ],
+      "hosts": [
+        "alacritty.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "alternativeto",
+      "name": "AlternativeTo",
+      "link": "https://alternativeto.net",
+      "category": "social",
+      "upstreamCategories": [
+        "productivity",
+        "discussion_forum"
+      ],
+      "hosts": [
+        "alternativeto.net",
+        "auth.alternativeto.net"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "amplenote",
+      "name": "Amplenote",
+      "link": "https://www.amplenote.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "note_taking"
+      ],
+      "hosts": [
+        "amplenote.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "anilist",
+      "name": "AniList",
+      "link": "https://anilist.co",
+      "category": "media",
+      "upstreamCategories": [
+        "entertainment",
+        "social_networking"
+      ],
+      "hosts": [
+        "anilist.co",
+        "anichart.net"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "anonymous-overflow",
+      "name": "Anonymous Overflow",
+      "link": "https://github.com/httpjamesm/AnonymousOverflow",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "discussion_forum",
+        "wiki"
+      ],
+      "hosts": [
+        "ao.vern.cc",
+        "overflow.adminforge.de",
+        "overflow.floppa.cloud",
+        "overflow.hostux.net",
+        "ao.bloat.cat",
+        "ao.owo.si",
+        "overflow.r4fo.com",
+        "overflow.ducks.party",
+        "anonymousoverflow.privacyredirect.com",
+        "soflow.nerdvpn.de",
+        "overflow.einfachzocken.eu",
+        "anonymousoverflow.catsarch.com",
+        "overflow.darkness.services",
+        "anonflow.aketawi.space",
+        "o.iii.st",
+        "overflow.canine.tools"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "arch-wiki",
+      "name": "Arch Wiki",
+      "link": "https://wiki.archlinux.org",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "wiki"
+      ],
+      "hosts": [
+        "wiki.archlinux.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": "Make sure to use the default **Light** theme.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "brave-search",
+      "name": "Brave Search",
+      "link": "https://search.brave.com",
+      "category": "search",
+      "upstreamCategories": [
+        "search_engine"
+      ],
+      "hosts": [
+        "search.brave.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": "Make sure to set the theme to either dark or light in Brave Search settings, as the automatic setting will not work.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "bsky",
+      "name": "Bluesky Social",
+      "link": "https://bsky.app",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking"
+      ],
+      "hosts": [
+        "bsky.app"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "bstats",
+      "name": "bStats",
+      "link": "https://bstats.org",
+      "category": "media",
+      "upstreamCategories": [
+        "analytics",
+        "game_development"
+      ],
+      "hosts": [
+        "bstats.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": "Make sure to use the default **Teal** theme from the built-in color picker (located at the bottom of the page) for the best experience!",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "canvas-lms",
+      "name": "Canvas LMS",
+      "link": "https://www.instructure.com/canvas",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "education"
+      ],
+      "hosts": [
+        "instructure.com",
+        "instructuremedia.com"
+      ],
+      "version": "2026.10.11",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "chatgpt",
+      "name": "ChatGPT",
+      "link": "https://chat.openai.com",
+      "category": "ai",
+      "upstreamCategories": [
+        "artificial_intelligence"
+      ],
+      "hosts": [
+        "chatgpt.com",
+        "auth.openai.com"
+      ],
+      "version": "2026.11.06",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "chatreplay",
+      "name": "ChatReplay",
+      "link": "https://chatreplay.stream",
+      "category": "media",
+      "upstreamCategories": [
+        "entertainment",
+        "social_networking"
+      ],
+      "hosts": [
+        "chatreplay.stream"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "chess.com",
+      "name": "Chess.com",
+      "link": "https://chess.com",
+      "category": "media",
+      "upstreamCategories": [
+        "game"
+      ],
+      "hosts": [
+        "chess.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "cinny",
+      "name": "Cinny",
+      "link": "https://cinny.in",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking"
+      ],
+      "hosts": [
+        "cinny.in"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "claude",
+      "name": "Claude",
+      "link": "https://claude.ai",
+      "category": "ai",
+      "upstreamCategories": [
+        "artificial_intelligence",
+        "productivity"
+      ],
+      "hosts": [
+        "claude.ai"
+      ],
+      "version": "2026.11.01",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "cobalt",
+      "name": "cobalt",
+      "link": "https://cobalt.tools",
+      "category": "media",
+      "upstreamCategories": [
+        "productivity",
+        "photo_and_video"
+      ],
+      "hosts": [
+        "cobalt.tools"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "codeberg",
+      "name": "Codeberg",
+      "link": "https://codeberg.org",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "codeberg.org"
+      ],
+      "version": "2026.11.08",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "crates.io",
+      "name": "crates.io",
+      "link": "https://crates.io",
+      "category": "code",
+      "upstreamCategories": [
+        "package_registry"
+      ],
+      "hosts": [
+        "crates.io"
+      ],
+      "version": "2026.10.11",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "crowdin",
+      "name": "Crowdin",
+      "link": "https://crowdin.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "translation_tool"
+      ],
+      "hosts": [
+        "crowdin.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "deepl",
+      "name": "DeepL",
+      "link": "https://deepl.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "translation_tool"
+      ],
+      "hosts": [
+        "www.deepl.com",
+        "auth.deepl.com"
+      ],
+      "version": "2026.11.16.1",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "deepseek",
+      "name": "DeepSeek",
+      "link": "https://chat.deepseek.com",
+      "category": "ai",
+      "upstreamCategories": [
+        "artificial_intelligence"
+      ],
+      "hosts": [
+        "chat.deepseek.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "desmos",
+      "name": "Desmos",
+      "link": "https://desmos.com",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "education"
+      ],
+      "hosts": [
+        "desmos.com"
+      ],
+      "version": "2026.09.04",
+      "status": "working",
+      "caveat": null,
+      "note": "This userstyle is currently incompatible with DesModder's Visual>Syntax Highlighting plugin.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "dev.to",
+      "name": "DEV Community",
+      "link": "https://dev.to",
+      "category": "social",
+      "upstreamCategories": [
+        "discussion_forum"
+      ],
+      "hosts": [
+        "dev.to",
+        "forem.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "devdocs",
+      "name": "DevDocs",
+      "link": "https://devdocs.io",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "development",
+        "wiki"
+      ],
+      "hosts": [
+        "devdocs.io"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "docs.deno.com",
+      "name": "docs.deno.com",
+      "link": "https://docs.deno.com",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "docs.deno.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "docs.rs",
+      "name": "docs.rs",
+      "link": "https://docs.rs",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "docs.rs",
+        "doc.rust-lang.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "duckduckgo",
+      "name": "DuckDuckGo",
+      "link": "https://duckduckgo.com",
+      "category": "search",
+      "upstreamCategories": [
+        "search_engine"
+      ],
+      "hosts": [
+        "duckduckgo.com",
+        "duck.ai",
+        "start.duckduckgo.com"
+      ],
+      "version": "2026.09.18",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "ecosia",
+      "name": "Ecosia",
+      "link": "https://www.ecosia.org",
+      "category": "search",
+      "upstreamCategories": [
+        "search_engine"
+      ],
+      "hosts": [
+        "ecosia.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "elk",
+      "name": "Elk",
+      "link": "https://elk.zone",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking"
+      ],
+      "hosts": [
+        "elk.zone"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "formative",
+      "name": "Formative",
+      "link": "https://app.formative.com/home",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "education"
+      ],
+      "hosts": [
+        "app.formative.com",
+        "goformative.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "freedesktop",
+      "name": "freedesktop.org",
+      "link": "https://www.freedesktop.org",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "www.freedesktop.org",
+        "specifications.freedesktop.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "ghostty.org",
+      "name": "Ghostty.org",
+      "link": "https://ghostty.org",
+      "category": "code",
+      "upstreamCategories": [
+        "terminal"
+      ],
+      "hosts": [
+        "ghostty.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "github",
+      "name": "GitHub",
+      "link": "https://github.com",
+      "category": "code",
+      "upstreamCategories": [
+        "development",
+        "productivity"
+      ],
+      "hosts": [
+        "gist.github.com",
+        "docs.github.com",
+        "viewscreen.githubusercontent.com"
+      ],
+      "version": "2026.11.22",
+      "status": "working",
+      "caveat": null,
+      "note": "Use the **Light default** or **Dark default** themes and disable *Increase contrast* under GitHub's [Theme preferences](https://github.com/settings/appearance).",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "gleam.run",
+      "name": "gleam.run",
+      "link": "https://gleam.run",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "gleam.run"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "gmail",
+      "name": "Gmail",
+      "link": "https://mail.google.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "email_client"
+      ],
+      "hosts": [
+        "mail.google.com"
+      ],
+      "version": "2026.12.16",
+      "status": "working",
+      "caveat": null,
+      "note": "Works cleanly on both Gmail's default Light and Dark themes. Explicit white-background HTML newsletters preserve readable dark ink and untouched embedded images.",
+      "upstreamRef": "GM3 Fix",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "go.dev",
+      "name": "go.dev",
+      "link": "https://go.dev",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "development",
+        "wiki"
+      ],
+      "hosts": [
+        "go.dev",
+        "pkg.go.dev"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "google",
+      "name": "Google",
+      "link": "https://google.com",
+      "category": "search",
+      "upstreamCategories": [
+        "search_engine"
+      ],
+      "hosts": [
+        "google.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working_with_caveats",
+      "caveat": "Frozen upstream (#2262) due to obfuscated Google Search classes; core Search themes well, some Hotels/AI Overview widgets may vary.",
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "google-drive",
+      "name": "Google Drive",
+      "link": "https://drive.google.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity"
+      ],
+      "hosts": [
+        "drive.google.com"
+      ],
+      "version": "2026.10.17",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "google-gemini",
+      "name": "Google Gemini",
+      "link": "https://gemini.google.com",
+      "category": "ai",
+      "upstreamCategories": [
+        "artificial_intelligence"
+      ],
+      "hosts": [
+        "gemini.google.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working_with_caveats",
+      "caveat": "Core Gemini tokens themed cleanly; upstream tracks minor newer-UI polish (#1989 / PR #2384).",
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "google-photos",
+      "name": "Google Photos",
+      "link": "https://photos.google.com",
+      "category": "media",
+      "upstreamCategories": [
+        "photo_and_video"
+      ],
+      "hosts": [
+        "photos.google.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "grabify",
+      "name": "Grabify",
+      "link": "https://grabify.link",
+      "category": "code",
+      "upstreamCategories": [
+        "development",
+        "productivity"
+      ],
+      "hosts": [
+        "grabify.link"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "graphite",
+      "name": "Graphite",
+      "link": "https://app.graphite.com",
+      "category": "code",
+      "upstreamCategories": [
+        "development",
+        "productivity"
+      ],
+      "hosts": [
+        "app.graphite.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "hackage",
+      "name": "Hackage",
+      "link": "https://hackage.haskell.org",
+      "category": "code",
+      "upstreamCategories": [
+        "package_registry"
+      ],
+      "hosts": [
+        "hackage.haskell.org",
+        "hackage-content.haskell.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "hacker-news",
+      "name": "Hacker News",
+      "link": "https://news.ycombinator.com",
+      "category": "social",
+      "upstreamCategories": [
+        "discussion_forum"
+      ],
+      "hosts": [
+        "news.ycombinator.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "have-i-been-pwned",
+      "name": "Have I Been Pwned",
+      "link": "https://haveibeenpwned.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity"
+      ],
+      "hosts": [
+        "haveibeenpwned.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "holodex",
+      "name": "Holodex",
+      "link": "https://holodex.net",
+      "category": "media",
+      "upstreamCategories": [
+        "entertainment",
+        "social_networking",
+        "photo_and_video"
+      ],
+      "hosts": [
+        "holodex.net"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": "Holodex's selected theme is ignored.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "home-manager-options-search",
+      "name": "Home Manager Options Search",
+      "link": "https://home-manager-options.extranix.com",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "home-manager-options.extranix.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "hoogle",
+      "name": "Hoogle",
+      "link": "https://hoogle.haskell.org",
+      "category": "search",
+      "upstreamCategories": [
+        "development",
+        "search_engine"
+      ],
+      "hosts": [
+        "hoogle.haskell.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "hoppscotch",
+      "name": "Hoppscotch",
+      "link": "https://hoppscotch.io",
+      "category": "code",
+      "upstreamCategories": [
+        "development",
+        "productivity"
+      ],
+      "hosts": [
+        "hoppscotch.io"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "hyperpipe",
+      "name": "Hyperpipe",
+      "link": "https://hyperpipe.surge.sh",
+      "category": "media",
+      "upstreamCategories": [
+        "music"
+      ],
+      "hosts": [
+        "hyperpipe.surge.sh"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "ichi.moe",
+      "name": "ichi.moe",
+      "link": "https://ichi.moe",
+      "category": "productivity",
+      "upstreamCategories": [
+        "translation_tool"
+      ],
+      "hosts": [
+        "ichi.moe"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "inoreader",
+      "name": "inoreader",
+      "link": "https://inoreader.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity"
+      ],
+      "hosts": [
+        "inoreader.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "instagram",
+      "name": "Instagram",
+      "link": "https://instagram.com",
+      "category": "media",
+      "upstreamCategories": [
+        "social_networking",
+        "photo_and_video"
+      ],
+      "hosts": [
+        "instagram.com"
+      ],
+      "version": "2026.12.11",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "invidious",
+      "name": "Invidious",
+      "link": "https://invidious.io",
+      "category": "media",
+      "upstreamCategories": [
+        "entertainment"
+      ],
+      "hosts": [
+        "anontube.lvkaszus.pl",
+        "inv.citw.lgbt",
+        "inv.in.projectsegfau.lt",
+        "inv.tux.pizza",
+        "inv.us.projectsegfau.lt",
+        "inv.zzls.xyz",
+        "invidious.asir.dev",
+        "invidious.drgns.space",
+        "invidious.einfachzocken.eu",
+        "invidious.fdn.fr",
+        "invidious.io.lol",
+        "invidious.lunar.icu",
+        "invidious.nerdvpn.de",
+        "invidious.no-logs.com",
+        "invidious.perennialte.ch",
+        "invidious.privacydev.net",
+        "invidious.private.coffee",
+        "invidious.projectsegfau.lt",
+        "invidious.protokolla.fi",
+        "invidious.slipfox.xyz",
+        "iv.datura.network",
+        "iv.ggtyler.dev",
+        "iv.melmac.space",
+        "iv.nboeck.de",
+        "iv.winston.sh",
+        "onion.tube",
+        "vid.priv.au",
+        "vid.puffyan.us",
+        "yewtu.be",
+        "yt.artemislena.eu",
+        "yt.cdaut.de",
+        "yt.drgnz.club",
+        "yt.oelrichsgarcia.de"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "invokeai",
+      "name": "InvokeAI",
+      "link": "https://invoke-ai.github.io/InvokeAI",
+      "category": "ai",
+      "upstreamCategories": [
+        "artificial_intelligence",
+        "productivity"
+      ],
+      "hosts": [
+        "invoke-ai.github.io"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "jisho",
+      "name": "Jisho",
+      "link": "https://jisho.org",
+      "category": "productivity",
+      "upstreamCategories": [
+        "translation_tool"
+      ],
+      "hosts": [
+        "jisho.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "keybr.com",
+      "name": "keybr.com",
+      "link": "https://keybr.com",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "productivity",
+        "education"
+      ],
+      "hosts": [
+        "keybr.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "keyoxide",
+      "name": "Keyoxide",
+      "link": "https://keyoxide.org",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "keyoxide.org",
+        "docs.keyoxide.org",
+        "blog.keyoxide.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "lastfm",
+      "name": "Last.fm",
+      "link": "https://last.fm",
+      "category": "media",
+      "upstreamCategories": [
+        "music",
+        "analytics"
+      ],
+      "hosts": [
+        "last.fm"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "learn-x-in-y-minutes",
+      "name": "Learn X in Y Minutes",
+      "link": "https://learnxinyminutes.com",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "development",
+        "wiki"
+      ],
+      "hosts": [
+        "learnxinyminutes.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "lemmy",
+      "name": "Lemmy",
+      "link": "https://lemmy.world",
+      "category": "social",
+      "upstreamCategories": [
+        "discussion_forum",
+        "social_networking"
+      ],
+      "hosts": [
+        "lemmy.ml",
+        "lemmy.world"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "libreddit",
+      "name": "Libreddit",
+      "link": "https://github.com/libreddit/libreddit",
+      "category": "social",
+      "upstreamCategories": [
+        "discussion_forum",
+        "social_networking"
+      ],
+      "hosts": [
+        "libredd.it",
+        "libreddit.spike.codes",
+        "libreddit.dothq.co",
+        "libreddit.kavin.rocks",
+        "reddit.invak.id",
+        "reddit.phii.me",
+        "lr.riverside.rocks",
+        "libreddit.strongthany.cc",
+        "libreddit.database.red",
+        "libreddit.privacy.com.de",
+        "libreddit.domain.glass",
+        "libreddit.sugoma.tk",
+        "libreddit.jamiethalacker.dev",
+        "reddit.artemislena.eu",
+        "r.nf",
+        "libreddit.some-things.org",
+        "reddit.stuehieyr.com",
+        "lr.mint.lgbt",
+        "libreddit.igna.rocks",
+        "libreddit.autarkic.org",
+        "libreddit.flux.industries",
+        "libreddit.drivet.xyz",
+        "lr.oversold.host",
+        "libreddit.de",
+        "libreddit.pussthecat.org",
+        "libreddit.mutahar.rocks",
+        "libreddit.northboot.xyz",
+        "leddit.xyz",
+        "de.leddit.xyz",
+        "lr.cowfee.moe",
+        "libreddit.hu",
+        "libreddit.totaldarkness.net",
+        "libreddit.esmailelbob.xyz",
+        "lr.vern.cc",
+        "libreddit.nl",
+        "lr.stilic.ml",
+        "reddi.tk",
+        "libreddit.bus-hit.me",
+        "libreddit.datatunnel.xyz",
+        "libreddit.crewz.me",
+        "r.walkx.org",
+        "libreddit.kylrth.com",
+        "libreddit.yonalee.eu",
+        "libreddit.winscloud.net",
+        "libreddit.tiekoetter.com",
+        "reddit.rtrace.io",
+        "libreddit.lunar.icu",
+        "libreddit.privacydev.net",
+        "libreddit.notyourcomputer.net",
+        "r.ahwx.org",
+        "bob.fr.to",
+        "reddit.beparanoid.de",
+        "libreddit.dcs0.hu",
+        "reddit.dr460nf1r3.org",
+        "rd.jae.su",
+        "libreddit.mha.fi",
+        "libreddit.foss.wtf",
+        "libreddit.encrypted-data.xyz",
+        "libreddit.eu.org",
+        "l.opnxng.com",
+        "safereddit.com",
+        "libreddit.projectsegfau.lt",
+        "redlib.catsarch.com",
+        "reddit.idevicehacked.com",
+        "redlib.freedit.eu",
+        "redlib.perennialte.ch",
+        "redlib.tux.pizza",
+        "redlib.vimmer.dev",
+        "lr.n8pjl.ca",
+        "reddit.owo.si",
+        "redlib.ducks.party",
+        "red.ngn.tf",
+        "redlib.dnfetheus.xyz",
+        "redlib.cow.rip",
+        "r.darrennathanael.com",
+        "redlib.kittywi.re",
+        "redlib.privacyredirect.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "lichess",
+      "name": "Lichess",
+      "link": "https://lichess.org",
+      "category": "media",
+      "upstreamCategories": [
+        "game"
+      ],
+      "hosts": [
+        "lichess.org"
+      ],
+      "version": "2026.11.01",
+      "status": "working",
+      "caveat": null,
+      "note": "Switch to a default Lichess light/dark theme via **Username** > **Background** for the best experience!",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "linkedin",
+      "name": "LinkedIn",
+      "link": "https://www.linkedin.com",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking",
+        "productivity"
+      ],
+      "hosts": [
+        "www.linkedin.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working_with_caveats",
+      "caveat": "Unmaintained upstream; some newer LinkedIn feed views apply partially (#2318).",
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "listenbrainz",
+      "name": "ListenBrainz",
+      "link": "https://listenbrainz.org",
+      "category": "media",
+      "upstreamCategories": [
+        "music"
+      ],
+      "hosts": [
+        "listenbrainz.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working_with_caveats",
+      "caveat": "Core layout themed cleanly; upstream tracks low-contrast text on parts of dashboard/feed (#2264).",
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "lobste.rs",
+      "name": "Lobsters",
+      "link": "https://lobste.rs",
+      "category": "social",
+      "upstreamCategories": [
+        "discussion_forum",
+        "social_networking"
+      ],
+      "hosts": [
+        "lobste.rs"
+      ],
+      "version": "2026.11.21",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "mastodon",
+      "name": "Mastodon",
+      "link": "https://github.com/mastodon/mastodon",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking"
+      ],
+      "hosts": [
+        "mastodon.social",
+        "fosstodon.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "mdbook",
+      "name": "mdBook",
+      "link": "https://rust-lang.github.io/mdBook/",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "documentation_generator"
+      ],
+      "hosts": [
+        "rust-lang.github.io",
+        "doc.rust-lang.org",
+        "rust-book.cs.brown.edu",
+        "rustc-dev-guide.rust-lang.org",
+        "forge.rust-lang.org",
+        "lang-team.rust-lang.org",
+        "doc.redox-os.org",
+        "lukaswirth.dev"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "mdn",
+      "name": "MDN",
+      "link": "https://developer.mozilla.org",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "development",
+        "wiki"
+      ],
+      "hosts": [
+        "developer.mozilla.org",
+        "interactive-examples.mdn.mozilla.net"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "migadu-webmail",
+      "name": "Migadu Webmail",
+      "link": "https://webmail.migadu.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "email_client"
+      ],
+      "hosts": [
+        "webmail.migadu.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": "Set Migadu Webmail's built-in theme to 'Migadu' for the optimal experience.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "minesweeper",
+      "name": "Minesweeper Online",
+      "link": "https://minesweeper.online",
+      "category": "media",
+      "upstreamCategories": [
+        "game"
+      ],
+      "hosts": [
+        "minesweeper.online"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "modrinth",
+      "name": "Modrinth",
+      "link": "https://modrinth.com",
+      "category": "media",
+      "upstreamCategories": [
+        "game"
+      ],
+      "hosts": [
+        "modrinth.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "namemc",
+      "name": "NameMC",
+      "link": "https://namemc.com",
+      "category": "media",
+      "upstreamCategories": [
+        "game_development",
+        "analytics"
+      ],
+      "hosts": [
+        "namemc.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "neovim.io",
+      "name": "neovim.io",
+      "link": "https://neovim.io",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "neovim.io"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "nitter",
+      "name": "Nitter",
+      "link": "https://nitter.net",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking",
+        "discussion_forum"
+      ],
+      "hosts": [
+        "nitter.net",
+        "nitter.unixfox.eu",
+        "nitter.42l.fr",
+        "nitter.fdn.fr",
+        "nitter.1d4.us",
+        "nitter.kavin.rocks",
+        "nitter.namazso.eu",
+        "nitter.hu",
+        "bird.trom.tf",
+        "nitter.it",
+        "twitter.censors.us",
+        "nitter.grimneko.de",
+        "n.hyperborea.cloud",
+        "nitter.ca",
+        "twitter.076.ne.jp",
+        "nitter.mstdn.social",
+        "nitter.fly.dev",
+        "nitter.weiler.rocks",
+        "nitter.sethforprivacy.com",
+        "nttr.stream",
+        "nitter.tiekoetter.com",
+        "nitter.spaceint.fr",
+        "nitter.privacy.com.denitter.mastodon.pro",
+        "nitter.notraxx.chnitter.poast.org",
+        "nitter.bird.froth.zone",
+        "nitter.dcs0.hu",
+        "twitter.beparanoid.de",
+        "n.ramle.be",
+        "nitter.cz",
+        "nitter.privacydev.net",
+        "tweet.lambda.dance",
+        "nitter.kylrth.com",
+        "nitter.oishi-ra.men",
+        "nitter.foss.wtf",
+        "nitter.priv.pw",
+        "t.com.sb",
+        "xcancel.com",
+        "nitter.poast.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "nixos-manual",
+      "name": "NixOS Manual",
+      "link": "https://nixos.org/manual/nixos",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "development",
+        "wiki"
+      ],
+      "hosts": [
+        "nixos.org",
+        "nix-darwin.github.io"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "nixos-search",
+      "name": "NixOS Search",
+      "link": "https://search.nixos.org",
+      "category": "search",
+      "upstreamCategories": [
+        "search_engine"
+      ],
+      "hosts": [
+        "search.nixos.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "npm",
+      "name": "npm",
+      "link": "https://www.npmjs.com",
+      "category": "code",
+      "upstreamCategories": [
+        "package_registry"
+      ],
+      "hosts": [
+        "www.npmjs.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "npmx",
+      "name": "npmx",
+      "link": "https://npmx.dev",
+      "category": "code",
+      "upstreamCategories": [
+        "package_registry"
+      ],
+      "hosts": [
+        "npmx.dev"
+      ],
+      "version": "2026.11.14",
+      "status": "working",
+      "caveat": null,
+      "note": "npmx-specific accent color appearance options at https://npmx.dev/settings are overriden by this userstyle.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "ollama",
+      "name": "Ollama",
+      "link": "https://ollama.com",
+      "category": "ai",
+      "upstreamCategories": [
+        "artificial_intelligence",
+        "development"
+      ],
+      "hosts": [
+        "ollama.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "paste.rs",
+      "name": "paste.rs",
+      "link": "https://paste.rs",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "paste.rs"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "pcpartpicker",
+      "name": "PCPartPicker",
+      "link": "https://pcpartpicker.com",
+      "category": "social",
+      "upstreamCategories": [
+        "productivity",
+        "discussion_forum"
+      ],
+      "hosts": [
+        "pcpartpicker.com"
+      ],
+      "version": "2026.11.01",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "phanpy",
+      "name": "Phanpy",
+      "link": "https://phanpy.social",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking"
+      ],
+      "hosts": [
+        "phanpy.social"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "picrew",
+      "name": "Picrew",
+      "link": "https://picrew.me",
+      "category": "media",
+      "upstreamCategories": [
+        "entertainment",
+        "productivity"
+      ],
+      "hosts": [
+        "picrew.me"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "pinterest",
+      "name": "Pinterest",
+      "link": "https://www.pinterest.com",
+      "category": "media",
+      "upstreamCategories": [
+        "photo_and_video",
+        "entertainment",
+        "social_networking"
+      ],
+      "hosts": [
+        "pinterest.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "planet-minecraft",
+      "name": "Planet Minecraft",
+      "link": "https://planetminecraft.com",
+      "category": "media",
+      "upstreamCategories": [
+        "game"
+      ],
+      "hosts": [
+        "planetminecraft.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "poe",
+      "name": "Poe",
+      "link": "https://poe.com",
+      "category": "ai",
+      "upstreamCategories": [
+        "artificial_intelligence"
+      ],
+      "hosts": [
+        "poe.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "porkbun",
+      "name": "Porkbun",
+      "link": "https://porkbun.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity"
+      ],
+      "hosts": [
+        "porkbun.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "pronouns.cc",
+      "name": "pronouns.cc",
+      "link": "https://pronouns.cc",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking"
+      ],
+      "hosts": [
+        "pronouns.cc"
+      ],
+      "version": "2026.10.17",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "pronouns.page",
+      "name": "Pronouns.page",
+      "link": "https://pronouns.page",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking"
+      ],
+      "hosts": [
+        "pronouns.page",
+        "pronomen.net",
+        "pronombr.es",
+        "pronomejo.net",
+        "fornovn.fo",
+        "pronoms.fr",
+        "pronom.it",
+        "zaimki.pl"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "proton",
+      "name": "Proton",
+      "link": "https://proton.me",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity",
+        "email_client"
+      ],
+      "hosts": [
+        "proton.me"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": "Set Proton Mail's built-in theme to 'Snow' if you're using Latte or 'Carbon' if you're using the others.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "pypi",
+      "name": "PyPI",
+      "link": "https://pypi.org",
+      "category": "code",
+      "upstreamCategories": [
+        "package_registry"
+      ],
+      "hosts": [
+        "pypi.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "pythonanywhere",
+      "name": "PythonAnywhere",
+      "link": "https://pythonanywhere.com",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "www.pythonanywhere.com",
+        "eu.pythonanywhere.com",
+        "blog.pythonanywhere.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "quizlet",
+      "name": "Quizlet",
+      "link": "https://quizlet.com",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "education",
+        "productivity"
+      ],
+      "hosts": [
+        "quizlet.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "raindrop",
+      "name": "Raindrop",
+      "link": "https://app.raindrop.io",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity"
+      ],
+      "hosts": [
+        "app.raindrop.io"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "react.dev",
+      "name": "React.dev",
+      "link": "https://react.dev",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "react.dev"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "reddit",
+      "name": "Reddit",
+      "link": "https://reddit.com",
+      "category": "social",
+      "upstreamCategories": [
+        "discussion_forum",
+        "social_networking"
+      ],
+      "hosts": [
+        "reddit.com"
+      ],
+      "version": "2026.10.17",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "regex101",
+      "name": "regex101",
+      "link": "https://regex101.com",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "regex101.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "rentry.co",
+      "name": "Rentry.co",
+      "link": "https://rentry.co",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity"
+      ],
+      "hosts": [
+        "rentry.org",
+        "rentry.co",
+        "export3.rentry.co"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "scalar",
+      "name": "Scalar",
+      "link": "https://scalar.com",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "scalar.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "searchix",
+      "name": "Searchix",
+      "link": "https://searchix.ovh",
+      "category": "search",
+      "upstreamCategories": [
+        "development",
+        "search_engine"
+      ],
+      "hosts": [
+        "searchix.ovh"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "searxng",
+      "name": "SearXNG",
+      "link": "https://github.com/searxng/searxng",
+      "category": "search",
+      "upstreamCategories": [
+        "search_engine"
+      ],
+      "hosts": [
+        "search.bus-hit.me",
+        "search.inetol.net"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "seventv",
+      "name": "7TV",
+      "link": "https://7tv.app",
+      "category": "media",
+      "upstreamCategories": [
+        "entertainment",
+        "browser_extension"
+      ],
+      "hosts": [
+        "7tv.app",
+        "twitch.tv"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": true
+    },
+    {
+      "slug": "snapchat-web",
+      "name": "Snapchat Web",
+      "link": "https://web.snapchat.com",
+      "category": "media",
+      "upstreamCategories": [
+        "social_networking",
+        "photo_and_video"
+      ],
+      "hosts": [
+        "www.snapchat.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "snips-sh",
+      "name": "snips.sh",
+      "link": "https://snips.sh",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "snips.sh"
+      ],
+      "version": "2026.11.01",
+      "status": "working",
+      "caveat": null,
+      "note": "Accent color appearance options are overriden by this userstyle.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "spotify-web",
+      "name": "Spotify Web",
+      "link": "https://open.spotify.com",
+      "category": "media",
+      "upstreamCategories": [
+        "music"
+      ],
+      "hosts": [
+        "open.spotify.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working_with_caveats",
+      "caveat": "Core Encore tokens themed cleanly; upstream tracks top/bottom bar polish on Latte (#2169 / PR #2315).",
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "stack-overflow",
+      "name": "Stack Overflow",
+      "link": "https://stackoverflow.com",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "discussion_forum",
+        "wiki"
+      ],
+      "hosts": [
+        "stackoverflow.com",
+        "stackexchange.com",
+        "serverfault.com",
+        "superuser.com",
+        "mathoverflow.net",
+        "askubuntu.com",
+        "stackapps.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "startpage",
+      "name": "Startpage",
+      "link": "https://startpage.com",
+      "category": "search",
+      "upstreamCategories": [
+        "search_engine"
+      ],
+      "hosts": [
+        "startpage.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "status.cafe",
+      "name": "status.cafe",
+      "link": "https://status.cafe",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking"
+      ],
+      "hosts": [
+        "forum.status.cafe"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "substack",
+      "name": "Substack",
+      "link": "https://substack.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "news_and_journalism"
+      ],
+      "hosts": [
+        "substack.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "syncthing",
+      "name": "Syncthing",
+      "link": "https://syncthing.net",
+      "category": "productivity",
+      "upstreamCategories": [
+        "file_manager",
+        "productivity"
+      ],
+      "hosts": [
+        "syncthing.net"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": "This theme is designed to be used with the default WebGUI and default theme provided by Syncthing. This does not theme syncthing.net.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "tabnews",
+      "name": "TabNews",
+      "link": "https://tabnews.com.br",
+      "category": "social",
+      "upstreamCategories": [
+        "discussion_forum",
+        "social_networking"
+      ],
+      "hosts": [
+        "tabnews.com.br"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "tldraw",
+      "name": "tldraw",
+      "link": "https://www.tldraw.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity"
+      ],
+      "hosts": [
+        "tldraw.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": "This theme only changes how the colors appear on the tldraw canvas. Exported graphics **will not be Catppuccin-themed**.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "trinket",
+      "name": "Trinket",
+      "link": "https://trinket.io",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "trinket.io"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "tuta",
+      "name": "Tuta",
+      "link": "https://tuta.com",
+      "category": "productivity",
+      "upstreamCategories": [
+        "email_client"
+      ],
+      "hosts": [
+        "app.tuta.com",
+        "mail.tutanota.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working_with_caveats",
+      "caveat": "Set Tuta built-in theme to Light (for Latte) or Dark (for dark flavors); some newer color tokens may override (#1985).",
+      "note": "Set Tuta's built-in theme to either **light** if you're using Latte or **dark** if you're using the others.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "twitch",
+      "name": "Twitch",
+      "link": "https://twitch.tv",
+      "category": "media",
+      "upstreamCategories": [
+        "entertainment",
+        "social_networking"
+      ],
+      "hosts": [
+        "twitch.tv",
+        "dashboard.twitch.tv",
+        "dev.twitch.tv",
+        "discuss.dev.twitch.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "twitter",
+      "name": "Twitter",
+      "link": "https://twitter.com",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking",
+        "discussion_forum"
+      ],
+      "hosts": [
+        "twitter.com",
+        "x.com",
+        "api.twitter.com",
+        "api.x.com"
+      ],
+      "version": "2026.12.11",
+      "status": "working",
+      "caveat": null,
+      "note": "Set Twitter's built-in theme to **Lights out** with the blue accent.",
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "vercel",
+      "name": "Vercel",
+      "link": "https://vercel.com",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "vercel.com",
+        "nextjs.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "vikunja",
+      "name": "Vikunja",
+      "link": "https://vikunja.io",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity",
+        "note_taking"
+      ],
+      "hosts": [
+        "try.vikunja.io"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "web.dev",
+      "name": "web.dev",
+      "link": "https://web.dev",
+      "category": "code",
+      "upstreamCategories": [
+        "development"
+      ],
+      "hosts": [
+        "web.dev"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "whatsapp-web",
+      "name": "WhatsApp Web",
+      "link": "https://web.whatsapp.com",
+      "category": "social",
+      "upstreamCategories": [
+        "social_networking"
+      ],
+      "hosts": [
+        "web.whatsapp.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "wiki.nixos.org",
+      "name": "NixOS Wiki",
+      "link": "https://wiki.nixos.org",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "wiki",
+        "development"
+      ],
+      "hosts": [
+        "wiki.nixos.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "wikipedia",
+      "name": "Wikipedia",
+      "link": "https://www.wikipedia.org",
+      "category": "search",
+      "upstreamCategories": [
+        "wiki",
+        "search_engine",
+        "productivity"
+      ],
+      "hosts": [
+        "wikipedia.org",
+        "wiktionary.org",
+        "www.mediawiki.org",
+        "auth.wikimedia.org",
+        "wikiversity.org",
+        "wikisource.org",
+        "meta.wikimedia.org",
+        "wikidata.org",
+        "wikibooks.org",
+        "species.wikimedia.org",
+        "commons.wikimedia.org",
+        "wikivoyage.org",
+        "wikinews.org",
+        "wikiquote.org"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "wikiwand",
+      "name": "Wikiwand",
+      "link": "https://www.wikiwand.com",
+      "category": "knowledge",
+      "upstreamCategories": [
+        "wiki",
+        "productivity"
+      ],
+      "hosts": [
+        "wikiwand.com"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "youtube",
+      "name": "YouTube",
+      "link": "https://youtube.com",
+      "category": "media",
+      "upstreamCategories": [
+        "entertainment",
+        "social_networking",
+        "photo_and_video"
+      ],
+      "hosts": [
+        "youtube.com",
+        "studio.youtube.com",
+        "m.youtube.com"
+      ],
+      "version": "2026.10.22",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "PR #2341 + 2026 v2_0 Fix",
+      "hasTwitchOverlaySplit": false
+    },
+    {
+      "slug": "zen-browser-docs",
+      "name": "Zen Browser Docs",
+      "link": "https://zen-browser.app",
+      "category": "productivity",
+      "upstreamCategories": [
+        "productivity"
+      ],
+      "hosts": [
+        "zen-browser.app"
+      ],
+      "version": "2026.08.16",
+      "status": "working",
+      "caveat": null,
+      "note": null,
+      "upstreamRef": "main",
+      "hasTwitchOverlaySplit": false
+    }
+  ]
+}

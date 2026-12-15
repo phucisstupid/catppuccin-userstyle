@@ -1,0 +1,37 @@
+{
+  "name": "catppuccin-web-theme",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fast, zero-FOUC Catppuccin theming extension for Chrome and Firefox (MV3) with token-first site adapters and adaptive theming.",
+  "type": "module",
+  "scripts": {
+    "build": "tsx scripts/build.ts",
+    "build:dev": "tsx scripts/build.ts --dev",
+    "build:strict": "tsx scripts/build.ts --strict",
+    "build:all": "tsx scripts/compile-userstyles.ts && tsx scripts/build.ts --strict",
+    "build:chrome": "tsx scripts/build.ts --target=chrome",
+    "build:firefox": "tsx scripts/build.ts --target=firefox",
+    "package": "tsx scripts/build.ts --strict --zip",
+    "package:dev": "tsx scripts/build.ts --zip",
+    "compile:styles": "tsx scripts/compile-userstyles.ts",
+    "compile:styles:verify": "tsx scripts/compile-userstyles.ts --verify",
+    "icons": "tsx scripts/generate-icons.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "happy-dom": "^17.0.0",
+    "less": "^4.9.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "usercss-meta": "^0.12.0",
+    "vitest": "^3.0.5"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

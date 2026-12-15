@@ -1,0 +1,625 @@
+/**
+ * Zero-FOUC Cross-Browser CSS Injector (Chrome & Firefox MV3).
+ *
+ * Design highlights:
+ * - Mounts `<style id="ctp-ext-style" data-ctp-managed="1">` immediately onto
+ *   `document.documentElement` at `run_at: "document_start"` BEFORE `document.head` exists.
+ * - Avoids `document.adoptedStyleSheets` in content scripts (fails under Firefox
+ *   Xray wrappers, Bugzilla #1766909 / #1751346).
+ * - Copies an existing page CSP `nonce` when present.
+ * - Keeps `#ctp-ext-style` ordered at the end of `<head>` (or `<html>`) via a
+ *   lightweight debounced, rate-limited observer (never tight MutationObserver loops).
+ * - Detects strict CSP `<style>` blocking and falls back transparently to
+ *   background `scripting.insertCSS` / `scripting.removeCSS`, tracking
+ *   `lastFallbackCss` locally for MV3 service-worker sleep/wake safety.
+ * - Stamps lightweight `data-ctp-flavor`, `data-ctp-accent`, `data-ctp-engine`,
+ *   `data-ctp-dark` attributes on `document.documentElement` and removes all styles
+ *   and attributes cleanly on `teardown()`.
+ */
+
+import { isExtensionContext } from '../shared/browser-api';
+import {
+  requestInsertCssFallback,
+  requestRemoveCssFallback,
+} from '../shared/messaging';
+import type {
+  AccentId,
+  ActiveEngine,
+  ExtResponseFor,
+  FlavorId,
+} from '../shared/types';
+import { getCssByteSize } from './base-css';
+
+export const STYLE_ELEMENT_ID = 'ctp-ext-style';
+export const STYLE_MANAGED_ATTR = 'data-ctp-managed';
+
+export const ROOT_ATTR_FLAVOR = 'data-ctp-flavor';
+export const ROOT_ATTR_ACCENT = 'data-ctp-accent';
+export const ROOT_ATTR_ENGINE = 'data-ctp-engine';
+export const ROOT_ATTR_DARK = 'data-ctp-dark';
+
+const ROOT_ATTRS = [
+  ROOT_ATTR_FLAVOR,
+  ROOT_ATTR_ACCENT,
+  ROOT_ATTR_ENGINE,
+  ROOT_ATTR_DARK,
+] as const;
+
+const ORDER_DEBOUNCE_MS = 80;
+const MAX_REPOSITIONS_PER_WINDOW = 8;
+const REPOSITION_WINDOW_MS = 1000;
+
+export interface RootThemeMetadata {
+  readonly flavor: FlavorId;
+  readonly accent: AccentId;
+  readonly engine: Exclude<ActiveEngine, 'off'>;
+  readonly isDark: boolean;
+}
+
+export interface FallbackTransport {
+  insertCss(
+    css: string,
+    previousCss?: string,
+  ): Promise<ExtResponseFor<'INSERT_CSS_FALLBACK'>>;
+  removeCss(
+    previousCss?: string,
+  ): Promise<ExtResponseFor<'REMOVE_CSS_FALLBACK'>>;
+}
+
+export interface StyleInjectorOptions {
+  readonly doc?: Document;
+  readonly fallbackTransport?: FallbackTransport;
+  /** Disable the debounced `<head>` ordering observer (useful for isolated unit tests). */
+  readonly disableOrderGuard?: boolean;
+}
+
+export interface InjectResult {
+  readonly bytes: number;
+  readonly blockedByCsp: boolean;
+  readonly usingFallback: boolean;
+  readonly changed: boolean;
+}
+
+const defaultFallbackTransport: FallbackTransport = {
+  insertCss(css, previousCss) {
+    return requestInsertCssFallback(css, { previousCss, origin: 'AUTHOR' });
+  },
+  removeCss(previousCss) {
+    return requestRemoveCssFallback({ previousCss, origin: 'AUTHOR' });
+  },
+};
+
+/**
+ * Inspect the document for an existing CSP nonce on `<style>`, `<link>`, or `<script>` tags.
+ * Modern browsers hide the `nonce` content attribute after parsing and expose it via IDL `.nonce`.
+ */
+export function detectPageNonce(doc: Document): string | null {
+  try {
+    const candidate = doc.querySelector<HTMLElement>(
+      'style[nonce], link[rel="stylesheet"][nonce], script[nonce]',
+    );
+    if (!candidate) {
+      return null;
+    }
+    const idlNonce = (candidate as HTMLElement & { nonce?: string }).nonce;
+    if (typeof idlNonce === 'string' && idlNonce.length > 0) {
+      return idlNonce;
+    }
+    const attrNonce = candidate.getAttribute('nonce');
+    return attrNonce && attrNonce.length > 0 ? attrNonce : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Detect whether a connected `<style>` element's rules were blocked by a strict host CSP.
+ */
+export function isStyleBlockedByCsp(
+  styleEl: HTMLStyleElement,
+  css: string,
+): boolean {
+  if (!css.trim() || !styleEl.isConnected) {
+    return false;
+  }
+  try {
+    const sheet = styleEl.sheet;
+    if (!sheet) {
+      return true;
+    }
+    const rules = sheet.cssRules;
+    return !rules || rules.length === 0;
+  } catch {
+    return true;
+  }
+}
+
+function getMountTarget(doc: Document): Element | null {
+  return doc.head ?? doc.documentElement;
+}
+
+export class StyleInjector {
+  private readonly doc: Document;
+  private readonly transport: FallbackTransport | null;
+  private readonly disableOrderGuard: boolean;
+
+  private styleEl: HTMLStyleElement | null = null;
+  private currentCss = '';
+  private currentBytes = 0;
+  private currentMeta: RootThemeMetadata | null = null;
+
+  private usingCspFallback = false;
+  private lastFallbackCss: string | null = null;
+  private fallbackQueue: Promise<void> = Promise.resolve();
+  private fallbackGeneration = 0;
+
+  private orderObserver: MutationObserver | null = null;
+  private observedTarget: Node | null = null;
+  private orderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private repositionWindowStart = 0;
+  private repositionsInWindow = 0;
+
+  constructor(options: StyleInjectorOptions = {}) {
+    this.doc = options.doc ?? document;
+    this.disableOrderGuard = Boolean(options.disableOrderGuard);
+    if (options.fallbackTransport) {
+      this.transport = options.fallbackTransport;
+    } else if (isExtensionContext()) {
+      this.transport = defaultFallbackTransport;
+    } else {
+      this.transport = null;
+    }
+  }
+
+  /**
+   * Stamp root metadata attributes on `document.documentElement`.
+   */
+  public stampRootAttributes(meta: RootThemeMetadata): void {
+    const root = this.doc.documentElement;
+    if (!root) {
+      return;
+    }
+    this.currentMeta = meta;
+    this.setAttrIfChanged(root, ROOT_ATTR_FLAVOR, meta.flavor);
+    this.setAttrIfChanged(root, ROOT_ATTR_ACCENT, meta.accent);
+    this.setAttrIfChanged(root, ROOT_ATTR_ENGINE, meta.engine);
+    this.setAttrIfChanged(root, ROOT_ATTR_DARK, meta.isDark ? 'true' : 'false');
+  }
+
+  /**
+   * Remove all extension `data-ctp-*` root attributes from `document.documentElement`.
+   */
+  public clearRootAttributes(): void {
+    this.currentMeta = null;
+    const root = this.doc.documentElement;
+    if (!root) {
+      return;
+    }
+    for (const attr of ROOT_ATTRS) {
+      if (root.hasAttribute(attr)) {
+        root.removeAttribute(attr);
+      }
+    }
+  }
+
+  /**
+   * Verify root attributes are still intact (useful after SPA hydration).
+   */
+  public hasRootAttributeDrift(): boolean {
+    if (!this.currentMeta) {
+      return false;
+    }
+    const root = this.doc.documentElement;
+    if (!root) {
+      return false;
+    }
+    return (
+      root.getAttribute(ROOT_ATTR_FLAVOR) !== this.currentMeta.flavor ||
+      root.getAttribute(ROOT_ATTR_ACCENT) !== this.currentMeta.accent ||
+      root.getAttribute(ROOT_ATTR_ENGINE) !== this.currentMeta.engine ||
+      root.getAttribute(ROOT_ATTR_DARK) !==
+        (this.currentMeta.isDark ? 'true' : 'false')
+    );
+  }
+
+  /**
+   * Apply (or hot-swap) CSS and root attributes synchronously on the fast `<style>` path,
+   * falling back automatically to background `scripting.insertCSS` if host CSP blocks `<style>`.
+   */
+  public applyCss(css: string, meta?: RootThemeMetadata): InjectResult {
+    if (meta) {
+      this.stampRootAttributes(meta);
+    }
+
+    const bytes = getCssByteSize(css);
+
+    // Fast no-op path when CSS hasn't changed and our active mechanism is still healthy.
+    if (
+      css === this.currentCss &&
+      ((this.usingCspFallback && this.lastFallbackCss === css) ||
+        (!this.usingCspFallback &&
+          this.styleEl !== null &&
+          this.styleEl.isConnected))
+    ) {
+      if (!this.usingCspFallback) {
+        this.ensureStyleAtEnd();
+      }
+      return {
+        bytes: this.currentBytes,
+        blockedByCsp: this.usingCspFallback,
+        usingFallback: this.usingCspFallback,
+        changed: false,
+      };
+    }
+
+    this.currentCss = css;
+    this.currentBytes = bytes;
+
+    if (!css.trim()) {
+      this.removeStyleElement();
+      if (this.lastFallbackCss !== null) {
+        this.enqueueFallbackRemoval();
+      }
+      this.usingCspFallback = false;
+      return {
+        bytes: 0,
+        blockedByCsp: false,
+        usingFallback: false,
+        changed: true,
+      };
+    }
+
+    // Once CSP blocking is confirmed for this document, go directly through
+    // background `scripting.insertCSS` on subsequent hot-swaps to avoid
+    // triggering repeated CSP violation errors in the console.
+    if (this.usingCspFallback && this.transport) {
+      this.removeStyleElement();
+      this.enqueueFallbackInsert(css);
+      return {
+        bytes,
+        blockedByCsp: true,
+        usingFallback: true,
+        changed: true,
+      };
+    }
+
+    const styleEl = this.ensureStyleElement();
+    if (!styleEl) {
+      if (this.transport) {
+        this.usingCspFallback = true;
+        this.enqueueFallbackInsert(css);
+        return {
+          bytes,
+          blockedByCsp: true,
+          usingFallback: true,
+          changed: true,
+        };
+      }
+      return {
+        bytes: 0,
+        blockedByCsp: false,
+        usingFallback: false,
+        changed: false,
+      };
+    }
+
+    if (styleEl.textContent !== css) {
+      styleEl.textContent = css;
+    }
+    this.ensureStyleAtEnd();
+
+    const blocked = isStyleBlockedByCsp(styleEl, css);
+    if (blocked && this.transport) {
+      this.usingCspFallback = true;
+      this.disconnectOrderGuard();
+      this.removeStyleElement();
+      this.enqueueFallbackInsert(css);
+      return {
+        bytes,
+        blockedByCsp: true,
+        usingFallback: true,
+        changed: true,
+      };
+    }
+
+    // If we previously had fallback CSS applied (e.g. recovered), clean it up.
+    if (this.lastFallbackCss !== null) {
+      this.enqueueFallbackRemoval();
+    }
+
+    if (!this.disableOrderGuard) {
+      this.ensureOrderGuard();
+    }
+
+    return {
+      bytes,
+      blockedByCsp: blocked,
+      usingFallback: false,
+      changed: true,
+    };
+  }
+
+  /**
+   * Re-assert DOM style mounting and root metadata after SPA hydration or head swap.
+   */
+  public ensureIntact(): void {
+    if (this.currentMeta && this.hasRootAttributeDrift()) {
+      this.stampRootAttributes(this.currentMeta);
+    }
+
+    if (!this.currentCss.trim() || this.usingCspFallback) {
+      return;
+    }
+
+    if (!this.styleEl || !this.styleEl.isConnected) {
+      const el = this.ensureStyleElement();
+      if (el) {
+        el.textContent = this.currentCss;
+        this.ensureStyleAtEnd();
+        if (!this.disableOrderGuard) {
+          this.ensureOrderGuard();
+        }
+      }
+      return;
+    }
+
+    this.ensureStyleAtEnd();
+  }
+
+  /**
+   * Cleanly tear down all injected styles, CSP fallback CSS, root attributes, and observers.
+   */
+  public teardown(): void {
+    this.fallbackGeneration++;
+    this.disconnectOrderGuard();
+    this.removeStyleElement();
+    this.clearRootAttributes();
+
+    this.currentCss = '';
+    this.currentBytes = 0;
+    this.usingCspFallback = false;
+
+    this.enqueueFallbackRemoval();
+  }
+
+  /**
+   * Wait for any in-flight CSP fallback IPC calls to settle (helpful for diagnostics/tests).
+   */
+  public flushFallback(): Promise<void> {
+    return this.fallbackQueue;
+  }
+
+  public getStyleBytes(): number {
+    return this.currentBytes;
+  }
+
+  public isUsingCspFallback(): boolean {
+    return this.usingCspFallback;
+  }
+
+  public getLastFallbackCss(): string | null {
+    return this.lastFallbackCss;
+  }
+
+  public getStyleElement(): HTMLStyleElement | null {
+    return this.styleEl;
+  }
+
+  // -------------------------------------------------------------------------
+  // Internal DOM & Ordering Helpers
+  // -------------------------------------------------------------------------
+
+  private setAttrIfChanged(el: Element, name: string, value: string): void {
+    if (el.getAttribute(name) !== value) {
+      el.setAttribute(name, value);
+    }
+  }
+
+  private ensureStyleElement(): HTMLStyleElement | null {
+    const target = getMountTarget(this.doc);
+    if (!target) {
+      return null;
+    }
+
+    if (this.styleEl && this.styleEl.isConnected) {
+      return this.styleEl;
+    }
+
+    const existing = this.doc.getElementById(STYLE_ELEMENT_ID);
+    if (existing && existing.tagName === 'STYLE') {
+      const reused = existing as HTMLStyleElement;
+      reused.setAttribute(STYLE_MANAGED_ATTR, '1');
+      this.styleEl = reused;
+      return reused;
+    }
+
+    const styleEl = this.doc.createElement('style');
+    styleEl.id = STYLE_ELEMENT_ID;
+    styleEl.setAttribute(STYLE_MANAGED_ATTR, '1');
+
+    const nonce = detectPageNonce(this.doc);
+    if (nonce) {
+      styleEl.setAttribute('nonce', nonce);
+      try {
+        (styleEl as HTMLStyleElement & { nonce?: string }).nonce = nonce;
+      } catch {
+        // Ignore read-only nonce IDL property in restricted environments.
+      }
+    }
+
+    target.appendChild(styleEl);
+    this.styleEl = styleEl;
+    return styleEl;
+  }
+
+  private removeStyleElement(): void {
+    if (this.styleEl) {
+      if (this.styleEl.parentNode) {
+        this.styleEl.parentNode.removeChild(this.styleEl);
+      }
+      this.styleEl = null;
+    }
+    const stray = this.doc.getElementById(STYLE_ELEMENT_ID);
+    if (stray && stray.getAttribute(STYLE_MANAGED_ATTR) === '1') {
+      stray.parentNode?.removeChild(stray);
+    }
+  }
+
+  /**
+   * Ensure `#ctp-ext-style` sits at the end of `<head>` (once `<head>` exists)
+   * or at the end of `<html>` at `document_start`, rate-limited to avoid host fights.
+   */
+  private ensureStyleAtEnd(): void {
+    const styleEl = this.styleEl;
+    if (!styleEl) {
+      return;
+    }
+    const target = getMountTarget(this.doc);
+    if (!target) {
+      return;
+    }
+    if (styleEl.parentNode === target && target.lastElementChild === styleEl) {
+      return;
+    }
+
+    const now = Date.now();
+    if (now - this.repositionWindowStart > REPOSITION_WINDOW_MS) {
+      this.repositionWindowStart = now;
+      this.repositionsInWindow = 0;
+    }
+    if (this.repositionsInWindow >= MAX_REPOSITIONS_PER_WINDOW) {
+      return;
+    }
+    this.repositionsInWindow++;
+
+    target.appendChild(styleEl);
+
+    // If `<head>` just appeared, upgrade the order observer from `<html>` to `<head>`.
+    if (
+      !this.disableOrderGuard &&
+      this.doc.head &&
+      this.observedTarget !== this.doc.head
+    ) {
+      this.ensureOrderGuard();
+    }
+  }
+
+  private ensureOrderGuard(): void {
+    if (typeof MutationObserver === 'undefined') {
+      return;
+    }
+    const target = getMountTarget(this.doc);
+    if (!target) {
+      return;
+    }
+    if (this.orderObserver && this.observedTarget === target) {
+      return;
+    }
+
+    this.disconnectOrderGuard();
+
+    this.orderObserver = new MutationObserver((records) => {
+      let relevant = false;
+      for (const rec of records) {
+        for (let i = 0; i < rec.removedNodes.length; i++) {
+          if (rec.removedNodes[i] === this.styleEl) {
+            relevant = true;
+            break;
+          }
+        }
+        if (relevant) break;
+
+        for (let i = 0; i < rec.addedNodes.length; i++) {
+          const node = rec.addedNodes[i];
+          if (!node || node === this.styleEl || node.nodeType !== 1) {
+            continue;
+          }
+          const tag = (node as Element).tagName;
+          if (tag === 'HEAD' || tag === 'STYLE' || tag === 'LINK') {
+            relevant = true;
+            break;
+          }
+        }
+        if (relevant) break;
+      }
+
+      if (!relevant) {
+        return;
+      }
+
+      if (this.orderDebounceTimer !== null) {
+        return;
+      }
+
+      this.orderDebounceTimer = setTimeout(() => {
+        this.orderDebounceTimer = null;
+        if (!this.usingCspFallback && this.currentCss.trim()) {
+          this.ensureIntact();
+        }
+      }, ORDER_DEBOUNCE_MS);
+    });
+
+    // Observe direct children ONLY (no subtree, no attributes) for minimal overhead.
+    this.orderObserver.observe(target, { childList: true });
+    this.observedTarget = target;
+  }
+
+  private disconnectOrderGuard(): void {
+    if (this.orderDebounceTimer !== null) {
+      clearTimeout(this.orderDebounceTimer);
+      this.orderDebounceTimer = null;
+    }
+    if (this.orderObserver) {
+      this.orderObserver.disconnect();
+      this.orderObserver = null;
+    }
+    this.observedTarget = null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Serialized CSP Fallback Queue (MV3 Service-Worker Sleep Safe)
+  // -------------------------------------------------------------------------
+
+  private enqueueFallbackInsert(css: string): void {
+    const transport = this.transport;
+    if (!transport) {
+      return;
+    }
+    const gen = ++this.fallbackGeneration;
+    this.fallbackQueue = this.fallbackQueue
+      .then(async () => {
+        // Drop stale superseded inserts before hitting IPC.
+        if (gen !== this.fallbackGeneration) {
+          return;
+        }
+        const previousCss = this.lastFallbackCss ?? undefined;
+        const res = await transport.insertCss(css, previousCss);
+        if (res.ok) {
+          this.lastFallbackCss = css;
+        }
+      })
+      .catch(() => {
+        // Never surface unhandled promise rejections inside host page contexts.
+      });
+  }
+
+  private enqueueFallbackRemoval(): void {
+    const transport = this.transport;
+    if (!transport) {
+      this.lastFallbackCss = null;
+      return;
+    }
+    this.fallbackQueue = this.fallbackQueue
+      .then(async () => {
+        const previousCss = this.lastFallbackCss;
+        if (!previousCss) {
+          return;
+        }
+        this.lastFallbackCss = null;
+        await transport.removeCss(previousCss);
+      })
+      .catch(() => {
+        // Tab or worker may have navigated/closed; safe to ignore.
+      });
+  }
+}

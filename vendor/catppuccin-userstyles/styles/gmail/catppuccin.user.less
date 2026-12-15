@@ -1,0 +1,1691 @@
+/* ==UserStyle==
+@name Gmail Catppuccin
+@namespace github.com/catppuccin/userstyles/styles/gmail
+@homepageURL https://github.com/catppuccin/userstyles/tree/main/styles/gmail
+@version 2026.12.16
+@updateURL https://github.com/catppuccin/userstyles/raw/main/styles/gmail/catppuccin.user.less
+@supportURL https://github.com/catppuccin/userstyles/issues?q=is%3Aopen+is%3Aissue+label%3Agmail
+@description Soothing pastel theme for Gmail (GM3 Light & Dark)
+@author Catppuccin
+@license MIT
+
+@preprocessor less
+@var select lightFlavor "Light Flavor" ["latte:Latte*", "frappe:Frappé", "macchiato:Macchiato", "mocha:Mocha"]
+@var select darkFlavor "Dark Flavor" ["latte:Latte", "frappe:Frappé", "macchiato:Macchiato", "mocha:Mocha*"]
+@var select accentColor "Accent" ["rosewater:Rosewater", "flamingo:Flamingo", "pink:Pink", "mauve:Mauve*", "red:Red", "maroon:Maroon", "peach:Peach", "yellow:Yellow", "green:Green", "teal:Teal", "blue:Blue", "sapphire:Sapphire", "sky:Sky", "lavender:Lavender", "subtext0:Gray"]
+==/UserStyle== */
+
+@import "https://userstyles.catppuccin.com/lib/std/v1.less";
+
+@-moz-document domain("mail.google.com") {
+  :root {
+    @media (prefers-color-scheme: light) {
+      #catppuccin(@lightFlavor);
+    }
+    @media (prefers-color-scheme: dark) {
+      #catppuccin(@darkFlavor);
+    }
+  }
+
+  #catppuccin(@flavor) {
+    #lib.palette();
+    #lib.defaults();
+
+    @on-accent: if(@flavor = latte, @base, @crust);
+    @on-accent-filter: if(@flavor = latte, @base-filter, @crust-filter);
+    @accent-hover: if(
+      @flavor = latte,
+      darken(@accent, 6%),
+      lighten(@accent, 5%)
+    );
+    @accent-soft: mix(@accent, @base, 22%);
+    @accent-soft-mantle: mix(@accent, @mantle, 22%);
+    @accent-selected: mix(@accent, @base, 24%);
+    @scrim: if(@flavor = latte, fade(@text, 45%), fade(@crust, 65%));
+    @shadow-color: if(@flavor = latte, fade(@text, 16%), fade(@crust, 55%));
+    @newsletter-dark-ink: @catppuccin[@latte][@text];
+
+    /* ------------------------------------------------------------------ */
+    /* 1. Google Material 3 (GM3), Workspace DT & MDC Design System Tokens */
+    /* ------------------------------------------------------------------ */
+    &,
+    body,
+    [aria-modal="true"],
+    [role="dialog"],
+    [role="menu"],
+    [role="listbox"] {
+      /* GM3 core surface & color tokens */
+      --gm3-sys-color-background: @base !important;
+      --gm3-sys-color-background-rgb: #lib.rgbify(@base)[] !important;
+      --gm3-sys-color-on-background: @text !important;
+      --gm3-sys-color-on-background-rgb: #lib.rgbify(@text)[] !important;
+
+      --gm3-sys-color-surface: @base !important;
+      --gm3-sys-color-surface-rgb: #lib.rgbify(@base)[] !important;
+      --gm3-sys-color-surface-bright: @base !important;
+      --gm3-sys-color-surface-bright-rgb: #lib.rgbify(@base)[] !important;
+      --gm3-sys-color-surface-dim: @crust !important;
+      --gm3-sys-color-surface-dim-rgb: #lib.rgbify(@crust)[] !important;
+      --gm3-sys-color-surface-container-lowest: @crust !important;
+      --gm3-sys-color-surface-container-lowest-rgb: #lib.rgbify(@crust)[] !important;
+      --gm3-sys-color-surface-container-low: @mantle !important;
+      --gm3-sys-color-surface-container-low-rgb: #lib.rgbify(@mantle)[] !important;
+      --gm3-sys-color-surface-container: @surface0 !important;
+      --gm3-sys-color-surface-container-rgb: #lib.rgbify(@surface0)[] !important;
+      --gm3-sys-color-surface-container-high: @surface1 !important;
+      --gm3-sys-color-surface-container-high-rgb: #lib.rgbify(@surface1)[] !important;
+      --gm3-sys-color-surface-container-highest: @surface2 !important;
+      --gm3-sys-color-surface-container-highest-rgb: #lib.rgbify(@surface2)[] !important;
+      --gm3-sys-color-surface-variant: @surface0 !important;
+      --gm3-sys-color-surface-variant-rgb: #lib.rgbify(@surface0)[] !important;
+      --gm3-sys-color-surface-tint: @accent !important;
+      --gm3-sys-color-surface-tint-rgb: #lib.rgbify(@accent)[] !important;
+
+      --gm3-sys-color-on-surface: @text !important;
+      --gm3-sys-color-on-surface-rgb: #lib.rgbify(@text)[] !important;
+      --gm3-sys-color-on-surface-variant: @subtext1 !important;
+      --gm3-sys-color-on-surface-variant-rgb: #lib.rgbify(@subtext1)[] !important;
+      --gm3-sys-color-inverse-surface: @text !important;
+      --gm3-sys-color-inverse-surface-rgb: #lib.rgbify(@text)[] !important;
+      --gm3-sys-color-inverse-on-surface: @base !important;
+      --gm3-sys-color-inverse-on-surface-rgb: #lib.rgbify(@base)[] !important;
+
+      --gm3-sys-color-outline: @overlay0 !important;
+      --gm3-sys-color-outline-rgb: #lib.rgbify(@overlay0)[] !important;
+      --gm3-sys-color-outline-variant: @surface1 !important;
+      --gm3-sys-color-outline-variant-rgb: #lib.rgbify(@surface1)[] !important;
+
+      --gm3-sys-color-primary: @accent !important;
+      --gm3-sys-color-primary-rgb: #lib.rgbify(@accent)[] !important;
+      --gm3-sys-color-on-primary: @on-accent !important;
+      --gm3-sys-color-on-primary-rgb: #lib.rgbify(@on-accent)[] !important;
+      --gm3-sys-color-primary-container: @accent-soft !important;
+      --gm3-sys-color-primary-container-rgb: #lib.rgbify(@accent-soft)[] !important;
+      --gm3-sys-color-on-primary-container: @text !important;
+      --gm3-sys-color-on-primary-container-rgb: #lib.rgbify(@text)[] !important;
+      --gm3-sys-color-primary-fixed: @accent !important;
+      --gm3-sys-color-primary-fixed-dim: @accent !important;
+      --gm3-sys-color-on-primary-fixed: @on-accent !important;
+      --gm3-sys-color-on-primary-fixed-variant: @on-accent !important;
+      --gm3-sys-color-inverse-primary: @accent !important;
+      --gm3-sys-color-inverse-primary-rgb: #lib.rgbify(@accent)[] !important;
+
+      --gm3-sys-color-secondary: @accent !important;
+      --gm3-sys-color-secondary-rgb: #lib.rgbify(@accent)[] !important;
+      --gm3-sys-color-on-secondary: @on-accent !important;
+      --gm3-sys-color-on-secondary-rgb: #lib.rgbify(@on-accent)[] !important;
+      --gm3-sys-color-secondary-container: @accent-soft !important;
+      --gm3-sys-color-secondary-container-rgb: #lib.rgbify(@accent-soft)[] !important;
+      --gm3-sys-color-on-secondary-container: @text !important;
+      --gm3-sys-color-on-secondary-container-rgb: #lib.rgbify(@text)[] !important;
+      --gm3-sys-color-secondary-fixed: @surface0 !important;
+      --gm3-sys-color-secondary-fixed-dim: @surface1 !important;
+      --gm3-sys-color-on-secondary-fixed: @text !important;
+      --gm3-sys-color-on-secondary-fixed-variant: @subtext1 !important;
+
+      --gm3-sys-color-tertiary: @teal !important;
+      --gm3-sys-color-tertiary-rgb: #lib.rgbify(@teal)[] !important;
+      --gm3-sys-color-on-tertiary: @on-accent !important;
+      --gm3-sys-color-tertiary-container: @surface0 !important;
+      --gm3-sys-color-on-tertiary-container: @text !important;
+
+      --gm3-sys-color-error: @red !important;
+      --gm3-sys-color-error-rgb: #lib.rgbify(@red)[] !important;
+      --gm3-sys-color-on-error: @on-accent !important;
+      --gm3-sys-color-error-container: mix(@red, @base, 22%) !important;
+      --gm3-sys-color-on-error-container: @red !important;
+      --gm3-sys-color-scrim: @scrim !important;
+      --gm3-sys-color-shadow: @crust !important;
+
+      /* Workspace DT tokens (shared across Gmail, Drive, Calendar, Side Panel) */
+      --dt-background: @base !important;
+      --dt-on-background: @text !important;
+      --dt-on-background-secondary: @subtext0 !important;
+      --dt-surface: @base !important;
+      --dt-surface-bright: @base !important;
+      --dt-surface-dim: @crust !important;
+      --dt-surface-variant: @surface0 !important;
+      --dt-surface-container-lowest: @crust !important;
+      --dt-surface-container-low: @mantle !important;
+      --dt-surface-container: @surface0 !important;
+      --dt-surface-container-high: @surface1 !important;
+      --dt-surface-container-highest: @surface2 !important;
+      --dt-on-surface: @text !important;
+      --dt-on-surface-secondary: @subtext0 !important;
+      --dt-on-surface-variant: @subtext1 !important;
+      --dt-inverse-surface: @text !important;
+      --dt-inverse-on-surface: @base !important;
+      --dt-primary: @accent !important;
+      --dt-primary-action: @accent !important;
+      --dt-primary-action-stateful: @accent !important;
+      --dt-primary-outline: @accent !important;
+      --dt-primary-container: @accent-soft !important;
+      --dt-on-primary: @on-accent !important;
+      --dt-on-primary-container: @text !important;
+      --dt-secondary: @accent !important;
+      --dt-secondary-container: @surface0 !important;
+      --dt-on-secondary: @on-accent !important;
+      --dt-on-secondary-container: @text !important;
+      --dt-neutral: @surface0 !important;
+      --dt-neutral-container: @surface0 !important;
+      --dt-on-neutral: @text !important;
+      --dt-on-neutral-container: @text !important;
+      --dt-outline: @overlay0 !important;
+      --dt-outline-variant: @surface1 !important;
+      --dt-error: @red !important;
+      --dt-on-error: @on-accent !important;
+      --dt-warning: @yellow !important;
+      --dt-scrim: @scrim !important;
+
+      /* Legacy MDC & PKW component tokens */
+      --mdc-theme-primary: @accent !important;
+      --mdc-theme-secondary: @accent !important;
+      --mdc-theme-background: @base !important;
+      --mdc-theme-surface: @base !important;
+      --mdc-theme-on-primary: @on-accent !important;
+      --mdc-theme-on-surface: @text !important;
+      --mdc-theme-text-primary-on-background: @text !important;
+      --mdc-theme-text-secondary-on-background: @subtext0 !important;
+      --mdc-theme-text-hint-on-background: @subtext0 !important;
+      --mdc-theme-text-icon-on-background: @subtext1 !important;
+      --pkw-background: @mantle !important;
+      --pkw-outline: @surface1 !important;
+      --pkw-outline-variant: @surface0 !important;
+      --pkw-on-surface-variant: @text !important;
+      --gm3-menu-container-color: @surface0 !important;
+      --gm3-list-list-item-label-text-color: @text !important;
+      --gm3-list-list-item-supporting-text-color: @subtext0 !important;
+      --gm3-list-list-item-leading-icon-color: @subtext1 !important;
+      --gm3-chip-elevated-container-color: @surface0 !important;
+      --gm3-chip-label-text-color: @text !important;
+      --gm3-chip-outline-color: @surface1 !important;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 2. Root Canvas, App Shell, Scrollbars & Loading Splash Screen      */
+    /* ------------------------------------------------------------------ */
+    &,
+    body,
+    .wl,
+    .aAU,
+    .nH.a98 {
+      background-color: @mantle !important;
+      background-image: none !important;
+      color: @text !important;
+      scrollbar-color: @surface2 @mantle;
+    }
+
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-track {
+      background: @mantle;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: @surface1;
+      border-radius: 6px;
+      border: 2px solid @mantle;
+
+      &:hover {
+        background: @surface2;
+      }
+    }
+
+    /* Loading splash screen (zero white flash on startup) */
+    #loading,
+    #loading .la-b,
+    #loading .la-m,
+    .submit_as_link {
+      background-color: @base !important;
+      color: @text !important;
+    }
+    #loading .msg,
+    #loading .msgb {
+      color: @subtext1 !important;
+    }
+    #loading .lpb {
+      background-color: @surface0 !important;
+      border-color: @surface1 !important;
+    }
+    #loading .lpt,
+    #loading .lpb .lpt {
+      background-color: @accent !important;
+    }
+
+    input,
+    textarea {
+      caret-color: @accent;
+    }
+
+    #input-styling {
+      input,
+      select,
+      button {
+        background-color: @mantle !important;
+        color: @text !important;
+        border-color: @surface1 !important;
+        border-style: solid;
+        border-width: 1px;
+        box-shadow: none;
+      }
+    }
+
+    * {
+      text-shadow: none !important;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 3. Gmail Logo Lockup (1x & 2x, Light & Dark Themes)                */
+    /* ------------------------------------------------------------------ */
+    img[src*="logo_gmail_lockup_"] {
+      height: 30px !important;
+      width: auto !important;
+      @svg: escape(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 109 30" width="109" height="30"><g transform="translate(0 3.75)"><path fill="@{blue}" d="M2 22.5h4.8V10.9L0 5.8v14.7c0 1.1.9 2 2 2"/><path fill="@{green}" d="M23.2 22.5H28c1.1 0 2-.9 2-2V5.8l-6.8 5.1"/><path fill="@{yellow}" d="M23.2 2v8.9L30 5.8V3.1c0-2.5-2.9-4-4.9-2.5"/><path fill="@{red}" d="M6.8 10.9V2L15 8.2 23.2 2v8.9L15 17"/><path fill="@{maroon}" d="M0 3.1v2.7l6.8 5.1V2L4.9.6C2.9-.9 0 .6 0 3.1"/></g><text x="38" y="21.5" font-family="system-ui, -apple-system, sans-serif" font-size="20" font-weight="500" letter-spacing="-0.3" fill="@{text}">Gmail</text></svg>'
+      );
+      content: url("data:image/svg+xml,@{svg}");
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 4. Top App Bar / Header & Search Bar (Durable Semantic + Classic)  */
+    /* ------------------------------------------------------------------ */
+    header[role="banner"],
+    header[role="banner"] > div,
+    .w-asV,
+    .nH.w-asV.aiw,
+    .bkL,
+    .bhZ.bym,
+    .bhZ.bjB,
+    .bhZ.bym.baA {
+      background-color: @mantle !important;
+      color: @text !important;
+    }
+
+    /* Header buttons & monochrome icons (preserve multi-color brand/avatar imgs) */
+    header[role="banner"] {
+      button,
+      [role="button"],
+      a[role="button"] {
+        color: @text !important;
+
+        &:hover {
+          background-color: fade(@surface1, 65%) !important;
+        }
+      }
+
+      svg {
+        color: @text !important;
+        fill: currentColor;
+      }
+
+      img[src*="googleusercontent"],
+      img[src*="lh3."],
+      img[src*="logo_gmail_lockup_"] {
+        filter: none !important;
+      }
+    }
+
+    /* Legacy header icon fallback selectors */
+    .gb_Kc svg,
+    .gb_Pc.gb_Uc svg,
+    .gb_Lc .gb_rd .gb_sd,
+    .gb_Lc .gb_rd .gb_Kc,
+    .gb_Lc .gb_rd .gb_ud,
+    .gb_Pc.gb_Uc .gb_sd {
+      color: @text !important;
+    }
+
+    /* Search mail bar (semantic role="search" + classic form ID & classes) */
+    header[role="banner"] form[role="search"],
+    form#aso_search_form_anchor,
+    .gb_Kc .gb_hd {
+      background-color: @surface0 !important;
+      color: @text !important;
+      border: 1px solid @surface1 !important;
+
+      input,
+      input[name="q"],
+      .gb_je,
+      .gb_qe,
+      .gsan_a,
+      .gsas_a {
+        background-color: transparent !important;
+        color: @text !important;
+        caret-color: @accent !important;
+      }
+
+      button svg,
+      svg {
+        color: @subtext1 !important;
+        fill: currentColor;
+      }
+
+      &:focus-within,
+      &.gb_id {
+        background-color: @base !important;
+        border-color: @accent !important;
+        box-shadow: 0 2px 10px @shadow-color !important;
+      }
+    }
+
+    /* Search dropdown suggestions & autocomplete */
+    .gssb_c,
+    .gssb_e,
+    .gssb_m,
+    form[role="search"] [role="listbox"] {
+      background-color: @base !important;
+      color: @text !important;
+      border-color: @surface1 !important;
+
+      button svg,
+      .asor,
+      .gsoi_0,
+      .asor_o,
+      .gsoi_msra {
+        filter: @text-filter !important;
+      }
+
+      .aRp,
+      .gssb_e,
+      .gssb_m,
+      [role="option"] {
+        background-color: @base !important;
+        color: @text !important;
+      }
+
+      .gssb_i,
+      [role="option"]:hover,
+      [role="option"][aria-selected="true"] {
+        background-color: @surface0 !important;
+
+        > .gssb_a {
+          border-left-color: @accent !important;
+        }
+
+        .gsaq_b {
+          filter: @text-filter !important;
+        }
+      }
+
+      .aSP,
+      .gssb_e {
+        border-color: @surface1 !important;
+      }
+
+      .gssb_l {
+        background-color: @surface0 !important;
+      }
+
+      .asor_e {
+        color: @subtext0 !important;
+      }
+    }
+
+    /* Search filter chips / pills */
+    .H2,
+    .bas,
+    .aJf {
+      background-color: @surface0 !important;
+      border-color: @surface1 !important;
+      color: @text !important;
+      fill: @text !important;
+
+      &:hover {
+        background-color: @surface1 !important;
+      }
+
+      &.bws {
+        background-color: @accent !important;
+        border-color: @accent !important;
+        color: @on-accent !important;
+        fill: @on-accent !important;
+
+        .HV {
+          filter: @on-accent-filter !important;
+        }
+
+        &:hover .H1 {
+          background-color: @accent-hover !important;
+        }
+      }
+    }
+    .aqc .H2 {
+      border-color: @surface2 !important;
+      color: @text !important;
+
+      &.bws {
+        background-color: @accent !important;
+        color: @on-accent !important;
+      }
+    }
+
+    /* Advanced search / filter modal & datepicker */
+    .ZF-z6,
+    .ZF-zT,
+    .ZF-Av .lJ,
+    .ZF-Av .lN {
+      background-color: @base !important;
+      border: 1px solid @surface1 !important;
+      box-shadow: 0 8px 24px @shadow-color !important;
+
+      &,
+      .boo > .ZG,
+      .boo .aQl > .J-JN-M-I-Jm,
+      .boo .aaa > .J-JN-M-I-Jm,
+      .boo .ZE > .J-JN-M-I-Jm {
+        color: @text !important;
+      }
+
+      .btl.acK,
+      .btn::before,
+      .bs5::after {
+        filter: @text-filter !important;
+      }
+
+      .nr {
+        background-color: @mantle !important;
+        color: @text !important;
+        border-bottom-color: @surface1 !important;
+
+        &:focus {
+          box-shadow: inset 0 -2px 0 0 @accent !important;
+        }
+      }
+
+      .J-JB-KA,
+      .J-JB-KA-JS,
+      .J-JB-KA-Jk,
+      .J-JB-KA-LG {
+        background-color: @base !important;
+        color: @text !important;
+        border-color: @surface1 !important;
+
+        .J-JB-KA-Ku-Kk {
+          color: @subtext0 !important;
+        }
+        .J-JB-KA-a1R-JB.J-JB-KA-LH,
+        .J-JB-KA-a1R-JB.J-JB-KA-Ku-Kk,
+        .J-JB-KA-JB.J-JB-KA-a1R-JB {
+          color: @subtext1 !important;
+        }
+
+        .J-JB-KA-JB:not(.J-JB-KA-K8, .J-JB-KA-KO):hover {
+          color: @on-accent !important;
+
+          &::before {
+            background-color: fade(@accent, 75%) !important;
+          }
+        }
+
+        .J-JB-KA-KO {
+          color: @on-accent !important;
+
+          &::before {
+            background-color: @accent !important;
+          }
+        }
+
+        .J-JB-KA-K8 {
+          color: @on-accent !important;
+
+          &::before {
+            background-color: @overlay2 !important;
+          }
+        }
+      }
+
+      .bs1 + .bs3,
+      .btj + .aD {
+        color: @text !important;
+
+        &::before {
+          filter: @text-filter !important;
+        }
+      }
+
+      .J-JN-M-I {
+        color: @text !important;
+      }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 5. Left App Rail (Mail/Chat/Meet) & Navigation Sidebar             */
+    /* ------------------------------------------------------------------ */
+    .aeO,
+    .aqn,
+    .WR.anZ {
+      background-color: @crust !important;
+      color: @text !important;
+    }
+
+    [role="navigation"],
+    .aeN,
+    .akc,
+    .aay,
+    .Wn {
+      background-color: @mantle !important;
+      color: @text !important;
+    }
+
+    /* Compose email CTA button */
+    .z0 > .L3,
+    [role="navigation"] [role="button"][gh="cm"] {
+      background-color: @accent !important;
+      color: @on-accent !important;
+      box-shadow: 0 2px 6px @shadow-color !important;
+
+      &:hover {
+        background-color: @accent-hover !important;
+        color: @on-accent !important;
+      }
+
+      &:focus-visible {
+        background-color: @accent !important;
+        outline: 2px solid @text !important;
+        outline-offset: 2px;
+      }
+
+      &::before {
+        filter: @on-accent-filter !important;
+      }
+    }
+    .WR .z0 > .L3::before,
+    .WR.anZ .z0 > .L3::before {
+      filter: @on-accent-filter !important;
+    }
+
+    /* Sidebar item text & unread counts */
+    .TO .nU > .n0,
+    .TO.NQ .nU > .n0,
+    .ah9 > .CJ,
+    .n3 > .CL > .CK,
+    .aAv,
+    .bsU,
+    .aim a,
+    [role="navigation"] a {
+      color: @text !important;
+    }
+
+    /* Sidebar hovered item */
+    .TO.NQ,
+    .TO:hover,
+    .n6 .ah9:hover,
+    .n6 .ah9.aiu:hover,
+    .n6 .ah9:focus,
+    .TK .TO:active,
+    .n6 .ah9.aiu:active,
+    .CL:hover,
+    .H5o3mc:not(.VDSZAf):hover,
+    .CL.NQ,
+    .H5o3mc:not(.VDSZAf).NQ {
+      background-color: @surface0 !important;
+    }
+
+    /* Sidebar selected / active item (Catppuccin tinted accent pill) */
+    .TK .TO.nZ:active,
+    .TK .TO.ol:active,
+    .TK .TO.nZ,
+    .TK .TO.ol,
+    .byl .TK .nZ.aBP,
+    .byl .TK .nZ.aS3,
+    .byl .TK .nZ.aS4,
+    .byl .TK .nZ.aS5,
+    .byl .TK .nZ.aS6,
+    .aim.ain .TO,
+    .VDSZAf.H5o3mc {
+      background-color: @accent-soft-mantle !important;
+    }
+
+    .byl .TK .TO.nZ > .aHS-bnt .n0,
+    .TK .nZ > .aHS-bnt .bsU,
+    .byl .TK .nZ.aS3 .nU > .n0,
+    .TK .nZ.aS3 .bsU,
+    .byl .TK .nZ.aS4 .nU > .n0,
+    .TK .nZ.aS4 .bsU,
+    .byl .TK .nZ.aS5 .nU > .n0,
+    .TK .nZ.aS5 .bsU,
+    .byl .TK .nZ.aS6 .nU > .n0,
+    .TK .nZ.aS6 .bsU,
+    .TK .TO.nZ .nU > .n0,
+    .TK .ol.NQ .nU > .n0,
+    .TK .TO.ol .nU > .n0,
+    .TK .nZ .bsU,
+    .TK .ol .bsU,
+    .aim.ain .n0,
+    .aim.ain .bsU,
+    .VDSZAf.H5o3mc > .Q7 {
+      color: @accent !important;
+    }
+
+    /* Sidebar icons (preserve custom colored label icons via :not([style*="background-color"])) */
+    .TO:not(.nZ) > .TN > .qj:not([style*="background-color"]),
+    .n6 .n4 .G-asx,
+    .aAw .aAu,
+    .pM,
+    .n3 .CL::before {
+      filter: @text-filter !important;
+    }
+    .nZ > .TN.aHS-bnt .qj,
+    .TO.nZ > .TN > .qj:not([style*="background-color"]) {
+      filter: @accent-filter !important;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 6. Main Inbox Surface, Action Toolbar & Category Tabs              */
+    /* ------------------------------------------------------------------ */
+    .bkK > .nH,
+    .AO,
+    .Tm,
+    .aeF,
+    .aeJ,
+    .Cp,
+    .UI,
+    .ae4,
+    table.F.cf.zt {
+      background-color: @base !important;
+      color: @text !important;
+    }
+
+    /* Top inbox toolbar (checkboxes, refresh, pagination, action buttons) */
+    .G-atb,
+    .D.E.G-atb,
+    .aeH,
+    .nH.aqK {
+      background-color: @base !important;
+      color: @text !important;
+      border-bottom: 1px solid @surface0 !important;
+      box-shadow: none !important;
+    }
+
+    .bkK > .nH {
+      .bzn,
+      .aqJ .amJ,
+      .adg .adk,
+      .G-atb .T-I .asa,
+      .G-atb .G-asx,
+      .G-atb .T-Jo,
+      .G-atb .T-I-J3 {
+        filter: @text-filter !important;
+      }
+    }
+
+    /* Category tabs (Primary / Promotions / Social / Updates) */
+    .aKh,
+    .aKl,
+    .aAy,
+    [role="tablist"] {
+      background-color: @base !important;
+      border-bottom-color: @surface0 !important;
+    }
+
+    .aKx > .aKz,
+    [role="tab"] {
+      color: @subtext1 !important;
+    }
+
+    .aAy:not(.J-KU-KO) > .aKi > div,
+    .aAy:not(.J-KU-KO) .aKp {
+      filter: @subtext1-filter !important;
+    }
+
+    .aRz.J-KU:hover,
+    .aAy:hover,
+    [role="tab"]:hover {
+      background-color: @surface0 !important;
+    }
+
+    .aAy.J-KU-KO,
+    [role="tab"][aria-selected="true"] {
+      .aKx > .aKz,
+      .aKz {
+        color: @accent !important;
+      }
+
+      &::before {
+        background-color: @accent !important;
+      }
+
+      > .aKi > div,
+      .aKp {
+        filter: @accent-filter !important;
+      }
+    }
+
+    /* New items count badge in Promotions / Social / Updates tabs */
+    .aDg,
+    .aAy .aDg {
+      background-color: @accent !important;
+      color: @on-accent !important;
+    }
+    .aKv {
+      color: @subtext0 !important;
+    }
+
+    /* Pagination & "Show more messages" */
+    div[aria-label="Show more messages"] {
+      .Dj {
+        color: @subtext1 !important;
+      }
+
+      &::before {
+        background-color: @text !important;
+      }
+    }
+    .Dj,
+    .h0 {
+      color: @subtext1 !important;
+    }
+
+    /* Inbox footer & storage quota bar */
+    .aeG,
+    .md.mj,
+    .aeU .ma,
+    .ma .mb,
+    .ae3 .l6,
+    .l9,
+    .l8,
+    .aiD {
+      background-color: transparent !important;
+      color: @subtext0 !important;
+    }
+    .aeG a,
+    .md.mj a,
+    .ma a {
+      color: @subtext1 !important;
+    }
+    .aiC {
+      background-color: @surface0 !important;
+
+      .aiA {
+        background-color: @accent !important;
+      }
+    }
+    .aiz {
+      filter: @text-filter !important;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 7. Email List Rows: Unread vs Read vs Hovered vs Selected          */
+    /* ------------------------------------------------------------------ */
+
+    /* UNREAD emails: crisp @base canvas + @text + subtle @accent left bar */
+    tr.zA.zE,
+    .zE {
+      background-color: @base !important;
+      color: @text !important;
+      box-shadow:
+        inset 3px 0 0 0 @accent,
+        inset 0 -1px 0 0 @surface0 !important;
+
+      .yW,
+      .bA4,
+      .bog,
+      .bqe,
+      .y6,
+      .xW {
+        color: @text !important;
+      }
+
+      .y2 {
+        color: @subtext1 !important;
+      }
+    }
+
+    /* READ emails: calmer @mantle canvas + @subtext1 text for instant scan */
+    tr.zA.yO,
+    .yO {
+      background-color: @mantle !important;
+      color: @subtext1 !important;
+      box-shadow: inset 0 -1px 0 0 @surface0 !important;
+
+      .yW,
+      .bA4,
+      .bog,
+      .y6 {
+        color: @subtext1 !important;
+      }
+
+      .y2,
+      > .xW,
+      .xW {
+        color: @subtext0 !important;
+      }
+    }
+
+    /* HOVERED email rows */
+    tr.zA:hover,
+    tr.zA.aqw,
+    .zE:hover,
+    .yO:hover {
+      background-color: @surface0 !important;
+      box-shadow:
+        inset 1px 0 0 @surface1,
+        inset -1px 0 0 @surface1,
+        0 1px 4px @shadow-color !important;
+
+      .bq4,
+      .bqY {
+        background-color: transparent !important;
+      }
+    }
+
+    /* SELECTED email rows (high-contrast Catppuccin accent tint) */
+    tr.zA.x7,
+    .x7,
+    .zE.x7,
+    .yO.x7 {
+      background-color: @accent-selected !important;
+      color: @text !important;
+      box-shadow:
+        inset 3px 0 0 0 @accent,
+        inset 0 -1px 0 0 @surface1 !important;
+
+      .yW,
+      .bA4,
+      .bog,
+      .bqe,
+      .y6,
+      .xW {
+        color: @text !important;
+      }
+
+      .y2 {
+        color: @subtext1 !important;
+      }
+
+      .xY > .T-Jo {
+        filter: @accent-filter !important;
+      }
+
+      td.apU > .T-KT.aXw::before,
+      .pG .a9q:not(.pH),
+      .aqN,
+      .bqY li {
+        filter: @text-filter !important;
+      }
+    }
+
+    /* Row icons: checkbox, star, important, hover quick actions */
+    .xY > .T-Jo,
+    td.apU > .T-KT.aXw::before,
+    .pG .a9q,
+    .aqN,
+    .bqY li {
+      filter: @subtext1-filter !important;
+    }
+
+    tr.zA:hover .xY > .T-Jo,
+    tr.zA:hover .bqY li {
+      filter: @text-filter !important;
+    }
+
+    /* Filled star & filled important marker */
+    .ha .a9q.pH,
+    .a9q.pH,
+    .aoj,
+    td.apU > .T-KT.T-KT-Jp::before {
+      filter: @yellow-filter !important;
+    }
+    .pG:hover > .a9q::before {
+      background-color: fade(@yellow, 28%) !important;
+    }
+
+    /* Snooze time labels, Draft badge, Unsubscribe pill, Attachment chips */
+    .by1,
+    .xW .by1,
+    .byZ {
+      color: @peach !important;
+    }
+    .boq {
+      color: @red !important;
+    }
+    .aOd.T-I {
+      background-color: @surface0 !important;
+      color: @text !important;
+      box-shadow: inset 0 0 0 1px @surface2 !important;
+
+      &:hover {
+        background-color: @surface1 !important;
+      }
+    }
+    .brc,
+    .brg {
+      background-color: @surface0 !important;
+      box-shadow: inset 0 0 0 1px @surface1 !important;
+      color: @text !important;
+
+      &:hover {
+        background-color: @surface1 !important;
+      }
+    }
+    .ar .at:not([style*="background-color"]) {
+      background-color: @surface0 !important;
+      color: @text !important;
+    }
+
+    /* Empty folder / trash / social tab / access banners */
+    .TD,
+    .Tm .ya,
+    .ya {
+      background-color: @surface0 !important;
+      color: @text !important;
+      border-bottom: 1px solid @surface1 !important;
+    }
+    .aRs {
+      background-color: @base !important;
+      color: @subtext0 !important;
+
+      .aRv {
+        color: @text !important;
+      }
+      .aRq {
+        color: @accent !important;
+      }
+    }
+    .GR {
+      background-color: @mantle !important;
+      border: 1px solid @surface0 !important;
+
+      .GX {
+        color: @text !important;
+      }
+      .GT {
+        color: @subtext1 !important;
+      }
+      .GW {
+        color: @text !important;
+        &::before {
+          background-color: @text !important;
+        }
+      }
+      .GV {
+        color: @accent !important;
+        &::before {
+          background-color: @accent !important;
+        }
+      }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 8. Email Reading Pane / Thread View (Media & Newsletter Safe!)     */
+    /* ------------------------------------------------------------------ */
+    .nH.if,
+    .nH.aHU,
+    .nH.hx,
+    .nH.ar4,
+    .adn,
+    .ads,
+    .gs,
+    .h7,
+    .Bk,
+    .G3,
+    .G2,
+    .iY,
+    .iY .Bu {
+      background-color: @base !important;
+      color: @text !important;
+    }
+
+    /* Subject heading */
+    .ha,
+    .ha .hP,
+    h2.hP {
+      background-color: transparent !important;
+      color: @text !important;
+    }
+
+    /* Collapsed messages in a conversation thread */
+    .kv .Bk .G2,
+    .kQ .Bk .G2 {
+      background-color: @mantle !important;
+      border-color: @surface0 !important;
+
+      .iA.g6,
+      .g3 {
+        color: @subtext0 !important;
+      }
+    }
+
+    /* Message sender header & metadata */
+    .gE,
+    .iv,
+    .gF {
+      background-color: transparent !important;
+      color: @text !important;
+    }
+    .gD,
+    .g2 {
+      color: @text !important;
+    }
+    .go,
+    .g3,
+    .hb,
+    .gH,
+    .gK,
+    .gI {
+      color: @subtext0 !important;
+    }
+
+    /* Message header monochrome action icons (keep avatars & filled stars untouched) */
+    .hB,
+    .hA,
+    .mL,
+    .mI,
+    .gZ,
+    .acZ .T-I-J3:not(.T-KT-Jp),
+    .ha .T-I-J3:not(.T-KT-Jp) {
+      filter: @text-filter !important;
+    }
+
+    /* Sender details popover */
+    .ajA,
+    .ajB {
+      background-color: @mantle !important;
+      color: @text !important;
+      border: 1px solid @surface1 !important;
+      box-shadow: 0 6px 20px @shadow-color !important;
+
+      .gG {
+        color: @subtext0 !important;
+      }
+      .gL {
+        color: @text !important;
+      }
+    }
+
+    /* Email message body: readable Catppuccin ink for plain/transparent emails,
+       while preserving photos, SVGs, avatars, and explicit white HTML newsletter cards */
+    .ii.gt,
+    .a3s,
+    .a3s.aiL {
+      background-color: transparent;
+      color: @text;
+
+      a {
+        color: @accent;
+      }
+
+      /* Plain-text & unstyled message paragraphs override Gmail default #222 */
+      > div:not([style*="background"]),
+      > p:not([style*="background"]),
+      > span:not([style*="background"]),
+      .gmail_default:not([style*="background"]) {
+        color: @text;
+      }
+
+      /* Quoted replies */
+      .im,
+      .gmail_quote,
+      .gmail_attr {
+        color: @subtext1;
+      }
+      blockquote.gmail_quote {
+        border-left-color: @surface2 !important;
+        color: @subtext1;
+      }
+
+      /* Explicit white HTML newsletter tables/cards stay legible on dark flavors */
+      & when not(@flavor = latte) {
+        [bgcolor="#ffffff"],
+        [bgcolor="#FFFFFF"],
+        [bgcolor="#fff"],
+        [bgcolor="#FFF"],
+        [bgcolor="white"],
+        [style*="background-color:#fff"],
+        [style*="background-color: #fff"],
+        [style*="background-color:#FFF"],
+        [style*="background-color: #FFF"],
+        [style*="background-color: white"],
+        [style*="background-color:white"],
+        [style*="background-color: rgb(255, 255, 255)"],
+        [style*="background:#fff"],
+        [style*="background: #fff"],
+        [style*="background: white"] {
+          color: @newsletter-dark-ink;
+        }
+      }
+
+      /* Strictly preserve embedded email photos, illustrations, video & SVG */
+      img,
+      picture,
+      video,
+      canvas,
+      svg {
+        filter: none !important;
+      }
+    }
+
+    /* Trimmed content ellipsis button (...) */
+    .ajR {
+      background-color: @surface0 !important;
+      border-color: @surface1 !important;
+
+      &:hover {
+        background-color: @surface1 !important;
+      }
+
+      .ajT {
+        filter: @text-filter !important;
+      }
+    }
+
+    /* Reply / Reply All / Forward pill buttons & Smart Reply chips */
+    .amn > .ams,
+    .aou > .ams {
+      background-color: @surface0 !important;
+      color: @text !important;
+      box-shadow: inset 0 0 0 1px @surface1 !important;
+
+      &:hover {
+        background-color: @surface1 !important;
+      }
+
+      &::before {
+        filter: @text-filter !important;
+      }
+    }
+    .bra,
+    .brb {
+      background-color: @surface0 !important;
+      color: @accent !important;
+      border-color: @surface1 !important;
+
+      &:hover {
+        background-color: @surface1 !important;
+      }
+    }
+
+    /* Inline reply card */
+    .gA.gt,
+    .ip.adB,
+    .nr.wR,
+    .HM .I5 {
+      background-color: @mantle !important;
+      color: @text !important;
+      border: 1px solid @surface1 !important;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 9. Compose Modal & Editor                                          */
+    /* ------------------------------------------------------------------ */
+    .M9,
+    .AD,
+    .nH.Hd,
+    .dw .nH.Hd,
+    div[role="dialog"].M9,
+    .aSt {
+      background-color: @base !important;
+      color: @text !important;
+      border: 1px solid @surface1 !important;
+      box-shadow: 0 8px 28px @shadow-color !important;
+    }
+
+    /* Compose top title bar */
+    .Hy.Hy .m,
+    .Hy .m,
+    .IG,
+    .aYF,
+    .nH.Hd .Hy {
+      background-color: @mantle !important;
+
+      .Hp,
+      .zu,
+      .H,
+      .aYF,
+      .Iy .az9 {
+        color: @text !important;
+      }
+
+      .Hm img,
+      .SB,
+      .b7 .mK,
+      .bAm .aaq .mK,
+      .Un .mK,
+      .HX .mK,
+      .HQ .Un::after {
+        filter: @text-filter !important;
+      }
+    }
+
+    /* Compose To / Cc / Bcc / From / Subject inputs & editor canvas */
+    .aaZ,
+    .Ap,
+    .Am,
+    .Am.Al.editable,
+    .aDg > .aDj,
+    .aoP .Ar,
+    .aoD,
+    .az6,
+    .wO,
+    .aoT,
+    .agP,
+    .aGb,
+    .GQ,
+    .aoI {
+      background-color: @base !important;
+      color: @text !important;
+      border-color: @surface0 !important;
+      caret-color: @accent !important;
+
+      &::before {
+        background-color: @base !important;
+      }
+    }
+
+    .gQ,
+    .gO,
+    .oL,
+    .az4 {
+      color: @subtext0 !important;
+    }
+
+    /* Recipient address chips */
+    .agh,
+    .bbV,
+    .vN,
+    .afV {
+      background-color: @surface0 !important;
+      color: @text !important;
+      border-color: @surface1 !important;
+
+      .vT {
+        color: @text !important;
+      }
+
+      .vM {
+        filter: @text-filter !important;
+      }
+
+      &:hover {
+        background-color: @surface1 !important;
+        color: @text !important;
+      }
+    }
+
+    /* Compose formatting bar & bottom action bar */
+    .aDh,
+    .J-Z,
+    .btC,
+    .nH.Hd .btC {
+      background-color: @mantle !important;
+      border-color: @surface0 !important;
+      color: @text !important;
+
+      .J-Z-I,
+      .J-Z-M-I {
+        color: @subtext1 !important;
+      }
+    }
+
+    .aaA,
+    .btC .dv,
+    .btC .og.T-I-J3,
+    .btC .J-N-JX.og.T-I-J3,
+    .btC .Y1,
+    .btC .Xv.T-I.J-JN-M-I > .J-JN-M-I-JG,
+    .J-JN-M-I-JG,
+    .J-Z-M-I-J6-H > .J-Z-M-I-JG {
+      filter: @text-filter !important;
+    }
+
+    /* Primary Send button + schedule send split arrow */
+    .T-I-atl,
+    .gU .v7.T-I:not(.btz),
+    .gU .hG:not(.v6),
+    .aoO.T-I-atl {
+      background-color: @accent !important;
+      color: @on-accent !important;
+      border-color: transparent !important;
+
+      &:hover {
+        background-color: @accent-hover !important;
+        color: @on-accent !important;
+      }
+    }
+    .hG > .G-asx,
+    .SI .hG > .G-asx {
+      filter: @on-accent-filter !important;
+    }
+
+    /* Transparent primary & secondary action buttons */
+    .l0,
+    div.b8 .a8k,
+    .bAo > .ad {
+      color: @accent !important;
+
+      &::before {
+        background-color: @accent !important;
+      }
+    }
+    .bs0 > .acM,
+    .bti > .btg,
+    .a8Y > .T-I-ax7 {
+      color: @text !important;
+
+      &.acN {
+        color: @subtext0 !important;
+      }
+
+      &:hover::before {
+        background-color: @overlay2 !important;
+      }
+    }
+
+    /* Contact autofill dropdown */
+    .afC,
+    .bvx {
+      background-color: @mantle !important;
+      border: 1px solid @surface1 !important;
+
+      .agJ {
+        .aL8,
+        .aXS {
+          color: @text !important;
+        }
+
+        &:hover {
+          background-color: @surface0 !important;
+        }
+      }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 10. Right-Hand Google Workspace Side Panel                         */
+    /* ------------------------------------------------------------------ */
+    .bAw,
+    .brC-aT5-aOt-Jw,
+    .brC-bsf-aT5-aOt,
+    .aT5-aOt-I-JX-atM-Kv,
+    .bcf,
+    .tRcrsc,
+    [aria-label="Side panel"] {
+      background-color: @mantle !important;
+      border-color: @surface0 !important;
+      color: @text !important;
+    }
+
+    .bAK .aT5-aOt-I:hover,
+    .bse-bvF-I:hover {
+      background-color: @surface0 !important;
+    }
+
+    .bse-bvF-I .aT5-aOt-I-JX-atM,
+    .brC-dA-I .aT5-aOt-I-JX-atM {
+      filter: @text-filter !important;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 11. Floating Menus, Snooze Menu, Quick Settings & Modals           */
+    /* ------------------------------------------------------------------ */
+
+    /* Tooltips */
+    .T-ays-iP,
+    .gb_Ac,
+    [role="tooltip"] {
+      background-color: @crust !important;
+      color: @text !important;
+      border: 1px solid @surface1 !important;
+    }
+
+    /* Floating dropdown & context menus (incl. Snooze time options) */
+    .J-M,
+    .OO.Pa,
+    [role="menu"] {
+      background-color: @surface0 !important;
+      color: @text !important;
+      border: 1px solid @surface1 !important;
+      box-shadow: 0 6px 20px @shadow-color !important;
+
+      .J-awr,
+      .asc,
+      .b0,
+      .b1 {
+        color: @subtext0 !important;
+      }
+
+      .J-N,
+      .J-Ks-KO .J-N-Jz,
+      .J-N-JT .J-N-Jz,
+      .J-N-JW .J-N-Jz,
+      .J-N-Jz,
+      .J-LC,
+      .J-JK,
+      .bmz,
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"] {
+        color: @text !important;
+      }
+
+      .J-N-JE .J-N-atj,
+      .J-N-JE .J-N-Jz,
+      [aria-disabled="true"] {
+        color: @overlay1 !important;
+      }
+
+      .J-Ks-KO .J-N-Jo,
+      .asi .J-Ks-KO::before,
+      .J-Ph-hFsbo,
+      .J-LC-Jo,
+      .bi4 > .T-KT:not(.T-KT-Jp, .byM)::before,
+      .aaA.mYVwse,
+      .J-N-JX {
+        filter: @text-filter !important;
+      }
+      .bmz.bjF::before {
+        border-color: @subtext0 !important;
+      }
+
+      .J-N-JT,
+      .J-N-JW,
+      .J-LC-JT,
+      .J-LC-JW,
+      .J-JK-JT,
+      .J-JK-JW,
+      .bmz.bk5,
+      [role="menuitem"]:hover,
+      [role="menuitemcheckbox"]:hover,
+      [role="menuitemradio"]:hover {
+        background-color: @surface1 !important;
+        border-color: @surface2 !important;
+      }
+
+      .J-Kh {
+        border-top-color: @surface1 !important;
+      }
+    }
+
+    /* Label picker search inside floating menu */
+    .agd .J-M-JJ input {
+      background-color: @mantle !important;
+      color: @text !important;
+    }
+    .bqf {
+      box-shadow: inset 0 -2px 0 0 @surface2 !important;
+
+      &:focus {
+        box-shadow: inset 0 -2px 0 0 @accent !important;
+      }
+    }
+    .A0 {
+      filter: @text-filter !important;
+    }
+
+    /* Quick Settings drawer */
+    .IU,
+    .Q3,
+    .b7M,
+    .b7N,
+    [aria-label="Quick settings"] {
+      background-color: @mantle !important;
+      color: @text !important;
+      border-left: 1px solid @surface1 !important;
+
+      h2,
+      h3,
+      label,
+      .Q2,
+      .Q4 {
+        color: @text !important;
+      }
+
+      .Q6,
+      .Q7 {
+        color: @subtext0 !important;
+      }
+
+      button {
+        background-color: @surface0 !important;
+        color: @accent !important;
+        border-color: @surface1 !important;
+
+        &:hover {
+          background-color: @surface1 !important;
+        }
+      }
+    }
+
+    /* Edit label / generic dialogs */
+    div.Kj-JD {
+      background-color: @base !important;
+      color: @text !important;
+      border: 1px solid @surface1 !important;
+      box-shadow: 0 8px 28px @shadow-color !important;
+
+      span.Kj-JD-K7-K0 {
+        color: @text !important;
+      }
+
+      span.Kj-JD-K7-Jq::after {
+        filter: @text-filter !important;
+      }
+
+      #input-styling();
+
+      div.Kj-JD-Jz {
+        color: @subtext1 !important;
+      }
+
+      div.Kj-JD-Jl > button,
+      .bBh .Kj-JD-Jl > .J-at1-auR {
+        color: @subtext1 !important;
+      }
+
+      div.Kj-JD-Jl > button.J-at1-atl,
+      div.Kj-JD-Jl > button.J-at1-auR {
+        background-color: @accent !important;
+        color: @on-accent !important;
+      }
+    }
+
+    /* GM3 confirm / alert popup modals */
+    div[aria-modal="true"],
+    div[role="alertdialog"] {
+      --gm3-dialog-refactored-container-color: @base !important;
+      --gm3-dialog-refactored-supporting-text-color: @text !important;
+      --gm3-dialog-refactored-headline-color: @text !important;
+
+      [data-mdc-dialog-action="ok"] {
+        background-color: @accent !important;
+        --gm3-button-text-label-text-color: @on-accent !important;
+        --gm3-button-text-hover-label-text-color: @on-accent !important;
+        --gm3-button-text-pressed-label-text-color: @on-accent !important;
+      }
+
+      [data-mdc-dialog-action="cancel"] {
+        --gm3-button-text-label-text-color: @subtext1 !important;
+        --gm3-button-text-hover-label-text-color: @text !important;
+        --gm3-button-text-focus-label-text-color: @text !important;
+        --gm3-button-text-pressed-label-text-color: @text !important;
+
+        &:hover,
+        &:focus,
+        &:active {
+          background-color: @surface0 !important;
+        }
+      }
+    }
+
+    /* Toast notifications */
+    .bAp.b8.UC .vh,
+    [role="alert"] .vh {
+      background-color: @crust !important;
+      color: @text !important;
+      border: 1px solid @surface1 !important;
+    }
+    .b8 .bBe .bBf {
+      filter: @text-filter !important;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 12. Full Settings & Labels Management Views                        */
+    /* ------------------------------------------------------------------ */
+    .dt {
+      color: @text !important;
+    }
+    .v {
+      .fY,
+      .f1 {
+        background-color: @surface0 !important;
+
+        .f0 {
+          color: @text !important;
+        }
+      }
+
+      .fZ {
+        box-shadow: inset 0 -2px 0 0 @accent !important;
+      }
+    }
+    .r4 {
+      background-color: @base !important;
+      color: @text !important;
+
+      .r7 td,
+      .Jb .J0:not(:last-child) {
+        border-bottom-color: @surface0 !important;
+      }
+
+      .r7 .e,
+      .sA,
+      .r4 .e,
+      .el {
+        color: @accent !important;
+      }
+
+      #input-styling();
+      .qK,
+      .qL {
+        background-color: @mantle !important;
+      }
+      .nr,
+      .Ar {
+        background-color: @base !important;
+        color: @text !important;
+        border-color: @surface0 !important;
+      }
+      .Uu {
+        box-shadow: inset 0 0 0 1px @surface0 !important;
+        color: @accent !important;
+      }
+    }
+    .alO {
+      background-color: @base !important;
+      color: @text !important;
+
+      .rb {
+        color: @subtext1 !important;
+      }
+      .To.Ze {
+        background-color: @surface0 !important;
+      }
+      .alP {
+        color: @accent !important;
+      }
+      .rZ {
+        background-color: @surface0 !important;
+      }
+    }
+  }
+}

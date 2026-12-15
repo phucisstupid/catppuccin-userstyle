@@ -1,0 +1,348 @@
+/**
+ * Catppuccin Popup Styles (360px compact live-themed popover)
+ */
+
+body {
+  width: 360px;
+  min-width: 360px;
+  max-width: 360px;
+  overflow-x: hidden;
+  background: var(--ui-canvas);
+}
+
+.popup-shell {
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  background: var(--ui-canvas);
+  color: var(--ctp-text-primary);
+}
+
+/* Centered showcase framing when opened standalone in a full browser window */
+@media (min-width: 420px) {
+  body {
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    min-height: 100vh;
+    padding: 28px 16px;
+    background: var(--ctp-bg-crust);
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+
+  .popup-shell {
+    border: 1px solid var(--ui-border-strong);
+    border-radius: var(--ui-radius-lg);
+    box-shadow: var(--ui-shadow-lg);
+    overflow: hidden;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Header
+ * ------------------------------------------------------------------------- */
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--ui-card);
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.brand-emblem {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.brand-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.brand-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  color: var(--ctp-text-primary);
+}
+
+.brand-subtitle {
+  margin: 1px 0 0;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--ctp-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------------------------------------------------------------------------
+ * Main Body
+ * ------------------------------------------------------------------------- */
+
+.popup-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.popup-body.is-global-disabled .site-card {
+  opacity: 0.72;
+}
+
+.global-paused-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: var(--ui-radius-sm);
+  background: rgba(var(--ctp-yellow-rgb), 0.14);
+  border: 1px solid rgba(var(--ctp-yellow-rgb), 0.36);
+  color: var(--ctp-yellow);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.global-paused-banner[hidden] {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * Current Site Card
+ * ------------------------------------------------------------------------- */
+
+.site-card {
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.site-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.site-identity {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.site-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--ui-accent-soft);
+  color: var(--ctp-accent);
+  flex-shrink: 0;
+}
+
+.site-hostname {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ctp-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.site-hostname.is-non-themeable {
+  color: var(--ctp-text-muted);
+  font-weight: 550;
+}
+
+.site-override-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+}
+
+.site-override-badge[hidden] {
+  display: none;
+}
+
+.site-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.site-engine-pill {
+  min-width: 0;
+  max-width: 214px;
+}
+
+.site-engine-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.site-caveat-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: var(--ui-radius-xs);
+  background: rgba(var(--ctp-yellow-rgb), 0.11);
+  border: 1px solid rgba(var(--ctp-yellow-rgb), 0.34);
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--ctp-text-secondary);
+}
+
+.site-caveat-note[hidden] {
+  display: none;
+}
+
+.site-caveat-tag {
+  font-weight: 700;
+  color: var(--ctp-yellow);
+  flex-shrink: 0;
+}
+
+.site-caveat-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.telemetry-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-well);
+  border: 1px solid var(--ui-border);
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--ctp-text-muted);
+  white-space: nowrap;
+}
+
+.telemetry-chip.is-muted {
+  opacity: 0.55;
+}
+
+.telemetry-sep {
+  opacity: 0.5;
+}
+
+/* ---------------------------------------------------------------------------
+ * Sections (Flavor & Accent)
+ * ------------------------------------------------------------------------- */
+
+.popup-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ctp-text-muted);
+}
+
+.inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.inline-toggle-label {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--ctp-text-secondary);
+}
+
+.accent-readout {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--ctp-text-muted);
+}
+
+.accent-card {
+  padding: 10px 11px;
+}
+
+/* ---------------------------------------------------------------------------
+ * Footer Bar
+ * ------------------------------------------------------------------------- */
+
+.popup-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--ui-card);
+  border-top: 1px solid var(--ui-border);
+}
+
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.footer-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.footer-reapply.is-spinning .reapply-icon {
+  animation: ctp-spin 480ms linear infinite;
+}
+
+@keyframes ctp-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

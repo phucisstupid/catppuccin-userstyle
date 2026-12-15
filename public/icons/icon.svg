@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Catppuccin Web Theme">
+  <defs>
+    <linearGradient id="ctp-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e1e2e" />
+      <stop offset="100%" stop-color="#181825" />
+    </linearGradient>
+    <linearGradient id="ctp-cat" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#b4befe" />
+      <stop offset="100%" stop-color="#cba6f7" />
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#ctp-bg)" stroke="#625b7e" stroke-width="3" />
+  <g fill="url(#ctp-cat)">
+    <path d="M35 62 L38 28 Q39 23 44 26 L60 44 Q64 43 68 44 L84 26 Q89 23 90 28 L93 62 A33 27 0 1 1 35 62 Z" />
+  </g>
+  <path d="M41 56 L43 36 L55 48 Z" fill="#f5c2e7" opacity="0.9" />
+  <path d="M87 56 L85 36 L73 48 Z" fill="#f5c2e7" opacity="0.9" />
+  <ellipse cx="52" cy="68" rx="4.8" ry="5.4" fill="#11111b" />
+  <ellipse cx="76" cy="68" rx="4.8" ry="5.4" fill="#11111b" />
+  <circle cx="50.4" cy="66" r="1.5" fill="#b4befe" />
+  <circle cx="74.4" cy="66" r="1.5" fill="#b4befe" />
+  <path d="M60.5 75 L67.5 75 L64 79.5 Z" fill="#11111b" />
+  <path d="M58.5 82.5 L64 79 L69.5 82.5" fill="none" stroke="#11111b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="41" cy="107.5" r="4.4" fill="#fab387" />
+  <circle cx="56.3" cy="107.5" r="4.4" fill="#94e2d5" />
+  <circle cx="71.7" cy="107.5" r="4.4" fill="#89b4fa" />
+  <circle cx="87" cy="107.5" r="4.4" fill="#f5c2e7" />
+</svg>
