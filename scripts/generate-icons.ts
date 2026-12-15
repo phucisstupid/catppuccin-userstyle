@@ -1,274 +1,60 @@
 /**
- * Zero-dependency Catppuccin extension icon generator.
- * Renders a crisp 4x supersampled anti-aliased Catppuccin cat-emblem icon at
- * 16, 32, 48, and 128 px (valid RGBA PNGs) plus a matching vector SVG.
+ * Official Catppuccin extension icon generator.
+ *
+ * Emits:
+ * - `public/icons/icon.svg` — compact official Catppuccin Pepperjack vector logo
+ *   (exact paths from `catppuccin/website` + exact Macchiato colors matching
+ *   `catppuccin/catppuccin/assets/logos/exports/1544x1544_circle.png`).
+ * - `public/icons/icon-{16,32,48,128}.png` — crisp RGBA PNG icons downsampled with
+ *   premultiplied-alpha Lanczos-3 filtering (zero halo fringes, razor-sharp at 16px).
+ *
+ * Usage:
+ *   tsx scripts/generate-icons.ts [--source=/path/to/1544x1544_circle.png]
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
 const ICON_SIZES = [16, 32, 48, 128] as const;
 const OUT_DIR = path.resolve(process.cwd(), 'public/icons');
 
-type RGBA = [number, number, number, number];
-
-// Official Catppuccin Mocha palette tones for the brand icon
-const C_BASE: RGBA = [0x1e, 0x1e, 0x2e, 255];
-const C_MANTLE: RGBA = [0x18, 0x18, 0x25, 255];
-const C_CRUST: RGBA = [0x11, 0x11, 0x1b, 255];
-const C_SURFACE1: RGBA = [0x45, 0x47, 0x5a, 255];
-const C_MAUVE: RGBA = [0xcb, 0xa6, 0xf7, 255];
-const C_LAVENDER: RGBA = [0xb4, 0xbe, 0xfe, 255];
-const C_PINK: RGBA = [0xf5, 0xc2, 0xe7, 255];
-const C_PEACH: RGBA = [0xfa, 0xb3, 0x87, 255];
-const C_TEAL: RGBA = [0x94, 0xe2, 0xd5, 255];
-const C_BLUE: RGBA = [0x89, 0xb4, 0xfa, 255];
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-function mix(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function mixColor(a: RGBA, b: RGBA, t: number): RGBA {
-  const k = clamp(t, 0, 1);
-  return [
-    mix(a[0], b[0], k),
-    mix(a[1], b[1], k),
-    mix(a[2], b[2], k),
-    mix(a[3], b[3], k),
-  ];
-}
-
-function blendOver(dst: RGBA, src: RGBA, alphaScale = 1): RGBA {
-  const sa = clamp((src[3] / 255) * alphaScale, 0, 1);
-  if (sa <= 0) return dst;
-  const da = dst[3] / 255;
-  const outA = sa + da * (1 - sa);
-  if (outA <= 0) return [0, 0, 0, 0];
-  return [
-    (src[0] * sa + dst[0] * da * (1 - sa)) / outA,
-    (src[1] * sa + dst[1] * da * (1 - sa)) / outA,
-    (src[2] * sa + dst[2] * da * (1 - sa)) / outA,
-    outA * 255,
-  ];
-}
-
-// Signed distance to a rounded box centered at (0, 0) with half-extents (bx, by) and corner radius r
-function sdRoundedBox(
-  px: number,
-  py: number,
-  bx: number,
-  by: number,
-  r: number,
-): number {
-  const qx = Math.abs(px) - bx + r;
-  const qy = Math.abs(py) - by + r;
-  return (
-    Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) +
-    Math.min(Math.max(qx, qy), 0) -
-    r
-  );
-}
-
-// Signed distance to an ellipse approximation
-function sdEllipse(
-  px: number,
-  py: number,
-  cx: number,
-  cy: number,
-  rx: number,
-  ry: number,
-): number {
-  const dx = (px - cx) / rx;
-  const dy = (py - cy) / ry;
-  return (Math.hypot(dx, dy) - 1) * Math.min(rx, ry);
-}
-
-// Signed distance to a triangle (a, b, c)
-function sdTriangle(
-  px: number,
-  py: number,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cx: number,
-  cy: number,
-): number {
-  const e0x = bx - ax;
-  const e0y = by - ay;
-  const e1x = cx - bx;
-  const e1y = cy - by;
-  const e2x = ax - cx;
-  const e2y = ay - cy;
-
-  const v0x = px - ax;
-  const v0y = py - ay;
-  const v1x = px - bx;
-  const v1y = py - by;
-  const v2x = px - cx;
-  const v2y = py - cy;
-
-  const t0 = clamp((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y), 0, 1);
-  const t1 = clamp((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y), 0, 1);
-  const t2 = clamp((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y), 0, 1);
-
-  const pq0x = v0x - e0x * t0;
-  const pq0y = v0y - e0y * t0;
-  const pq1x = v1x - e1x * t1;
-  const pq1y = v1y - e1y * t1;
-  const pq2x = v2x - e2x * t2;
-  const pq2y = v2y - e2y * t2;
-
-  const s = Math.sign(e0x * e2y - e0y * e2x) || 1;
-  const d0 = pq0x * pq0x + pq0y * pq0y;
-  const d1 = pq1x * pq1x + pq1y * pq1y;
-  const d2 = pq2x * pq2x + pq2y * pq2y;
-
-  const s0 = s * (v0x * e0y - v0y * e0x);
-  const s1 = s * (v1x * e1y - v1y * e1x);
-  const s2 = s * (v2x * e2y - v2y * e2x);
-
-  const minD = Math.min(d0, d1, d2);
-  const minS = Math.min(s0, s1, s2);
-  return -Math.sqrt(minD) * (minS >= 0 ? 1 : -1);
-}
-
-// Smooth union for organic rounded ears joining the cat head
-function smin(a: number, b: number, k: number): number {
-  const h = clamp(0.5 + (0.5 * (b - a)) / k, 0, 1);
-  return mix(b, a, h) - k * h * (1 - h);
-}
-
-function sdSegment(
-  px: number,
-  py: number,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-): number {
-  const pax = px - ax;
-  const pay = py - ay;
-  const bax = bx - ax;
-  const bay = by - ay;
-  const h = clamp((pax * bax + pay * bay) / (bax * bax + bay * bay), 0, 1);
-  return Math.hypot(pax - bax * h, pay - bay * h);
-}
-
-function coverageFromSdf(dist: number, aaWidth: number): number {
-  return clamp(0.5 - dist / aaWidth, 0, 1);
+interface RgbaImage {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
 }
 
 /**
- * Evaluate the Catppuccin emblem color at normalized coordinates `u, v` in `[-1, 1]`.
+ * Exact official Catppuccin Pepperjack logo SVG (viewBox 0 0 1042 1042)
+ * using exact Macchiato brand colors from `1544x1544_circle.png`.
  */
-function sampleIcon(u: number, v: number, pixelSize: number): RGBA {
-  const aa = pixelSize * 1.15;
-  let color: RGBA = [0, 0, 0, 0];
-
-  // 1. Rounded squircle badge background (Mocha gradient base -> mantle)
-  const bgDist = sdRoundedBox(u, v, 0.9, 0.9, 0.34);
-  const bgAlpha = coverageFromSdf(bgDist, aa);
-  if (bgAlpha > 0) {
-    const gradT = clamp((v + 0.9) / 1.8, 0, 1);
-    const bgColor = mixColor(C_BASE, C_MANTLE, gradT);
-    color = blendOver(color, bgColor, bgAlpha);
-
-    // Subtle crisp inner border stroke
-    const borderDist = Math.abs(bgDist + 0.032) - 0.024;
-    const borderAlpha = coverageFromSdf(borderDist, aa) * bgAlpha;
-    if (borderAlpha > 0) {
-      const borderTint = mixColor(C_SURFACE1, C_MAUVE, 0.22);
-      color = blendOver(color, borderTint, borderAlpha * 0.85);
-    }
-  } else {
-    return color;
-  }
-
-  // 2. Stylized Catppuccin cat silhouette (head + left ear + right ear)
-  const head = sdEllipse(u, v, 0, 0.09, 0.52, 0.43);
-  const leftEar =
-    sdTriangle(u, v, -0.45, -0.02, -0.41, -0.56, -0.06, -0.25) - 0.055;
-  const rightEar =
-    sdTriangle(u, v, 0.45, -0.02, 0.41, -0.56, 0.06, -0.25) - 0.055;
-
-  const catSdf = smin(head, Math.min(leftEar, rightEar), 0.09);
-  const catAlpha = coverageFromSdf(catSdf, aa);
-  if (catAlpha > 0) {
-    // Signature Mauve -> Lavender diagonal pastel gradient
-    const t = clamp((u + v + 1.0) * 0.5, 0, 1);
-    const catFill = mixColor(C_LAVENDER, C_MAUVE, t);
-    color = blendOver(color, catFill, catAlpha);
-
-    // Soft pink inner ears
-    const innerLeft =
-      sdTriangle(u, v, -0.37, -0.1, -0.35, -0.44, -0.15, -0.24) - 0.025;
-    const innerRight =
-      sdTriangle(u, v, 0.37, -0.1, 0.35, -0.44, 0.15, -0.24) - 0.025;
-    const innerEarAlpha = coverageFromSdf(Math.min(innerLeft, innerRight), aa);
-    if (innerEarAlpha > 0) {
-      color = blendOver(color, C_PINK, innerEarAlpha * 0.88);
-    }
-
-    // Calm expressive cat eyes in Crust
-    const leftEye = sdEllipse(u, v, -0.19, 0.06, 0.075, 0.085);
-    const rightEye = sdEllipse(u, v, 0.19, 0.06, 0.075, 0.085);
-    const eyeAlpha = coverageFromSdf(Math.min(leftEye, rightEye), aa);
-    if (eyeAlpha > 0) {
-      color = blendOver(color, C_CRUST, eyeAlpha);
-    }
-
-    // Tiny glossy highlights on eyes (visible nicely at 32px+)
-    if (pixelSize <= 0.07) {
-      const glintL = Math.hypot(u - -0.215, v - 0.03) - 0.024;
-      const glintR = Math.hypot(u - 0.165, v - 0.03) - 0.024;
-      const glintAlpha = coverageFromSdf(Math.min(glintL, glintR), aa);
-      if (glintAlpha > 0) {
-        color = blendOver(color, C_LAVENDER, glintAlpha * 0.9);
-      }
-    }
-
-    // Cute tiny cat nose + calm smile
-    const nose = sdTriangle(u, v, -0.055, 0.17, 0.055, 0.17, 0, 0.24) - 0.014;
-    const noseAlpha = coverageFromSdf(nose, aa);
-    if (noseAlpha > 0) {
-      color = blendOver(color, C_CRUST, noseAlpha * 0.95);
-    }
-
-    const smileL = sdSegment(u, v, 0, 0.24, -0.085, 0.295) - 0.024;
-    const smileR = sdSegment(u, v, 0, 0.24, 0.085, 0.295) - 0.024;
-    const smileAlpha = coverageFromSdf(Math.min(smileL, smileR), aa);
-    if (smileAlpha > 0) {
-      color = blendOver(color, C_CRUST, smileAlpha * 0.9);
-    }
-  }
-
-  // 3. Four subtle pastel flavor dots along the bottom bar (Latte/Peach, Frappé/Blue, Macchiato/Teal, Mocha/Mauve)
-  const dots: readonly [number, RGBA][] = [
-    [-0.36, C_PEACH],
-    [-0.12, C_TEAL],
-    [0.12, C_BLUE],
-    [0.36, C_PINK],
-  ];
-  const dotR = pixelSize > 0.08 ? 0.085 : 0.068;
-  for (const [dx, dotColor] of dots) {
-    const dotDist = Math.hypot(u - dx, v - 0.68) - dotR;
-    const dotAlpha = coverageFromSdf(dotDist, aa) * bgAlpha;
-    if (dotAlpha > 0) {
-      color = blendOver(color, dotColor, dotAlpha);
-    }
-  }
-
-  return color;
+export function buildOfficialCatppuccinSvg(): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1042 1042" role="img" aria-label="Catppuccin">
+  <defs>
+    <clipPath id="ctp-circle">
+      <circle cx="520.833" cy="520.833" r="520.833" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ctp-circle)">
+    <rect width="1042" height="1042" fill="#c6a0f6" />
+    <polygon points="0,0 1528,0 0,1528" fill="#7dc4e4" />
+    <polygon points="0,0 1283.526,0 0,1283.526" fill="#a6da95" />
+    <polygon points="0,0 1039.053,0 0,1039.053" fill="#eed49f" />
+    <polygon points="0,0 794.58,0 0,794.58" fill="#f5a97f" />
+    <polygon points="0,0 550.107,0 0,550.107" fill="#ed8796" />
+    <path fill="#24273a" d="M269.674,977.131C277.459,917.643 288.971,865.594 304.253,820.942C230.693,783.22 176.311,719.788 163.638,628.187C152.587,548.35 170.863,455.283 218.463,389.317C206.77,345.051 190.821,259.827 202.438,211.44C205.5,198.683 217.086,190.138 230.218,190.947C292.238,194.792 342.533,219.1 383.109,266.19C459.454,237.793 556.31,238.25 619.339,256.653C652.324,210.83 691.445,186.095 743.348,173.414C755.547,170.423 767.822,175.993 773.592,187.117C796.857,232.01 799.322,295.076 787.46,347.476C937.257,492.043 898.963,702.56 732.756,802.631C744.947,862.032 751.721,923.505 753.048,987.084C683.119,1022.01 604.253,1041.67 520.833,1041.67C429.796,1041.67 344.182,1018.26 269.674,977.131Z" />
+    <path fill="#cad3f5" d="M694.109,394.75C729.358,392.628 759.725,416.083 769.077,448.295C770.011,451.53 768.71,454.81 765.801,456.489C762.878,458.167 759.297,457.695 756.893,455.299C741.221,439.704 719.486,430.594 696.267,431.784C673.247,432.959 653.349,443.991 640.232,460.563C638.273,463.05 634.967,463.828 632.059,462.47C629.15,461.113 627.575,458.061 628.095,454.825C633.191,422.918 659.41,396.84 694.109,394.75ZM465.102,400.273C485.122,399.037 503.872,405.492 518.949,417.166C534.162,428.945 545.672,445.991 551.03,465.644C552.101,469.612 550.57,473.641 547.219,475.67C543.867,477.684 539.764,477.058 537.025,474.144C519.071,455.085 494.168,443.899 467.566,445.258C441.348,446.601 418.695,459.922 403.849,479.912C401.583,482.994 397.864,483.895 394.573,482.216C391.283,480.538 389.431,476.799 389.997,472.953C392.828,453.635 401.72,436.134 414.7,423.162C427.787,410.086 445.235,401.509 465.102,400.273ZM616.325,520.594C627.084,519.907 637.523,519.236 647.609,518.609C650.946,518.411 654.192,521.158 655.859,525.552C657.528,529.947 657.191,534.738 655.048,537.988C641.626,558.345 633.053,568.446 623.121,569.682C612.88,570.949 600.82,562.708 579.055,545.527C575.136,542.459 572.947,537.118 573.437,531.885C573.896,526.636 577.004,523.096 581.274,522.82C593.366,522.042 605.059,521.31 616.325,520.594ZM623.304,594.31C625.844,590.892 629.809,590.175 633.191,592.48C643.921,599.895 653.211,602.52 661.156,600.735C668.931,598.965 677.257,597.256 683.808,587.017C694.017,571.086 696.848,581.157 691.691,593.96C688.507,601.819 682.476,611.02 674.058,617.123C665.426,623.364 653.961,626.584 639.85,621.656C634.937,619.946 629.993,621.076 625.768,624.89C615.942,633.756 604.034,638.715 591.667,638.914C578.733,639.127 564.958,634.198 552.438,622.876C538.556,610.318 538.632,596.523 561.192,610.47C574.402,618.68 585.896,616.284 595.937,614.346C605.718,612.423 614.809,605.74 623.304,594.31Z" />
+    <path fill="#ee99a0" d="M616.661,875.066C606.238,896.597 580.891,913.993 558.973,915.777C556.585,915.961 554.443,914.847 553.249,912.772C535.801,882.467 533.903,849.11 539.703,821.064C540.055,819.37 540.989,818.042 542.474,817.141C543.973,816.241 545.58,816.013 547.249,816.485C576.835,824.772 599.227,835.376 614.427,848.301C624.957,834.476 639.483,824.909 658.018,819.629C661.186,818.729 664.492,820.53 665.456,823.658C672.237,845.845 674.073,869.664 668.273,891.134C667.43,894.246 663.344,896.75 659.395,895.712C644.028,891.699 628.125,884.008 616.661,875.066Z" />
+  </g>
+</svg>
+`;
 }
 
 // ---------------------------------------------------------------------------
-// Minimal RFC 2083 PNG Encoder (RGBA 8-bit, zlib deflate)
+// Minimal RFC 2083 PNG Codec (RGBA 8-bit, zlib deflate/inflate)
 // ---------------------------------------------------------------------------
 
 const CRC_TABLE = (() => {
@@ -311,23 +97,19 @@ function encodePngRgba(width: number, height: number, pixels: Uint8Array): Buffe
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; // bit depth
   ihdr[9] = 6; // color type: RGBA
-  ihdr[10] = 0; // compression
-  ihdr[11] = 0; // filter
-  ihdr[12] = 0; // interlace
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
 
-  // Prepend filter byte 0 (None) to each scanline
   const stride = width * 4;
   const raw = Buffer.alloc((stride + 1) * height);
   for (let y = 0; y < height; y++) {
     const rowStart = y * (stride + 1);
-    raw[rowStart] = 0;
-    pixels.subarray(y * stride, (y + 1) * stride).forEach((val, idx) => {
-      raw[rowStart + 1 + idx] = val;
-    });
+    raw[rowStart] = 0; // Filter: None
+    raw.set(pixels.subarray(y * stride, (y + 1) * stride), rowStart + 1);
   }
 
   const compressed = zlib.deflateSync(raw, { level: 9 });
-
   return Buffer.concat([
     signature,
     pngChunk('IHDR', ihdr),
@@ -336,88 +118,286 @@ function encodePngRgba(width: number, height: number, pixels: Uint8Array): Buffe
   ]);
 }
 
-function renderIconPng(size: number): Buffer {
-  const pixels = new Uint8Array(size * size * 4);
-  const samples = size <= 32 ? 4 : 3;
-  const pixelSize = 2 / size;
+function decodePngRgba(buf: Buffer): RgbaImage {
+  if (
+    buf.length < 24 ||
+    buf[0] !== 137 ||
+    buf[1] !== 80 ||
+    buf[2] !== 78 ||
+    buf[3] !== 71
+  ) {
+    throw new Error('Invalid PNG header');
+  }
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idats: Buffer[] = [];
+
+  while (pos + 12 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.subarray(pos + 4, pos + 8).toString('ascii');
+    const data = buf.subarray(pos + 8, pos + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8]!;
+      colorType = data[9]!;
+    } else if (type === 'IDAT') {
+      idats.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    pos += 12 + len;
+  }
+
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2)) {
+    throw new Error(
+      `Unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType})`,
+    );
+  }
+
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idats));
+  const unpacked = new Uint8Array(height * stride);
+
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)]!;
+    const srcRow = y * (stride + 1) + 1;
+    const dstRow = y * stride;
+
+    for (let i = 0; i < stride; i++) {
+      const x = raw[srcRow + i]!;
+      const a = i >= bpp ? unpacked[dstRow + i - bpp]! : 0;
+      const b = y > 0 ? unpacked[dstRow - stride + i]! : 0;
+      const c = y > 0 && i >= bpp ? unpacked[dstRow - stride + i - bpp]! : 0;
+
+      let val = x;
+      if (filter === 1) val = (x + a) & 255;
+      else if (filter === 2) val = (x + b) & 255;
+      else if (filter === 3) val = (x + ((a + b) >> 1)) & 255;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        const pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+        val = (x + pr) & 255;
+      }
+      unpacked[dstRow + i] = val;
+    }
+  }
+
+  if (colorType === 6) {
+    return { width, height, data: unpacked };
+  }
+
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0, j = 0; i < unpacked.length; i += 3, j += 4) {
+    rgba[j] = unpacked[i]!;
+    rgba[j + 1] = unpacked[i + 1]!;
+    rgba[j + 2] = unpacked[i + 2]!;
+    rgba[j + 3] = 255;
+  }
+  return { width, height, data: rgba };
+}
+
+// ---------------------------------------------------------------------------
+// Two-Pass Separable Premultiplied-Alpha Lanczos-3 Resampler
+// ---------------------------------------------------------------------------
+
+function clampByte(v: number): number {
+  return v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v);
+}
+
+function sinc(x: number): number {
+  if (x === 0) return 1;
+  const px = Math.PI * x;
+  return Math.sin(px) / px;
+}
+
+function lanczos3(x: number): number {
+  const ax = Math.abs(x);
+  if (ax >= 3) return 0;
+  return sinc(ax) * sinc(ax / 3);
+}
+
+function downsampleRgbaLanczos(src: RgbaImage, dstW: number, dstH: number): RgbaImage {
+  const srcW = src.width;
+  const srcH = src.height;
+
+  // Convert to premultiplied linear-ish float RGBA so alpha edges never get dark fringes
+  const premul = new Float64Array(srcW * srcH * 4);
+  for (let i = 0; i < src.data.length; i += 4) {
+    const a = src.data[i + 3]! / 255;
+    premul[i] = src.data[i]! * a;
+    premul[i + 1] = src.data[i + 1]! * a;
+    premul[i + 2] = src.data[i + 2]! * a;
+    premul[i + 3] = a * 255;
+  }
+
+  // Pass 1: Horizontal resize (srcW x srcH -> dstW x srcH)
+  const scaleX = srcW / dstW;
+  const supportX = 3 * Math.max(1, scaleX);
+  const horiz = new Float64Array(dstW * srcH * 4);
+
+  for (let dx = 0; dx < dstW; dx++) {
+    const center = (dx + 0.5) * scaleX - 0.5;
+    const left = Math.max(0, Math.floor(center - supportX));
+    const right = Math.min(srcW - 1, Math.ceil(center + supportX));
+
+    const weights: number[] = [];
+    let weightSum = 0;
+    for (let sx = left; sx <= right; sx++) {
+      const w = lanczos3((sx - center) / Math.max(1, scaleX));
+      weights.push(w);
+      weightSum += w;
+    }
+
+    for (let y = 0; y < srcH; y++) {
       let r = 0;
       let g = 0;
       let b = 0;
       let a = 0;
-
-      for (let sy = 0; sy < samples; sy++) {
-        for (let sx = 0; sx < samples; sx++) {
-          const u = ((x + (sx + 0.5) / samples) / size) * 2 - 1;
-          const v = ((y + (sy + 0.5) / samples) / size) * 2 - 1;
-          const c = sampleIcon(u, v, pixelSize);
-          const alpha = c[3] / 255;
-          r += c[0] * alpha;
-          g += c[1] * alpha;
-          b += c[2] * alpha;
-          a += alpha;
-        }
+      const srcRow = y * srcW * 4;
+      for (let sx = left, k = 0; sx <= right; sx++, k++) {
+        const w = weights[k]! / weightSum;
+        const off = srcRow + sx * 4;
+        r += premul[off]! * w;
+        g += premul[off + 1]! * w;
+        b += premul[off + 2]! * w;
+        a += premul[off + 3]! * w;
       }
+      const dstOff = (y * dstW + dx) * 4;
+      horiz[dstOff] = r;
+      horiz[dstOff + 1] = g;
+      horiz[dstOff + 2] = b;
+      horiz[dstOff + 3] = a;
+    }
+  }
 
-      const total = samples * samples;
-      const outA = a / total;
-      const offset = (y * size + x) * 4;
-      if (outA > 1e-6) {
-        pixels[offset] = Math.round(clamp(r / a, 0, 255));
-        pixels[offset + 1] = Math.round(clamp(g / a, 0, 255));
-        pixels[offset + 2] = Math.round(clamp(b / a, 0, 255));
-        pixels[offset + 3] = Math.round(clamp(outA * 255, 0, 255));
+  // Pass 2: Vertical resize (dstW x srcH -> dstW x dstH)
+  const scaleY = srcH / dstH;
+  const supportY = 3 * Math.max(1, scaleY);
+  const out = new Uint8Array(dstW * dstH * 4);
+
+  for (let dy = 0; dy < dstH; dy++) {
+    const center = (dy + 0.5) * scaleY - 0.5;
+    const top = Math.max(0, Math.floor(center - supportY));
+    const bottom = Math.min(srcH - 1, Math.ceil(center + supportY));
+
+    const weights: number[] = [];
+    let weightSum = 0;
+    for (let sy = top; sy <= bottom; sy++) {
+      const w = lanczos3((sy - center) / Math.max(1, scaleY));
+      weights.push(w);
+      weightSum += w;
+    }
+
+    for (let x = 0; x < dstW; x++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      for (let sy = top, k = 0; sy <= bottom; sy++, k++) {
+        const w = weights[k]! / weightSum;
+        const off = (sy * dstW + x) * 4;
+        r += horiz[off]! * w;
+        g += horiz[off + 1]! * w;
+        b += horiz[off + 2]! * w;
+        a += horiz[off + 3]! * w;
+      }
+      const dstOff = (dy * dstW + x) * 4;
+      const clampedA = Math.max(0, Math.min(255, a));
+      if (clampedA > 0.5) {
+        const invA = 255 / clampedA;
+        out[dstOff] = clampByte(r * invA);
+        out[dstOff + 1] = clampByte(g * invA);
+        out[dstOff + 2] = clampByte(b * invA);
+        out[dstOff + 3] = clampByte(clampedA);
       }
     }
   }
 
-  return encodePngRgba(size, size, pixels);
+  return { width: dstW, height: dstH, data: out };
 }
 
-function buildSvgIcon(): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Catppuccin Web Theme">
-  <defs>
-    <linearGradient id="ctp-bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#1e1e2e" />
-      <stop offset="100%" stop-color="#181825" />
-    </linearGradient>
-    <linearGradient id="ctp-cat" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#b4befe" />
-      <stop offset="100%" stop-color="#cba6f7" />
-    </linearGradient>
-  </defs>
-  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#ctp-bg)" stroke="#625b7e" stroke-width="3" />
-  <g fill="url(#ctp-cat)">
-    <path d="M35 62 L38 28 Q39 23 44 26 L60 44 Q64 43 68 44 L84 26 Q89 23 90 28 L93 62 A33 27 0 1 1 35 62 Z" />
-  </g>
-  <path d="M41 56 L43 36 L55 48 Z" fill="#f5c2e7" opacity="0.9" />
-  <path d="M87 56 L85 36 L73 48 Z" fill="#f5c2e7" opacity="0.9" />
-  <ellipse cx="52" cy="68" rx="4.8" ry="5.4" fill="#11111b" />
-  <ellipse cx="76" cy="68" rx="4.8" ry="5.4" fill="#11111b" />
-  <circle cx="50.4" cy="66" r="1.5" fill="#b4befe" />
-  <circle cx="74.4" cy="66" r="1.5" fill="#b4befe" />
-  <path d="M60.5 75 L67.5 75 L64 79.5 Z" fill="#11111b" />
-  <path d="M58.5 82.5 L64 79 L69.5 82.5" fill="none" stroke="#11111b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-  <circle cx="41" cy="107.5" r="4.4" fill="#fab387" />
-  <circle cx="56.3" cy="107.5" r="4.4" fill="#94e2d5" />
-  <circle cx="71.7" cy="107.5" r="4.4" fill="#89b4fa" />
-  <circle cx="87" cy="107.5" r="4.4" fill="#f5c2e7" />
-</svg>
-`;
+/**
+ * Rasterize `icon.svg` into a high-res master PNG when no `--source` PNG is provided,
+ * trying macOS `qlmanage` or `rsvg-convert`, or falling back to existing `icon-128.png`.
+ */
+function resolveMasterPng(svgPath: string, explicitSource?: string): RgbaImage {
+  if (explicitSource) {
+    return decodePngRgba(fs.readFileSync(explicitSource));
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctp-icon-'));
+  try {
+    try {
+      const outPng = path.join(tmpDir, 'master.png');
+      execFileSync('rsvg-convert', ['-w', '1024', '-h', '1024', svgPath, '-o', outPng], {
+        stdio: 'ignore',
+      });
+      if (fs.existsSync(outPng)) {
+        return decodePngRgba(fs.readFileSync(outPng));
+      }
+    } catch {
+      // rsvg-convert not installed; try macOS QuickLook
+    }
+
+    try {
+      execFileSync('qlmanage', ['-t', '-s', '1024', '-o', tmpDir, svgPath], {
+        stdio: 'ignore',
+      });
+      const qlPng = path.join(tmpDir, `${path.basename(svgPath)}.png`);
+      if (fs.existsSync(qlPng)) {
+        return decodePngRgba(fs.readFileSync(qlPng));
+      }
+    } catch {
+      // qlmanage unavailable
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const existing128 = path.join(OUT_DIR, 'icon-128.png');
+  if (fs.existsSync(existing128)) {
+    return decodePngRgba(fs.readFileSync(existing128));
+  }
+
+  throw new Error(
+    'Unable to rasterize SVG automatically; pass --source=/path/to/1544x1544_circle.png',
+  );
 }
 
 function main(): void {
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
+  const sourceArg = process.argv
+    .slice(2)
+    .find((a) => a.startsWith('--source='))
+    ?.slice('--source='.length);
+
   const svgPath = path.join(OUT_DIR, 'icon.svg');
-  fs.writeFileSync(svgPath, buildSvgIcon(), 'utf8');
-  console.log(`Generated ${path.relative(process.cwd(), svgPath)}`);
+  const svgContent = buildOfficialCatppuccinSvg();
+  fs.writeFileSync(svgPath, svgContent, 'utf8');
+  console.log(
+    `Generated ${path.relative(process.cwd(), svgPath)} (${Buffer.byteLength(svgContent, 'utf8')} bytes)`,
+  );
+
+  const master = resolveMasterPng(svgPath, sourceArg);
+  console.log(`Source master PNG: ${master.width}x${master.height}`);
 
   for (const size of ICON_SIZES) {
+    const resized =
+      master.width === size && master.height === size
+        ? master
+        : downsampleRgbaLanczos(master, size, size);
     const pngPath = path.join(OUT_DIR, `icon-${size}.png`);
-    const buf = renderIconPng(size);
+    const buf = encodePngRgba(resized.width, resized.height, resized.data);
     fs.writeFileSync(pngPath, buf);
     console.log(
       `Generated ${path.relative(process.cwd(), pngPath)} (${buf.length} bytes)`,

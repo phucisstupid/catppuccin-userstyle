@@ -903,8 +903,6 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     const enableBtn = document.getElementById('enable-all-icons-btn') as HTMLButtonElement;
     const disableBtn = document.getElementById('disable-all-icons-btn') as HTMLButtonElement;
     const masterToggle = document.getElementById('opt-icons-enabled') as HTMLInputElement;
-    const navBadge = document.getElementById('nav-icons-badge')!;
-    const statusText = document.getElementById('icons-status-text')!;
     const previewImgs = document.querySelectorAll('#icons-preview-grid img.icon-preview-img');
 
     // Default state: enabled-all across all 7 platforms!
@@ -913,9 +911,6 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     expect(masterToggle.checked).toBe(true);
     expect(enableBtn.disabled).toBe(true);
     expect(disableBtn.disabled).toBe(false);
-    expect(navBadge.textContent).toBe('7/7');
-    expect(statusText.textContent).toContain('7 / 7 platforms');
-    expect(statusText.textContent).toContain('656 icons');
     expect(previewImgs.length).toBe(10);
     for (const img of Array.from(previewImgs)) {
       const src = img.getAttribute('src') ?? '';
@@ -928,7 +923,7 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     expect(initialProviders).toHaveLength(7);
     expect(Array.from(initialProviders).every((el) => el.checked)).toBe(true);
 
-    // Click "Disable All"
+    // Click "Disable all"
     disableBtn.click();
     await new Promise((r) => setTimeout(r, 40));
 
@@ -937,9 +932,8 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     expect(masterToggle.checked).toBe(false);
     expect(enableBtn.disabled).toBe(false);
     expect(disableBtn.disabled).toBe(true);
-    expect(navBadge.textContent).toBe('Off');
 
-    // Click "Enable All Icons" to turn everything back on in one click
+    // Click "Enable all" to turn everything back on in one click
     enableBtn.click();
     await new Promise((r) => setTimeout(r, 40));
 
@@ -948,7 +942,6 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     expect(masterToggle.checked).toBe(true);
     expect(enableBtn.disabled).toBe(true);
     expect(disableBtn.disabled).toBe(false);
-    expect(navBadge.textContent).toBe('7/7');
     const reenabledProviders = document.querySelectorAll<HTMLInputElement>(
       '#icons-providers-grid input[type="checkbox"]',
     );
@@ -957,5 +950,67 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     expect(
       sentMessages.some((m) => m.type === 'UPDATE_SETTINGS'),
     ).toBe(true);
+
+    // Verify all 4 redesigned tabs & controls (Theme, Websites, File Icons, Advanced)
+    for (const tabId of ['tab-theme', 'tab-websites', 'tab-icons', 'tab-advanced']) {
+      expect(document.getElementById(tabId), `Missing nav tab #${tabId}`).not.toBeNull();
+    }
+
+    // Theme: Match system appearance reveals Light/Dark flavor rows; OLED/scrollbars/selection present
+    const autoSys = document.getElementById('opt-auto-system') as HTMLInputElement;
+    const rowLight = document.getElementById('row-light-flavor')!;
+    const rowDark = document.getElementById('row-dark-flavor')!;
+    expect(rowLight.hidden).toBe(true);
+    expect(rowDark.hidden).toBe(true);
+    autoSys.checked = true;
+    autoSys.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(storedSettings.autoSystemTheme).toBe(true);
+    expect(rowLight.hidden).toBe(false);
+    expect(rowDark.hidden).toBe(false);
+    expect(document.getElementById('opt-oled-crust')).not.toBeNull();
+    expect(document.getElementById('opt-custom-scrollbars')).not.toBeNull();
+    expect(document.getElementById('opt-custom-selection')).not.toBeNull();
+
+    // Websites: custom rule editor opens & saves custom CSS rule cleanly
+    const addRuleBtn = document.getElementById('add-rule-btn') as HTMLButtonElement;
+    const ruleForm = document.getElementById('rule-editor-form') as HTMLFormElement;
+    expect(ruleForm.hidden).toBe(true);
+    addRuleBtn.click();
+    expect(ruleForm.hidden).toBe(false);
+    (document.getElementById('rule-hostname') as HTMLInputElement).value = 'example.org';
+    (document.getElementById('rule-custom-css') as HTMLTextAreaElement).value = 'body{color:var(--ctp-text)}';
+    ruleForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(storedSettings.siteRules['example.org']?.customCss).toBe('body{color:var(--ctp-text)}');
+
+    // File Icons: specificFolders, monochrome, and custom self-hosted domain form
+    const monoToggle = document.getElementById('opt-icons-monochrome') as HTMLInputElement;
+    monoToggle.checked = true;
+    monoToggle.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(storedSettings.fileExplorerIcons.monochrome).toBe(true);
+
+    const domainInput = document.getElementById('icons-custom-domain-input') as HTMLInputElement;
+    domainInput.value = 'git.internal.dev';
+    document.getElementById('icons-custom-domain-form')!.dispatchEvent(
+      new Event('submit', { cancelable: true }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(storedSettings.fileExplorerIcons.customDomains).toContain('git.internal.dev');
+
+    // Advanced: Other websites toggles + Export/Import/Reset controls present
+    for (const id of [
+      'opt-adaptive-fallback',
+      'opt-contrast-boost',
+      'opt-preserve-media',
+      'export-copy-btn',
+      'export-download-btn',
+      'import-file-input',
+      'import-toggle-paste-btn',
+      'reset-defaults-btn',
+    ]) {
+      expect(document.getElementById(id), `Missing Advanced control #${id}`).not.toBeNull();
+    }
   });
 });

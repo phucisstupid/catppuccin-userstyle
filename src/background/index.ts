@@ -51,7 +51,6 @@ import type {
   ExtMessage,
   ExtResponse,
   FileIconsPack,
-  FlavorId,
   PageDiagnostics,
   SiteAdapterMetadata,
 } from '../shared/types';
@@ -65,13 +64,6 @@ export type StyleBundleLoader = (
 ) => Promise<CompiledStyleBundle | null>;
 
 export type FileIconsPackLoader = () => Promise<FileIconsPack | null>;
-
-const FLAVOR_BADGE_LABELS: Readonly<Record<FlavorId, string>> = {
-  latte: 'LT',
-  frappe: 'FR',
-  macchiato: 'MC',
-  mocha: 'MO',
-};
 
 export interface ComputedBadge {
   readonly text: string;
@@ -358,7 +350,7 @@ export function computeTabBadge(
 
   if (!settings.globalEnabled) {
     return {
-      text: 'OFF',
+      text: '',
       backgroundColor: palette.colors.surface1.hex,
       textColor: palette.colors.subtext0.hex,
       title: 'Catppuccin Web Theme — Disabled globally',
@@ -367,7 +359,7 @@ export function computeTabBadge(
 
   if (!effectiveEnabled) {
     return {
-      text: 'OFF',
+      text: '',
       backgroundColor: palette.colors.surface1.hex,
       textColor: palette.colors.text.hex,
       title: `Catppuccin Web Theme — Disabled on ${hostname}`,
@@ -384,7 +376,7 @@ export function computeTabBadge(
         : '';
 
   return {
-    text: FLAVOR_BADGE_LABELS[effectiveFlavor],
+    text: '',
     backgroundColor: accentColor.hex,
     textColor: accentFg.hex,
     title: `Catppuccin ${palette.name} (${accentColor.name})${engineTag} — ${hostname}`,
@@ -392,7 +384,8 @@ export function computeTabBadge(
 }
 
 /**
- * Apply badge text, colors, and title for a specific tab.
+ * Clear any badge overlay so the official Catppuccin toolbar icon stays clean
+ * and unobstructed, while keeping the dynamic hover tooltip up to date.
  */
 export async function updateBadgeForTab(
   tab: BrowserTab,
@@ -411,12 +404,7 @@ export async function updateBadgeForTab(
   );
 
   await Promise.allSettled([
-    actionApi.setBadgeText({ tabId: tab.id, text: badge.text }),
-    actionApi.setBadgeBackgroundColor({
-      tabId: tab.id,
-      color: badge.backgroundColor,
-    }),
-    actionApi.setBadgeTextColor({ tabId: tab.id, color: badge.textColor }),
+    actionApi.setBadgeText({ tabId: tab.id, text: '' }),
     actionApi.setTitle({ tabId: tab.id, title: badge.title }),
   ]);
 }
@@ -798,6 +786,7 @@ export function initBackground(): void {
 
   runtimeApi.onInstalled((details) => {
     void (async () => {
+      await actionApi.setBadgeText({ text: '' });
       const settings = await ensureSettingsInitialized();
       await syncPrepaintContentScript(settings);
       if (details.reason === 'install' || details.reason === 'update') {
@@ -808,6 +797,7 @@ export function initBackground(): void {
 
   runtimeApi.onStartup(() => {
     void (async () => {
+      await actionApi.setBadgeText({ text: '' });
       const settings = await loadSettings();
       await syncPrepaintContentScript(settings);
     })();

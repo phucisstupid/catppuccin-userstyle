@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Catppuccin Web Theme</title>
+    <title>Catppuccin</title>
     <link rel="icon" type="image/png" href="../../icons/icon-32.png" />
     <link rel="stylesheet" href="../shared/theme.css" />
     <link rel="stylesheet" href="popup.css" />
@@ -11,249 +11,175 @@
   </head>
   <body>
     <main class="popup-shell" id="popup-root">
-      <!-- Header -->
-      <header class="popup-header">
-        <div class="brand">
-          <div class="brand-emblem" aria-hidden="true">
-            <svg viewBox="0 0 128 128" width="28" height="28" focusable="false">
-              <rect
-                x="6"
-                y="6"
-                width="116"
-                height="116"
-                rx="28"
-                fill="var(--ctp-bg-crust)"
-                stroke="var(--ctp-accent)"
-                stroke-width="4"
-                stroke-opacity="0.7"
-              />
-              <path
-                d="M35 62 L38 28 Q39 23 44 26 L60 44 Q64 43 68 44 L84 26 Q89 23 90 28 L93 62 A33 27 0 1 1 35 62 Z"
-                fill="var(--ctp-accent)"
-              />
-              <path d="M41 56 L43 36 L55 48 Z" fill="var(--ctp-pink)" opacity="0.92" />
-              <path d="M87 56 L85 36 L73 48 Z" fill="var(--ctp-pink)" opacity="0.92" />
-              <ellipse cx="52" cy="68" rx="4.8" ry="5.4" fill="var(--ctp-accent-fg)" />
-              <ellipse cx="76" cy="68" rx="4.8" ry="5.4" fill="var(--ctp-accent-fg)" />
-              <path d="M60.5 75 L67.5 75 L64 79.5 Z" fill="var(--ctp-accent-fg)" />
-              <path
-                d="M58.5 82.5 L64 79 L69.5 82.5"
-                fill="none"
-                stroke="var(--ctp-accent-fg)"
-                stroke-width="2.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <circle cx="41" cy="107.5" r="4.4" fill="var(--ctp-peach)" />
-              <circle cx="56.3" cy="107.5" r="4.4" fill="var(--ctp-teal)" />
-              <circle cx="71.7" cy="107.5" r="4.4" fill="var(--ctp-blue)" />
-              <circle cx="87" cy="107.5" r="4.4" fill="var(--ctp-pink)" />
-            </svg>
-          </div>
-          <div class="brand-copy">
-            <h1 class="brand-title">Catppuccin</h1>
-            <p class="brand-subtitle" id="active-theme-summary">Mocha · Mauve</p>
-          </div>
+      <!-- Clean Single-Line Header -->
+      <header class="pop-header">
+        <div class="pop-brand">
+          <img
+            class="pop-mark"
+            src="../../icons/icon.svg"
+            width="22"
+            height="22"
+            alt=""
+          />
+          <h1 class="pop-title">Catppuccin</h1>
         </div>
 
         <label
-          class="ctp-switch"
-          title="Enable or disable Catppuccin globally"
-          aria-label="Enable Catppuccin globally"
+          class="pop-switch"
+          title="Enable Catppuccin"
+          aria-label="Enable Catppuccin"
         >
           <input type="checkbox" id="global-enabled-toggle" checked />
-          <span class="ctp-switch-track"></span>
+          <span class="pop-switch-track"></span>
         </label>
       </header>
 
-      <div class="popup-body" id="popup-body">
-        <!-- Global Paused Notice -->
-        <div class="global-paused-banner" id="global-paused-banner" hidden>
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5" />
-            <line x1="6.3" y1="5.2" x2="6.3" y2="10.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-            <line x1="9.7" y1="5.2" x2="9.7" y2="10.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-          </svg>
-          <span>Global theming is paused</span>
-        </div>
-
-        <!-- Current Site Card -->
-        <section class="ctp-card site-card" aria-label="Current website">
-          <div class="site-card-top">
-            <div class="site-identity">
-              <span class="site-icon" aria-hidden="true">
-                <svg viewBox="0 0 16 16" width="14" height="14" focusable="false">
-                  <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.35" />
-                  <ellipse cx="8" cy="8" rx="2.8" ry="6.2" fill="none" stroke="currentColor" stroke-width="1.2" />
-                  <line x1="2" y1="8" x2="14" y2="8" stroke="currentColor" stroke-width="1.2" />
-                </svg>
-              </span>
-              <span class="site-hostname" id="site-hostname" title="Loading active tab…">
-                github.com
-              </span>
-              <span class="ctp-pill ctp-pill--accent site-override-badge" id="site-ref-badge" hidden>
-                PR #2341
-              </span>
-              <span class="ctp-pill ctp-pill--accent site-override-badge" id="site-override-badge" hidden>
-                Custom
-              </span>
+      <!-- Main Body -->
+      <div class="pop-body" id="popup-body">
+        <!-- Current Site Group -->
+        <section class="pop-group site-group" aria-label="Current website">
+          <div class="pop-row site-main-row">
+            <div class="site-copy">
+              <span class="site-hostname" id="site-hostname">github.com</span>
+              <div class="site-meta" id="site-status-line">
+                <span id="site-status-text">Built-in theme</span>
+                <span class="site-meta-sep" id="site-icons-sep" hidden aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  class="inline-meta-link"
+                  id="site-icons-link"
+                  hidden
+                >
+                  File icons
+                </button>
+              </div>
+              <p class="site-caveat" id="site-caveat-note" hidden></p>
             </div>
 
             <label
-              class="ctp-switch ctp-switch--sm"
+              class="pop-switch"
               id="site-toggle-label"
-              title="Toggle theme on this site"
-              aria-label="Enable theme on current website"
+              title="Toggle theme on this website"
+              aria-label="Toggle theme on current website"
             >
               <input type="checkbox" id="site-enabled-toggle" checked />
-              <span class="ctp-switch-track"></span>
+              <span class="pop-switch-track"></span>
             </label>
           </div>
 
-          <div class="site-status-row">
-            <div class="site-status-pills">
-              <span class="ctp-pill ctp-pill--curated site-engine-pill" id="engine-status-pill">
-                <span class="ctp-pill-dot" aria-hidden="true"></span>
-                <span class="site-engine-text" id="engine-status-text">Curated: GitHub</span>
-              </span>
-
-              <button
-                type="button"
-                class="ctp-pill ctp-pill--accent site-icons-pill mono"
-                id="site-icons-pill"
-                title="Catppuccin File Explorer Icons active — click to configure"
-                hidden
-              >
-                <span id="site-icons-text">Icons: 0</span>
+          <div class="pop-row site-mode-row" id="site-mode-row">
+            <div
+              class="pop-segmented mode-segmented"
+              id="engine-mode-group"
+              role="group"
+              aria-label="Website theme behavior"
+            >
+              <button type="button" class="pop-seg-btn is-active" data-mode="auto" aria-pressed="true">
+                Auto
+              </button>
+              <button type="button" class="pop-seg-btn" data-mode="curated" aria-pressed="false">
+                Built-in
+              </button>
+              <button type="button" class="pop-seg-btn" data-mode="adaptive" aria-pressed="false">
+                Auto-theme
               </button>
             </div>
-
-            <span
-              class="telemetry-chip mono"
-              id="telemetry-chip"
-              title="CSS injection time and payload size"
-            >
-              <span id="telemetry-ms">1.4 ms</span>
-              <span class="telemetry-sep" aria-hidden="true">·</span>
-              <span id="telemetry-kb">9.2 KB</span>
-            </span>
-          </div>
-
-          <div class="site-caveat-note" id="site-caveat-note" hidden>
-            <span class="site-caveat-tag">Note:</span>
-            <span class="site-caveat-text" id="site-caveat-text"></span>
-          </div>
-
-          <div
-            class="ctp-segmented"
-            id="engine-mode-group"
-            role="group"
-            aria-label="Engine mode for current site"
-          >
-            <button type="button" class="ctp-seg-btn is-active" data-mode="auto" aria-pressed="true">
-              Auto
-            </button>
-            <button type="button" class="ctp-seg-btn" data-mode="curated" aria-pressed="false">
-              Curated
-            </button>
-            <button type="button" class="ctp-seg-btn" data-mode="adaptive" aria-pressed="false">
-              Adaptive
-            </button>
-            <button type="button" class="ctp-seg-btn" data-mode="off" aria-pressed="false">
-              Off
-            </button>
           </div>
         </section>
 
-        <!-- Flavor Selector -->
-        <section class="popup-section" aria-labelledby="flavor-heading">
-          <div class="section-header">
-            <h2 class="section-title" id="flavor-heading">Flavor</h2>
-            <label
-              class="inline-toggle"
-              title="Automatically follow system Light / Dark mode"
-            >
-              <span class="inline-toggle-label">Auto (System)</span>
-              <span class="ctp-switch ctp-switch--sm">
+        <!-- Theme Group -->
+        <section class="pop-section" aria-labelledby="theme-section-label">
+          <h2 class="pop-section-label" id="theme-section-label">Theme</h2>
+          <div class="pop-group">
+            <!-- 4-Way Single-Row Flavor Segmented Control -->
+            <div class="pop-row flavor-row">
+              <div
+                class="pop-segmented flavor-segmented"
+                id="flavor-grid"
+                role="group"
+                aria-label="Select Catppuccin flavor"
+              ></div>
+            </div>
+
+            <!-- Match System Appearance -->
+            <div class="pop-row">
+              <label class="pop-row-label" for="auto-system-toggle">
+                Match system appearance
+              </label>
+              <label class="pop-switch">
                 <input type="checkbox" id="auto-system-toggle" />
-                <span class="ctp-switch-track"></span>
-              </span>
-            </label>
-          </div>
+                <span class="pop-switch-track"></span>
+              </label>
+            </div>
 
-          <div
-            class="ctp-flavor-grid"
-            id="flavor-grid"
-            role="group"
-            aria-label="Select Catppuccin flavor"
-          ></div>
-        </section>
-
-        <!-- 14-Accent Swatch Grid -->
-        <section class="popup-section" aria-labelledby="accent-heading">
-          <div class="section-header">
-            <h2 class="section-title" id="accent-heading">Accent</h2>
-            <span class="accent-readout mono" id="accent-readout">Mauve · #cba6f7</span>
-          </div>
-
-          <div class="ctp-card accent-card">
-            <div
-              class="ctp-accent-grid"
-              id="accent-grid"
-              role="group"
-              aria-label="Select Catppuccin accent color"
-            ></div>
+            <!-- Accent 7x2 Grid -->
+            <div class="pop-row accent-row">
+              <div class="accent-header">
+                <span class="pop-row-label" id="accent-heading">Accent</span>
+                <span class="accent-name" id="accent-name">Mauve</span>
+              </div>
+              <div
+                class="accent-grid"
+                id="accent-grid"
+                role="group"
+                aria-labelledby="accent-heading"
+              ></div>
+            </div>
           </div>
         </section>
       </div>
 
-      <!-- Footer Bar -->
-      <footer class="popup-footer">
-        <div class="footer-actions">
-          <button type="button" class="ctp-btn ctp-btn-secondary footer-btn" id="open-options-btn">
-            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-              <path
-                d="M6.8 1.8h2.4l.4 1.7c.4.1.8.3 1.2.5l1.5-.9 1.7 1.7-.9 1.5c.2.4.4.8.5 1.2l1.7.4v2.4l-1.7.4c-.1.4-.3.8-.5 1.2l.9 1.5-1.7 1.7-1.5-.9c-.4.2-.8.4-1.2.5l-.4 1.7H6.8l-.4-1.7c-.4-.1-.8-.3-1.2-.5l-1.5.9-1.7-1.7.9-1.5c-.2-.4-.4-.8-.5-1.2L.7 9.2V6.8l1.7-.4c.1-.4.3-.8.5-1.2L2 3.7 3.7 2l1.5.9c.4-.2.8-.4 1.2-.5l.4-1.7Z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.25"
-                stroke-linejoin="round"
-              />
-              <circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.25" />
-            </svg>
-            <span>Settings &amp; Sites</span>
-          </button>
+      <!-- Quiet Footer Bar -->
+      <footer class="pop-footer">
+        <button type="button" class="footer-action" id="open-options-btn">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path
+              d="M6.8 1.9h2.4l.4 1.65c.4.1.8.3 1.15.5l1.5-.85 1.7 1.7-.85 1.5c.2.35.4.75.5 1.15l1.65.4v2.4l-1.65.4c-.1.4-.3.8-.5 1.15l.85 1.5-1.7 1.7-1.5-.85c-.35.2-.75.4-1.15.5l-.4 1.65H6.8l-.4-1.65c-.4-.1-.8-.3-1.15-.5l-1.5.85-1.7-1.7.85-1.5c-.2-.35-.4-.75-.5-1.15L.75 9.2V6.8l1.65-.4c.1-.4.3-.8.5-1.15l-.85-1.5 1.7-1.7 1.5.85c.35-.2.75-.4 1.15-.5l.4-1.65Z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.25"
+              stroke-linejoin="round"
+            />
+            <circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.25" />
+          </svg>
+          <span>Settings</span>
+        </button>
 
+        <div class="footer-right">
           <button
             type="button"
-            class="ctp-btn ctp-btn-ghost footer-btn footer-reapply"
+            class="footer-action footer-reapply"
             id="reapply-btn"
-            title="Reapply theme to active tab"
+            title="Reapply theme to current tab"
           >
             <svg class="reapply-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
               <path
-                d="M13.2 8a5.2 5.2 0 1 1-1.35-3.5"
+                d="M13 8a5 5 0 1 1-1.3-3.35"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.5"
+                stroke-width="1.4"
                 stroke-linecap="round"
               />
               <path
-                d="M12.6 2.1v2.9H9.7"
+                d="M12.4 2.3v2.75H9.65"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.5"
+                stroke-width="1.4"
                 stroke-linecap="round"
                 stroke-linejoin="round"
               />
             </svg>
             <span id="reapply-label">Reapply</span>
           </button>
-        </div>
 
-        <kbd class="ctp-kbd" title="Keyboard shortcut: Toggle theme for current website">
-          Alt+Shift+C
-        </kbd>
+          <span class="footer-sep" aria-hidden="true">·</span>
+          <span
+            class="footer-shortcut mono"
+            title="Shortcut: Toggle theme for current website"
+          >
+            Alt+Shift+C
+          </span>
+        </div>
       </footer>
     </main>
   </body>

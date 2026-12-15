@@ -262,13 +262,13 @@ describe('computeTabBadge', () => {
     expect(emptyUrl.text).toBe('');
   });
 
-  it('returns OFF badge when globally disabled or disabled on site', () => {
+  it('keeps badge text empty when globally disabled or disabled on site while preserving tooltip title', () => {
     const globalOff: ExtensionSettings = {
       ...createDefaultSettings(),
       globalEnabled: false,
     };
     const globalBadge = computeTabBadge(globalOff, 'https://github.com/catppuccin', true);
-    expect(globalBadge.text).toBe('OFF');
+    expect(globalBadge.text).toBe('');
     expect(globalBadge.title).toContain('Disabled globally');
 
     const siteOff: ExtensionSettings = {
@@ -278,21 +278,12 @@ describe('computeTabBadge', () => {
       },
     };
     const siteBadge = computeTabBadge(siteOff, 'https://gist.github.com/test', true);
-    expect(siteBadge.text).toBe('OFF');
+    expect(siteBadge.text).toBe('');
     expect(siteBadge.title).toContain('gist.github.com');
   });
 
-  it('computes accurate flavor codes, accent colors, contrast fg, and diagnostic engine tags', () => {
-    const expectedLabels = {
-      latte: 'LT',
-      frappe: 'FR',
-      macchiato: 'MC',
-      mocha: 'MO',
-    } as const;
-
-    for (const [flavor, label] of Object.entries(expectedLabels) as Array<
-      [keyof typeof expectedLabels, string]
-    >) {
+  it('keeps toolbar badge text empty across all 4 flavors while preserving dynamic tooltip title and accent metadata', () => {
+    for (const flavor of ['latte', 'frappe', 'macchiato', 'mocha'] as const) {
       const settings: ExtensionSettings = {
         ...createDefaultSettings(),
         flavor,
@@ -300,7 +291,7 @@ describe('computeTabBadge', () => {
       };
       const badge = computeTabBadge(settings, 'https://github.com', true);
       const palette = PALETTES[flavor];
-      expect(badge.text).toBe(label);
+      expect(badge.text).toBe('');
       expect(badge.backgroundColor).toBe(palette.colors.blue.hex);
       expect(badge.textColor).toBe(getAccentForeground(palette, 'blue').hex);
       expect(badge.title).toContain(palette.name);
@@ -325,7 +316,7 @@ describe('computeTabBadge', () => {
       true,
       diagnostics,
     );
-    expect(withDiag.text).toBe('LT');
+    expect(withDiag.text).toBe('');
     expect(withDiag.title).toContain('GitHub');
 
     const adaptiveDiag: PageDiagnostics = {
@@ -340,6 +331,7 @@ describe('computeTabBadge', () => {
       true,
       adaptiveDiag,
     );
+    expect(withAdaptive.text).toBe('');
     expect(withAdaptive.title).toContain('Adaptive');
   });
 });
@@ -391,6 +383,7 @@ describe('background runtime message routing', () => {
     const notifiedTabIds = env.tabMessages.map((m) => m.tabId).sort((a, b) => a - b);
     expect(notifiedTabIds).toEqual([1, 2, 3]);
     expect(env.badgeCalls.text.length).toBeGreaterThanOrEqual(4);
+    expect(env.badgeCalls.text.every((c) => c.text === '')).toBe(true);
   });
 
   it('handles TOGGLE_SITE by hostname and active tab, broadcasting only to matching domain & subdomains', async () => {

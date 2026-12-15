@@ -3,62 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Catppuccin Web Theme — Settings</title>
+    <title>Catppuccin — Settings</title>
     <link rel="icon" type="image/png" href="../../icons/icon-32.png" />
     <link rel="stylesheet" href="../shared/theme.css" />
     <link rel="stylesheet" href="options.css" />
     <script src="options.js" defer></script>
   </head>
   <body>
-    <div class="options-app">
-      <!-- Sidebar Navigation -->
-      <aside class="sidebar" aria-label="Settings navigation">
+    <div class="settings-shell">
+      <!-- Calm Sidebar Navigation -->
+      <aside class="sidebar" aria-label="Settings sections">
         <div class="sidebar-brand">
-          <div class="sidebar-emblem" aria-hidden="true">
-            <svg viewBox="0 0 128 128" width="34" height="34" focusable="false">
-              <rect
-                x="6"
-                y="6"
-                width="116"
-                height="116"
-                rx="28"
-                fill="var(--ctp-bg-crust)"
-                stroke="var(--ctp-accent)"
-                stroke-width="4"
-                stroke-opacity="0.72"
-              />
-              <path
-                d="M35 62 L38 28 Q39 23 44 26 L60 44 Q64 43 68 44 L84 26 Q89 23 90 28 L93 62 A33 27 0 1 1 35 62 Z"
-                fill="var(--ctp-accent)"
-              />
-              <path d="M41 56 L43 36 L55 48 Z" fill="var(--ctp-pink)" opacity="0.92" />
-              <path d="M87 56 L85 36 L73 48 Z" fill="var(--ctp-pink)" opacity="0.92" />
-              <ellipse cx="52" cy="68" rx="4.8" ry="5.4" fill="var(--ctp-accent-fg)" />
-              <ellipse cx="76" cy="68" rx="4.8" ry="5.4" fill="var(--ctp-accent-fg)" />
-              <path d="M60.5 75 L67.5 75 L64 79.5 Z" fill="var(--ctp-accent-fg)" />
-              <path
-                d="M58.5 82.5 L64 79 L69.5 82.5"
-                fill="none"
-                stroke="var(--ctp-accent-fg)"
-                stroke-width="2.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <circle cx="41" cy="107.5" r="4.4" fill="var(--ctp-peach)" />
-              <circle cx="56.3" cy="107.5" r="4.4" fill="var(--ctp-teal)" />
-              <circle cx="71.7" cy="107.5" r="4.4" fill="var(--ctp-blue)" />
-              <circle cx="87" cy="107.5" r="4.4" fill="var(--ctp-pink)" />
-            </svg>
-          </div>
-          <div class="sidebar-brand-text">
-            <h1 class="sidebar-title">Catppuccin</h1>
-            <p class="sidebar-subtitle">Web Theme <span class="mono" id="sidebar-version">v1.0.0</span></p>
-          </div>
-        </div>
-
-        <div class="sidebar-theme-chip" id="sidebar-theme-chip">
-          <span class="sidebar-theme-dot" aria-hidden="true"></span>
-          <span class="sidebar-theme-label" id="sidebar-theme-label">Mocha · Mauve</span>
+          <img
+            class="brand-mark"
+            src="../../icons/icon.svg"
+            width="22"
+            height="22"
+            alt=""
+          />
+          <span class="brand-name">Catppuccin</span>
         </div>
 
         <nav class="sidebar-nav" role="tablist" aria-label="Settings views">
@@ -66,43 +29,40 @@
             type="button"
             class="nav-item is-active"
             role="tab"
-            id="tab-appearance"
-            data-view="appearance"
-            data-tab="appearance"
+            id="tab-theme"
+            data-tab="theme"
             aria-selected="true"
-            aria-controls="view-appearance"
+            aria-controls="view-theme"
           >
-            <svg viewBox="0 0 18 18" aria-hidden="true" focusable="false">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
               <path
-                d="M9 2.2a6.8 6.8 0 1 0 0 13.6c1.2 0 1.9-.7 1.9-1.6 0-.5-.2-.9-.5-1.2-.3-.3-.4-.7-.4-1.1 0-.9.7-1.5 1.6-1.5h1.3A2.9 2.9 0 0 0 15.8 7.5C15.8 4.5 12.8 2.2 9 2.2Z"
+                d="M8 2a6 6 0 1 0 0 12c1.05 0 1.65-.6 1.65-1.4 0-.4-.15-.75-.4-1.05-.25-.25-.35-.6-.35-.95 0-.75.6-1.3 1.4-1.3h1.15A2.55 2.55 0 0 0 14 6.75C14 4.05 11.35 2 8 2Z"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.45"
+                stroke-width="1.35"
               />
-              <circle cx="6.2" cy="7.5" r="1" fill="currentColor" />
-              <circle cx="8.8" cy="5.5" r="1" fill="currentColor" />
-              <circle cx="11.8" cy="7" r="1" fill="currentColor" />
+              <circle cx="5.5" cy="6.8" r="0.9" fill="currentColor" />
+              <circle cx="7.8" cy="5" r="0.9" fill="currentColor" />
+              <circle cx="10.4" cy="6.3" r="0.9" fill="currentColor" />
             </svg>
-            <span>Appearance</span>
+            <span>Theme</span>
           </button>
 
           <button
             type="button"
             class="nav-item"
             role="tab"
-            id="tab-sites"
-            data-view="sites"
-            data-tab="sites"
+            id="tab-websites"
+            data-tab="websites"
             aria-selected="false"
-            aria-controls="view-sites"
+            aria-controls="view-websites"
           >
-            <svg viewBox="0 0 18 18" aria-hidden="true" focusable="false">
-              <circle cx="9" cy="9" r="6.8" fill="none" stroke="currentColor" stroke-width="1.45" />
-              <ellipse cx="9" cy="9" rx="3.1" ry="6.8" fill="none" stroke="currentColor" stroke-width="1.35" />
-              <line x1="2.4" y1="9" x2="15.6" y2="9" stroke="currentColor" stroke-width="1.35" />
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.35" />
+              <ellipse cx="8" cy="8" rx="2.7" ry="6" fill="none" stroke="currentColor" stroke-width="1.25" />
+              <line x1="2.2" y1="8" x2="13.8" y2="8" stroke="currentColor" stroke-width="1.25" />
             </svg>
-            <span>Sites &amp; Adapters</span>
-            <span class="nav-count mono" id="nav-adapter-count">130</span>
+            <span>Websites</span>
           </button>
 
           <button
@@ -110,948 +70,597 @@
             class="nav-item"
             role="tab"
             id="tab-icons"
-            data-view="icons"
             data-tab="icons"
             aria-selected="false"
             aria-controls="view-icons"
           >
-            <svg viewBox="0 0 18 18" aria-hidden="true" focusable="false">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
               <path
-                d="M2.5 5.2c0-.9.7-1.6 1.6-1.6h3.2l1.5 1.6h5.1c.9 0 1.6.7 1.6 1.6v6c0 .9-.7 1.6-1.6 1.6H4.1c-.9 0-1.6-.7-1.6-1.6V5.2Z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.45"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M7.4 8.7 5.8 10.3 7.4 11.9 M10.6 8.7 12.2 10.3 10.6 11.9"
+                d="M2.2 4.6c0-.8.65-1.4 1.4-1.4h2.8l1.3 1.4h4.7c.75 0 1.4.6 1.4 1.4v5.4c0 .8-.65 1.4-1.4 1.4H3.6c-.75 0-1.4-.6-1.4-1.4V4.6Z"
                 fill="none"
                 stroke="currentColor"
                 stroke-width="1.35"
-                stroke-linecap="round"
                 stroke-linejoin="round"
               />
             </svg>
-            <span>File Explorer Icons</span>
-            <span class="nav-count mono" id="nav-icons-badge">7/7</span>
+            <span>File Icons</span>
           </button>
 
           <button
             type="button"
             class="nav-item"
             role="tab"
-            id="tab-adaptive"
-            data-view="adaptive"
-            data-tab="adaptive"
+            id="tab-advanced"
+            data-tab="advanced"
             aria-selected="false"
-            aria-controls="view-adaptive"
+            aria-controls="view-advanced"
           >
-            <svg viewBox="0 0 18 18" aria-hidden="true" focusable="false">
-              <path
-                d="M9 2.3 L10.6 6.8 L15.2 8.4 L10.6 10 L9 14.6 L7.4 10 L2.8 8.4 L7.4 6.8 Z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.45"
-                stroke-linejoin="round"
-              />
-              <circle cx="14.3" cy="3.7" r="1.1" fill="currentColor" />
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <line x1="2.5" y1="4.5" x2="13.5" y2="4.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+              <circle cx="5.8" cy="4.5" r="1.5" fill="var(--ctp-bg-mantle)" stroke="currentColor" stroke-width="1.35" />
+              <line x1="2.5" y1="8" x2="13.5" y2="8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+              <circle cx="10.4" cy="8" r="1.5" fill="var(--ctp-bg-mantle)" stroke="currentColor" stroke-width="1.35" />
+              <line x1="2.5" y1="11.5" x2="13.5" y2="11.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+              <circle cx="6.8" cy="11.5" r="1.5" fill="var(--ctp-bg-mantle)" stroke="currentColor" stroke-width="1.35" />
             </svg>
-            <span>Adaptive Engine</span>
-          </button>
-
-          <button
-            type="button"
-            class="nav-item"
-            role="tab"
-            id="tab-backup"
-            data-view="backup"
-            data-tab="backup"
-            aria-selected="false"
-            aria-controls="view-backup"
-          >
-            <svg viewBox="0 0 18 18" aria-hidden="true" focusable="false">
-              <rect x="2.6" y="3.2" width="12.8" height="3.6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.45" />
-              <path d="M3.8 6.8v7.4c0 .9.7 1.6 1.6 1.6h7.2c.9 0 1.6-.7 1.6-1.6V6.8" fill="none" stroke="currentColor" stroke-width="1.45" />
-              <line x1="7" y1="10.6" x2="11" y2="10.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
-            <span>Backup &amp; About</span>
+            <span>Advanced</span>
           </button>
         </nav>
-
-        <div class="sidebar-footer">
-          <div class="sidebar-global-row">
-            <div class="sidebar-global-copy">
-              <span class="sidebar-global-label">Global Theming</span>
-              <span class="sidebar-global-state" id="sidebar-global-state">Active</span>
-            </div>
-            <label class="ctp-switch ctp-switch--sm" aria-label="Toggle global theming">
-              <input type="checkbox" id="sidebar-global-toggle" checked />
-              <span class="ctp-switch-track"></span>
-            </label>
-          </div>
-        </div>
       </aside>
 
-      <!-- Main Workspace -->
-      <main class="workspace">
-        <!-- VIEW 1: APPEARANCE -->
-        <section
-          class="view-panel"
-          id="view-appearance"
-          role="tabpanel"
-          aria-labelledby="tab-appearance"
-        >
-          <header class="view-header">
-            <div>
-              <h2 class="view-title">Appearance</h2>
-              <p class="view-desc">
-                Choose your Catppuccin flavor, accent color, and display polish. Every change applies instantaneously across all open tabs.
-              </p>
-            </div>
-            <span class="ctp-pill ctp-pill--accent" id="appearance-status-pill">
-              <span class="ctp-pill-dot" aria-hidden="true"></span>
-              <span id="appearance-status-text">Active · Mocha</span>
-            </span>
-          </header>
+      <!-- Main Settings Content -->
+      <main class="content">
+        <div class="content-inner">
+          <!-- VIEW 1: THEME -->
+          <section
+            class="view-panel"
+            id="view-theme"
+            role="tabpanel"
+            aria-labelledby="tab-theme"
+          >
+            <header class="page-header">
+              <h1 class="page-title">Theme</h1>
+            </header>
 
-          <div class="appearance-grid">
-            <!-- Left Column: Controls -->
-            <div class="appearance-controls">
-              <!-- Global Enable Card -->
-              <div class="ctp-card setting-card">
-                <div class="setting-row">
-                  <div class="setting-info">
-                    <h3 class="setting-title">Enable Catppuccin Web Theme</h3>
-                    <p class="setting-desc">
-                      Master switch to theme websites automatically with zero flash of unstyled content.
-                    </p>
-                  </div>
-                  <label class="ctp-switch" aria-label="Enable Catppuccin Web Theme globally">
-                    <input type="checkbox" id="opt-global-enabled" checked />
-                    <span class="ctp-switch-track"></span>
-                  </label>
+            <!-- Quiet Compact Live Preview -->
+            <div class="theme-preview" aria-label="Live theme preview">
+              <div class="preview-left">
+                <div class="preview-copy">
+                  <p class="preview-heading">Theme preview</p>
+                  <p class="preview-body">
+                    Readable text with an
+                    <a href="#preview" class="preview-link" id="preview-demo-link">accent link</a>
+                    and
+                    <span class="preview-selection" id="preview-selection-sample">selection</span>.
+                  </p>
                 </div>
-              </div>
-
-              <!-- Flavor & System Auto Card -->
-              <div class="ctp-card setting-card">
-                <div class="card-head">
-                  <div>
-                    <h3 class="card-title">Flavor Palette</h3>
-                    <p class="card-desc">Soothing pastel themes from airy Latte to deep Mocha.</p>
-                  </div>
-                  <span class="system-pref-note" id="system-pref-note">System: Dark</span>
-                </div>
-
-                <div
-                  class="ctp-flavor-grid opt-flavor-grid"
-                  id="opt-flavor-grid"
-                  role="group"
-                  aria-label="Choose default Catppuccin flavor"
-                ></div>
-
-                <div class="card-divider"></div>
-
-                <div class="setting-row">
-                  <div class="setting-info">
-                    <h4 class="setting-subtitle">Follow System Light / Dark Theme</h4>
-                    <p class="setting-desc">
-                      Automatically switch between your paired Light and Dark flavors when your OS appearance changes.
-                    </p>
-                  </div>
-                  <label class="ctp-switch" aria-label="Follow system color scheme">
-                    <input type="checkbox" id="opt-auto-system" />
-                    <span class="ctp-switch-track"></span>
-                  </label>
-                </div>
-
-                <div class="pairing-grid" id="flavor-pairing-grid">
-                  <div class="form-field">
-                    <label class="field-label" for="opt-light-flavor">Light System Flavor</label>
-                    <select class="ctp-select" id="opt-light-flavor"></select>
-                  </div>
-                  <div class="form-field">
-                    <label class="field-label" for="opt-dark-flavor">Dark System Flavor</label>
-                    <select class="ctp-select" id="opt-dark-flavor"></select>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 14-Accent Swatch Picker Card -->
-              <div class="ctp-card setting-card">
-                <div class="card-head">
-                  <div>
-                    <h3 class="card-title">Accent Color</h3>
-                    <p class="card-desc">Applied to links, active controls, highlights, and toolbar badges.</p>
-                  </div>
-                  <div class="accent-meta">
-                    <span class="accent-meta-name" id="opt-accent-name">Mauve</span>
-                    <span class="accent-meta-hex mono" id="opt-accent-hex">#cba6f7</span>
-                    <span class="ctp-pill mono" id="opt-accent-contrast" title="WCAG 2.1 contrast ratio of foreground text on accent">
-                      10.1:1
-                    </span>
-                  </div>
-                </div>
-
-                <div
-                  class="ctp-accent-grid opt-accent-grid"
-                  id="opt-accent-grid"
-                  role="group"
-                  aria-label="Choose Catppuccin accent color"
-                ></div>
-              </div>
-
-              <!-- Display Switches Card -->
-              <div class="ctp-card setting-card">
-                <h3 class="card-title">Display &amp; Surface Polish</h3>
-
-                <div class="switch-list">
-                  <div class="setting-row">
-                    <div class="setting-info">
-                      <h4 class="setting-subtitle">
-                        OLED Crust
-                        <span class="ctp-pill setting-note-pill" id="oled-note-pill" hidden>Dark flavors</span>
-                      </h4>
-                      <p class="setting-desc">
-                        Deepens Frappé, Macchiato, and Mocha backgrounds toward true-black crust for OLED displays.
-                      </p>
-                    </div>
-                    <label class="ctp-switch" aria-label="Enable OLED Crust">
-                      <input type="checkbox" id="opt-oled-crust" />
-                      <span class="ctp-switch-track"></span>
-                    </label>
-                  </div>
-
-                  <div class="card-divider"></div>
-
-                  <div class="setting-row">
-                    <div class="setting-info">
-                      <h4 class="setting-subtitle">Custom Scrollbars</h4>
-                      <p class="setting-desc">
-                        Styles page scrollbars with harmonious Catppuccin surface tones in Chrome &amp; Firefox.
-                      </p>
-                    </div>
-                    <label class="ctp-switch" aria-label="Enable custom scrollbars">
-                      <input type="checkbox" id="opt-custom-scrollbars" checked />
-                      <span class="ctp-switch-track"></span>
-                    </label>
-                  </div>
-
-                  <div class="card-divider"></div>
-
-                  <div class="setting-row">
-                    <div class="setting-info">
-                      <h4 class="setting-subtitle">Custom Text Selection</h4>
-                      <p class="setting-desc">
-                        Tints highlighted text selection using a soft translucent blend of your active accent.
-                      </p>
-                    </div>
-                    <label class="ctp-switch" aria-label="Enable custom text selection">
-                      <input type="checkbox" id="opt-custom-selection" checked />
-                      <span class="ctp-switch-track"></span>
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Right Column: Live Interactive Preview Card -->
-            <div class="appearance-preview-col">
-              <div class="ctp-card preview-shell" aria-label="Live interactive theme preview">
-                <div class="preview-chrome">
-                  <div class="preview-dots" aria-hidden="true">
-                    <span class="preview-dot preview-dot--red"></span>
-                    <span class="preview-dot preview-dot--yellow"></span>
-                    <span class="preview-dot preview-dot--green"></span>
-                  </div>
-                  <div class="preview-url mono">catppuccin.com/preview</div>
-                  <span class="ctp-pill ctp-pill--accent preview-badge" id="preview-badge">
-                    Mocha · Mauve
-                  </span>
-                </div>
-
-                <div class="preview-canvas">
-                  <!-- Mini Navbar -->
-                  <div class="preview-navbar">
-                    <div class="preview-nav-brand">
-                      <span class="preview-nav-mark" aria-hidden="true"></span>
-                      <span>Catppuccin</span>
-                    </div>
-                    <div class="preview-nav-links" aria-hidden="true">
-                      <span class="preview-nav-link is-active">Overview</span>
-                      <span class="preview-nav-link">Adapters</span>
-                      <span class="preview-nav-link">Tokens</span>
-                    </div>
-                  </div>
-
-                  <!-- Content Area -->
-                  <div class="preview-body">
-                    <h3 class="preview-heading">Soothing pastel themes for the web</h3>
-                    <p class="preview-text">
-                      Token-first adapters remap native CSS variables at
-                      <span class="preview-selection-sample" id="preview-selection-sample">document_start</span>
-                      with <a href="#preview-link" class="preview-link" id="preview-demo-link">zero FOUC</a>
-                      and readable contrast across every surface.
-                    </p>
-
-                    <!-- Interactive Buttons & Input -->
-                    <div class="preview-actions">
-                      <button type="button" class="ctp-btn ctp-btn-primary preview-btn" id="preview-primary-btn">
-                        Apply Theme
-                      </button>
-                      <button type="button" class="ctp-btn ctp-btn-secondary preview-btn" id="preview-secondary-btn">
-                        Inspect Tokens
-                      </button>
-                    </div>
-
-                    <div class="preview-input-wrap">
-                      <input
-                        type="text"
-                        class="ctp-input preview-input"
-                        id="preview-sample-input"
-                        value="github.com"
-                        aria-label="Preview text input"
-                        placeholder="Search websites or tokens…"
-                      />
-                    </div>
-
-                    <!-- Status Pills -->
-                    <div class="preview-status-pills">
-                      <span class="preview-tag preview-tag--green">Curated</span>
-                      <span class="preview-tag preview-tag--blue">Adaptive</span>
-                      <span class="preview-tag preview-tag--yellow">Latte Ready</span>
-                      <span class="preview-tag preview-tag--red">Blocked CSP</span>
-                      <span class="preview-tag preview-tag--accent" id="preview-accent-pill">Mauve</span>
-                    </div>
-
-                    <!-- Catppuccin Syntax-Highlighted Code Block -->
-                    <div class="preview-code-card">
-                      <div class="preview-code-bar">
-                        <span class="mono">palette.ts</span>
-                        <span class="mono preview-code-meta" id="preview-code-meta">1.4 ms · 9.2 KB</span>
-                      </div>
-                      <pre class="preview-code mono"><code><span class="tok-cm">// Zero-FOUC Catppuccin token injection</span>
-<span class="tok-kw">const</span> <span class="tok-id">theme</span><span class="tok-op">:</span> <span class="tok-ty">ThemeConfig</span> <span class="tok-op">=</span> <span class="tok-pn">{</span>
-  <span class="tok-prop">flavor</span><span class="tok-op">:</span> <span class="tok-str" id="preview-code-flavor">'mocha'</span><span class="tok-pn">,</span>
-  <span class="tok-prop">accent</span><span class="tok-op">:</span> <span class="tok-str" id="preview-code-accent">'mauve'</span><span class="tok-pn">,</span>
-  <span class="tok-prop">oledCrust</span><span class="tok-op">:</span> <span class="tok-num" id="preview-code-oled">false</span><span class="tok-pn">,</span>
-  <span class="tok-prop">budgetMs</span><span class="tok-op">:</span> <span class="tok-num">4.0</span>
-<span class="tok-pn">};</span>
-<span class="tok-fn">applyCatppuccin</span><span class="tok-pn">(</span><span class="tok-id">theme</span><span class="tok-pn">);</span></code></pre>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- VIEW 2: SITES & ADAPTERS -->
-        <section
-          class="view-panel"
-          id="view-sites"
-          role="tabpanel"
-          aria-labelledby="tab-sites"
-          hidden
-        >
-          <header class="view-header">
-            <div>
-              <h2 class="view-title">Sites &amp; Adapters</h2>
-              <p class="view-desc">
-                Manage <span id="sites-catalog-summary">all curated upstream userstyles and custom site adapters</span>, plus configure custom per-domain overrides or CSS snippets.
-              </p>
-            </div>
-            <div class="view-header-actions">
-              <button
-                type="button"
-                class="ctp-btn ctp-btn-secondary"
-                id="enable-all-adapters-btn"
-                hidden
-              >
-                Enable All
-              </button>
-              <span class="ctp-pill ctp-pill--curated" id="adapters-enabled-summary">
-                <span class="ctp-pill-dot" aria-hidden="true"></span>
-                <span id="adapters-enabled-text">130 / 130 enabled</span>
-              </span>
-            </div>
-          </header>
-
-          <!-- Built-In Curated Adapters -->
-          <div class="ctp-card section-card">
-            <div class="section-card-head">
-              <div>
-                <h3 class="card-title">Curated Site Styles</h3>
-                <p class="card-desc" id="curated-catalog-desc">
-                  Compiled byte-for-byte from official Catppuccin Userstyles (including YouTube PR #2341) plus custom adapters, all supporting Latte and dark flavors.
-                </p>
-              </div>
-              <div class="adapter-search-wrap">
-                <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                  <circle cx="7.2" cy="7.2" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5" />
-                  <line x1="10.8" y1="10.8" x2="14.2" y2="14.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                </svg>
-                <input
-                  type="search"
-                  class="ctp-input adapter-search-input"
-                  id="adapter-search"
-                  placeholder="Search styles, domains, or caveats…"
-                  aria-label="Search curated site styles"
-                />
-              </div>
-            </div>
-
-            <div class="adapter-filters-stack">
-              <div
-                class="category-pills"
-                id="adapter-category-pills"
-                role="group"
-                aria-label="Filter adapters by category"
-              ></div>
-
-              <div class="adapter-subfilter-row">
-                <div
-                  class="source-pills"
-                  id="adapter-source-pills"
-                  role="group"
-                  aria-label="Filter adapters by source or status"
-                ></div>
-                <span class="adapter-results-meta mono" id="adapter-results-meta"></span>
-              </div>
-            </div>
-
-            <div class="adapters-grid" id="adapters-grid"></div>
-
-            <div class="empty-state" id="adapters-empty" hidden>
-              <p class="empty-title">No matching adapters</p>
-              <p class="empty-desc">Try another keyword or clear your category filter.</p>
-              <button type="button" class="ctp-btn ctp-btn-secondary" id="clear-adapter-filter-btn">
-                Clear filters
-              </button>
-            </div>
-          </div>
-
-          <!-- Per-Site Rules Manager -->
-          <div class="ctp-card section-card">
-            <div class="section-card-head">
-              <div>
-                <h3 class="card-title">Per-Site Rules</h3>
-                <p class="card-desc">
-                  Override engine mode, flavor, accent, or inject custom Catppuccin CSS for specific domains. Parent domains (e.g. <span class="mono">github.com</span>) also cover subdomains.
-                </p>
-              </div>
-              <button type="button" class="ctp-btn ctp-btn-primary" id="add-rule-btn">
-                <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                  <line x1="8" y1="3" x2="8" y2="13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-                  <line x1="3" y1="8" x2="13" y2="8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-                </svg>
-                <span>Add Site Rule</span>
-              </button>
-            </div>
-
-            <!-- Rule Editor Form -->
-            <form class="rule-editor" id="rule-editor-form" hidden>
-              <div class="rule-editor-head">
-                <h4 class="setting-subtitle" id="rule-editor-heading">Add Per-Site Rule</h4>
-                <button type="button" class="ctp-btn ctp-btn-ghost" id="rule-cancel-btn">Cancel</button>
-              </div>
-
-              <div class="rule-form-grid">
-                <div class="form-field form-field--host">
-                  <label class="field-label" for="rule-hostname">Hostname or URL</label>
+                <div class="preview-controls">
+                  <button type="button" class="btn btn-primary btn-sm" id="preview-primary-btn">
+                    Save
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="preview-secondary-btn">
+                    Cycle accent
+                  </button>
                   <input
                     type="text"
-                    class="ctp-input mono"
-                    id="rule-hostname"
-                    placeholder="e.g. github.com or docs.python.org"
-                    autocomplete="off"
-                    required
+                    class="field-input field-input--sm preview-input"
+                    id="preview-sample-input"
+                    value="github.com"
+                    aria-label="Preview input"
                   />
-                  <span class="field-error" id="rule-hostname-error" hidden></span>
-                </div>
-
-                <div class="form-field">
-                  <label class="field-label" for="rule-mode">Engine Mode</label>
-                  <select class="ctp-select" id="rule-mode">
-                    <option value="auto">Auto (Curated → Adaptive)</option>
-                    <option value="curated">Curated Only</option>
-                    <option value="adaptive">Adaptive Universal</option>
-                    <option value="off">Off (Disabled)</option>
-                  </select>
-                </div>
-
-                <div class="form-field">
-                  <label class="field-label" for="rule-flavor">Flavor Override</label>
-                  <select class="ctp-select" id="rule-flavor"></select>
-                </div>
-
-                <div class="form-field">
-                  <label class="field-label" for="rule-accent">Accent Override</label>
-                  <select class="ctp-select" id="rule-accent"></select>
                 </div>
               </div>
 
-              <div class="rule-enabled-row">
-                <label class="rule-checkbox-label">
-                  <span class="ctp-switch ctp-switch--sm">
-                    <input type="checkbox" id="rule-enabled" checked />
-                    <span class="ctp-switch-track"></span>
-                  </span>
-                  <span>Enable Catppuccin on this domain</span>
-                </label>
-              </div>
+              <pre class="preview-code mono" aria-label="Code syntax preview"><code><span class="tok-kw">const</span> <span class="tok-id">theme</span> <span class="tok-op">=</span> <span class="tok-pn">{</span>
+  <span class="tok-prop">flavor</span><span class="tok-op">:</span> <span class="tok-str" id="preview-code-flavor">'mocha'</span><span class="tok-pn">,</span>
+  <span class="tok-prop">accent</span><span class="tok-op">:</span> <span class="tok-str" id="preview-code-accent">'mauve'</span><span class="tok-pn">,</span>
+  <span class="tok-prop">oled</span><span class="tok-op">:</span> <span class="tok-num" id="preview-code-oled">false</span><span class="tok-pn">,</span>
+<span class="tok-pn">};</span></code></pre>
+            </div>
 
-              <div class="form-field">
-                <div class="field-label-row">
-                  <label class="field-label" for="rule-custom-css">Per-Site Custom CSS (optional)</label>
-                  <span class="field-hint mono" id="rule-css-bytes">0 B / 64 KB</span>
+            <!-- Palette Group -->
+            <div class="section-block">
+              <h2 class="section-label">Appearance</h2>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-global-enabled">Enable Catppuccin</label>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-global-enabled" checked />
+                    <span class="opt-switch-track"></span>
+                  </label>
                 </div>
-                <textarea
-                  class="ctp-textarea"
-                  id="rule-custom-css"
-                  rows="4"
-                  placeholder="/* Uses live Catppuccin CSS variables */&#10;header { background: var(--ctp-bg-mantle) !important; }&#10;a { color: var(--ctp-accent) !important; }"
-                ></textarea>
-              </div>
 
-              <div class="rule-editor-actions">
-                <button type="submit" class="ctp-btn ctp-btn-primary" id="rule-save-btn">
-                  Save Rule
+                <div class="setting-row setting-row--flavor">
+                  <div class="row-copy">
+                    <span class="row-label" id="flavor-label">Flavor</span>
+                  </div>
+                  <div
+                    class="flavor-segmented"
+                    id="opt-flavor-grid"
+                    role="group"
+                    aria-labelledby="flavor-label"
+                  ></div>
+                </div>
+
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-auto-system">Match system appearance</label>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-auto-system" />
+                    <span class="opt-switch-track"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row setting-row--sub" id="row-light-flavor" hidden>
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-light-flavor">Light flavor</label>
+                  </div>
+                  <select class="field-select field-select--compact" id="opt-light-flavor"></select>
+                </div>
+
+                <div class="setting-row setting-row--sub" id="row-dark-flavor" hidden>
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-dark-flavor">Dark flavor</label>
+                  </div>
+                  <select class="field-select field-select--compact" id="opt-dark-flavor"></select>
+                </div>
+
+                <div class="setting-row setting-row--accent">
+                  <div class="row-copy row-copy--inline">
+                    <span class="row-label" id="accent-label">Accent</span>
+                    <span class="row-value" id="opt-accent-name">Mauve</span>
+                  </div>
+                  <div
+                    class="accent-row"
+                    id="opt-accent-grid"
+                    role="group"
+                    aria-labelledby="accent-label"
+                  ></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Display Group -->
+            <div class="section-block">
+              <h2 class="section-label">Display</h2>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-oled-crust">Pure black background (OLED)</label>
+                    <span class="row-hint" id="oled-hint">Applies to dark flavors</span>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-oled-crust" />
+                    <span class="opt-switch-track"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-custom-scrollbars">Themed scrollbars</label>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-custom-scrollbars" checked />
+                    <span class="opt-switch-track"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-custom-selection">Themed text selection</label>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-custom-selection" checked />
+                    <span class="opt-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW 2: WEBSITES -->
+          <section
+            class="view-panel"
+            id="view-websites"
+            role="tabpanel"
+            aria-labelledby="tab-websites"
+            hidden
+          >
+            <header class="page-header">
+              <h1 class="page-title">Websites</h1>
+            </header>
+
+            <!-- Custom Per-Site Rules -->
+            <div class="section-block">
+              <div class="section-head-row">
+                <h2 class="section-label">Custom rules</h2>
+                <button type="button" class="link-btn" id="add-rule-btn">
+                  + Add website
                 </button>
               </div>
-            </form>
 
-            <!-- Saved Rules List -->
-            <div class="rules-list" id="rules-list"></div>
+              <!-- Collapsible Inline Rule Editor -->
+              <form class="setting-group rule-editor" id="rule-editor-form" hidden>
+                <div class="rule-editor-header">
+                  <span class="row-label" id="rule-editor-heading">Add website rule</span>
+                  <button type="button" class="link-btn link-btn--muted" id="rule-cancel-btn">
+                    Cancel
+                  </button>
+                </div>
 
-            <div class="empty-state" id="rules-empty">
-              <p class="empty-title">No per-site rules configured yet</p>
-              <p class="empty-desc">
-                Add a domain rule to force a specific flavor, switch between Curated/Adaptive engines, or inject custom CSS.
-              </p>
-            </div>
-          </div>
-        </section>
+                <div class="rule-editor-grid">
+                  <div class="editor-field">
+                    <label class="editor-label" for="rule-hostname">Website</label>
+                    <input
+                      type="text"
+                      class="field-input mono"
+                      id="rule-hostname"
+                      placeholder="github.com"
+                      autocomplete="off"
+                      required
+                    />
+                    <span class="field-error" id="rule-hostname-error" hidden></span>
+                  </div>
 
-        <!-- VIEW 3: FILE EXPLORER ICONS -->
-        <section
-          class="view-panel"
-          id="view-icons"
-          role="tabpanel"
-          aria-labelledby="tab-icons"
-          hidden
-        >
-          <header class="view-header">
-            <div>
-              <h2 class="view-title">File Explorer Icons</h2>
-              <p class="view-desc">
-                Replace repository file &amp; folder icons across GitHub, GitLab, Gitea, Codeberg, Bitbucket, Tangled, and SourceHut with all <strong>656 official Catppuccin icons</strong> from <span class="mono">catppuccin/web-file-explorer-icons</span>, automatically synced to your active flavor.
-              </p>
-            </div>
-            <span class="ctp-pill ctp-pill--curated" id="icons-status-pill">
-              <span class="ctp-pill-dot" aria-hidden="true"></span>
-              <span id="icons-status-text">7 / 7 platforms · 656 icons</span>
-            </span>
-          </header>
+                  <div class="editor-field">
+                    <label class="editor-label" for="rule-mode">Behavior</label>
+                    <select class="field-select" id="rule-mode">
+                      <option value="auto">Automatic</option>
+                      <option value="curated">Built-in theme</option>
+                      <option value="adaptive">Auto-theme</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </div>
 
-          <!-- Prominent One-Click Action Card -->
-          <div class="ctp-card icons-hero-card">
-            <div class="icons-hero-main">
-              <div class="icons-hero-copy">
-                <h3 class="card-title">All 656 Catppuccin File &amp; Folder Icons</h3>
-                <p class="card-desc">
-                  Enable every official icon across all 7 supported git hosts in a single click, or toggle individual platforms and self-hosted instances below.
-                </p>
+                  <div class="editor-field">
+                    <label class="editor-label" for="rule-flavor">Flavor</label>
+                    <select class="field-select" id="rule-flavor"></select>
+                  </div>
+
+                  <div class="editor-field">
+                    <label class="editor-label" for="rule-accent">Accent</label>
+                    <select class="field-select" id="rule-accent"></select>
+                  </div>
+                </div>
+
+                <div class="editor-field">
+                  <div class="editor-label-row">
+                    <label class="editor-label" for="rule-custom-css">Custom CSS</label>
+                    <span class="row-hint mono" id="rule-css-bytes">0 B / 64 KB</span>
+                  </div>
+                  <textarea
+                    class="field-textarea mono"
+                    id="rule-custom-css"
+                    rows="3"
+                    placeholder="/* Optional site-specific CSS using var(--ctp-accent) */"
+                  ></textarea>
+                </div>
+
+                <div class="rule-editor-footer">
+                  <label class="inline-switch-label">
+                    <span class="opt-switch">
+                      <input type="checkbox" id="rule-enabled" checked />
+                      <span class="opt-switch-track"></span>
+                    </span>
+                    <span>Enabled</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary btn-sm" id="rule-save-btn">
+                    Save rule
+                  </button>
+                </div>
+              </form>
+
+              <div class="setting-group" id="rules-group">
+                <div class="rules-list" id="rules-list"></div>
+                <div class="empty-row" id="rules-empty">
+                  No custom website rules yet.
+                </div>
               </div>
+            </div>
 
-              <div class="icons-hero-controls">
+            <!-- Built-In Site Themes (129 sites + 7TV overlay) -->
+            <div class="section-block">
+              <div class="section-head-row">
+                <div class="section-label-group">
+                  <h2 class="section-label">Built-in site themes</h2>
+                  <span class="section-meta mono" id="websites-count-meta">129 sites</span>
+                </div>
                 <button
                   type="button"
-                  class="ctp-btn ctp-btn-primary icons-enable-all-btn"
+                  class="link-btn"
+                  id="enable-all-adapters-btn"
+                  hidden
+                >
+                  Enable all
+                </button>
+              </div>
+
+              <div class="websites-toolbar">
+                <div class="search-wrap">
+                  <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                    <circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+                    <line x1="10.4" y1="10.4" x2="13.8" y2="13.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  </svg>
+                  <input
+                    type="search"
+                    class="field-input search-input"
+                    id="adapter-search"
+                    placeholder="Filter 129 websites…"
+                    aria-label="Filter built-in website themes"
+                  />
+                </div>
+                <select
+                  class="field-select category-select"
+                  id="adapter-category-select"
+                  aria-label="Filter websites by category"
+                ></select>
+              </div>
+
+              <div class="setting-group websites-group">
+                <div class="websites-list" id="adapters-grid"></div>
+                <div class="empty-row" id="adapters-empty" hidden>
+                  <span>No matching websites.</span>
+                  <button type="button" class="link-btn" id="clear-adapter-filter-btn">
+                    Clear filter
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW 3: FILE ICONS -->
+          <section
+            class="view-panel"
+            id="view-icons"
+            role="tabpanel"
+            aria-labelledby="tab-icons"
+            hidden
+          >
+            <header class="page-header page-header--split">
+              <h1 class="page-title">File Icons</h1>
+              <div class="header-actions">
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm"
                   id="enable-all-icons-btn"
                 >
-                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                    <path
-                      d="M3 8.4 6.3 11.7 13 4.6"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                  <span>Enable All Icons</span>
+                  Enable all
                 </button>
-
                 <button
                   type="button"
-                  class="ctp-btn ctp-btn-secondary"
+                  class="btn btn-ghost btn-sm"
                   id="disable-all-icons-btn"
                 >
-                  Disable All
+                  Disable all
                 </button>
-
                 <label
-                  class="ctp-switch"
-                  title="Master switch for Catppuccin File Explorer Icons"
-                  aria-label="Enable Catppuccin File Explorer Icons"
+                  class="opt-switch"
+                  title="Enable Catppuccin file explorer icons"
+                  aria-label="Enable Catppuccin file explorer icons"
                 >
                   <input type="checkbox" id="opt-icons-enabled" checked />
-                  <span class="ctp-switch-track"></span>
+                  <span class="opt-switch-track"></span>
                 </label>
               </div>
-            </div>
+            </header>
 
-            <!-- Live Flavor-Synced SVG Preview Strip -->
-            <div class="icons-preview-box">
-              <div class="icons-preview-bar">
-                <span class="icons-preview-heading">Live Icon Preview</span>
-                <span class="ctp-pill ctp-pill--accent mono" id="icons-preview-meta">
-                  Mocha · 656 icons
-                </span>
+            <!-- Quiet Compact Icon Preview Strip -->
+            <div class="section-block">
+              <h2 class="section-label">Preview</h2>
+              <div class="setting-group icons-preview-strip">
+                <div
+                  class="icons-preview-grid"
+                  id="icons-preview-grid"
+                  aria-label="Live file explorer icon preview"
+                ></div>
               </div>
-              <div
-                class="icons-preview-grid"
-                id="icons-preview-grid"
-                aria-label="Live flavor-synced Catppuccin file explorer icon preview"
-              ></div>
-            </div>
-          </div>
-
-          <!-- 7 Supported Platforms -->
-          <div class="ctp-card section-card">
-            <div class="section-card-head">
-              <div>
-                <h3 class="card-title">Supported Platforms</h3>
-                <p class="card-desc">
-                  Toggle Catppuccin file explorer icons per code hosting platform. Enabling any platform activates File Explorer Icons automatically.
-                </p>
-              </div>
-              <span class="ctp-pill mono" id="icons-providers-counter">7 / 7 enabled</span>
             </div>
 
-            <div class="providers-grid" id="icons-providers-grid"></div>
-          </div>
+            <!-- 7 Supported Platforms -->
+            <div class="section-block">
+              <h2 class="section-label">Platforms</h2>
+              <div class="setting-group" id="icons-providers-grid"></div>
+            </div>
 
-          <!-- Icon Behavior Options -->
-          <div class="ctp-card setting-card">
-            <h3 class="card-title">Icon Display Options</h3>
-
-            <div class="switch-list">
-              <div class="setting-row">
-                <div class="setting-info">
-                  <h4 class="setting-subtitle">Specific Folder Icons</h4>
-                  <p class="setting-desc">
-                    Use distinctive icons for common directories like <span class="mono">src/</span>, <span class="mono">.github/</span>, <span class="mono">tests/</span>, and <span class="mono">docs/</span> instead of the generic folder icon.
-                  </p>
+            <!-- Icon Options -->
+            <div class="section-block">
+              <h2 class="section-label">Options</h2>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-icons-specific-folders">Specific folder icons</label>
+                    <span class="row-hint">Distinct icons for src, .github, tests</span>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-icons-specific-folders" checked />
+                    <span class="opt-switch-track"></span>
+                  </label>
                 </div>
-                <label class="ctp-switch" aria-label="Enable specific folder icons">
-                  <input type="checkbox" id="opt-icons-specific-folders" checked />
-                  <span class="ctp-switch-track"></span>
-                </label>
-              </div>
 
-              <div class="card-divider"></div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <h4 class="setting-subtitle">Monochrome Icons</h4>
-                  <p class="setting-desc">
-                    Render all 656 icons in your active flavor's primary <span class="mono">text</span> tone for a calm, minimal look.
-                  </p>
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-icons-monochrome">Monochrome</label>
+                    <span class="row-hint">Use a single text color for all icons</span>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-icons-monochrome" />
+                    <span class="opt-switch-track"></span>
+                  </label>
                 </div>
-                <label class="ctp-switch" aria-label="Enable monochrome file explorer icons">
-                  <input type="checkbox" id="opt-icons-monochrome" />
-                  <span class="ctp-switch-track"></span>
-                </label>
-              </div>
-            </div>
-          </div>
 
-          <!-- Self-Hosted Custom Domains -->
-          <div class="ctp-card section-card">
-            <div>
-              <h3 class="card-title">Self-Hosted Git Domains</h3>
-              <p class="card-desc">
-                Add private GitHub Enterprise, self-hosted GitLab, Gitea, or Forgejo hostnames (e.g. <span class="mono">git.company.com</span>) to enable Catppuccin file explorer icons on your own instances.
-              </p>
-            </div>
-
-            <form class="custom-domain-form" id="icons-custom-domain-form">
-              <input
-                type="text"
-                class="ctp-input mono"
-                id="icons-custom-domain-input"
-                placeholder="e.g. git.company.com or forgejo.local"
-                aria-label="Self-hosted git hostname"
-                autocomplete="off"
-              />
-              <button type="submit" class="ctp-btn ctp-btn-primary" id="icons-add-domain-btn">
-                Add Domain
-              </button>
-            </form>
-            <span class="field-error" id="icons-custom-domain-error" hidden></span>
-
-            <div class="custom-domains-list" id="icons-custom-domains-list"></div>
-            <p class="card-desc custom-domains-empty" id="icons-custom-domains-empty">
-              No self-hosted domains added yet.
-            </p>
-          </div>
-        </section>
-
-        <!-- VIEW 4: ADAPTIVE ENGINE -->
-        <section
-          class="view-panel"
-          id="view-adaptive"
-          role="tabpanel"
-          aria-labelledby="tab-adaptive"
-          hidden
-        >
-          <header class="view-header">
-            <div>
-              <h2 class="view-title">Adaptive Engine</h2>
-              <p class="view-desc">
-                Fine-tune how Catppuccin themes arbitrary websites cleanly without destructive color inversion.
-              </p>
-            </div>
-            <span class="ctp-pill ctp-pill--adaptive">
-              <span class="ctp-pill-dot" aria-hidden="true"></span>
-              <span>Two-Tier Engine</span>
-            </span>
-          </header>
-
-          <!-- Architecture Explainer -->
-          <div class="ctp-card section-card architecture-card">
-            <h3 class="card-title">How the Two-Tier Architecture Works</h3>
-            <p class="card-desc">
-              Instead of slow, broken <span class="mono">filter: invert()</span> hacks or brittle class-hash userstyles, Catppuccin applies themes in two fast layers:
-            </p>
-
-            <div class="tier-grid">
-              <div class="tier-step">
-                <span class="tier-num mono">Tier 1</span>
-                <h4 class="tier-title">Curated Upstream &amp; Custom Styles</h4>
-                <p class="tier-desc">
-                  For <span id="adaptive-tier1-count">129 curated sites</span>, Catppuccin serves exact compiled upstream <span class="mono">catppuccin/userstyles</span> plus custom adapters with an instant zero-FOUC backdrop at <span class="mono">document_start</span>.
-                </p>
-              </div>
-
-              <div class="tier-step">
-                <span class="tier-num mono">Tier 2A</span>
-                <h4 class="tier-title">Instant Semantic Base</h4>
-                <p class="tier-desc">
-                  On every other site, a lightweight semantic stylesheet maps landmarks, typography, inputs, tables, and code blocks immediately before first paint.
-                </p>
-              </div>
-
-              <div class="tier-step">
-                <span class="tier-num mono">Tier 2B</span>
-                <h4 class="tier-title">Idle Color Harmonizer</h4>
-                <p class="tier-desc">
-                  An incremental <span class="mono">&le; 4 ms</span> idle harmonizer maps neutral surfaces to Catppuccin tiers while preserving saturated brand accents and media.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Adaptive Engine Controls -->
-          <div class="adaptive-cards">
-            <div class="ctp-card setting-card">
-              <div class="setting-row">
-                <div class="setting-info">
-                  <h3 class="setting-title">Universal Adaptive Fallback</h3>
-                  <p class="setting-desc">
-                    Automatically theme websites outside the curated catalog. Disable this if you only want Catppuccin on curated sites (or domains explicitly set to Adaptive).
-                  </p>
+                <div class="setting-row setting-row--stack">
+                  <div class="row-top-split">
+                    <div class="row-copy">
+                      <label class="row-label" for="icons-custom-domain-input">Self-hosted domains</label>
+                      <span class="row-hint">Private GitHub, GitLab, Gitea, or Forgejo hosts</span>
+                    </div>
+                    <form class="domain-add-form" id="icons-custom-domain-form">
+                      <input
+                        type="text"
+                        class="field-input field-input--sm mono domain-input"
+                        id="icons-custom-domain-input"
+                        placeholder="git.company.com"
+                        autocomplete="off"
+                      />
+                      <button type="submit" class="btn btn-secondary btn-sm" id="icons-add-domain-btn">
+                        Add
+                      </button>
+                    </form>
+                  </div>
+                  <span class="field-error" id="icons-custom-domain-error" hidden></span>
+                  <div class="domain-chips" id="icons-custom-domains-list"></div>
                 </div>
-                <label class="ctp-switch" aria-label="Toggle universal adaptive fallback">
-                  <input type="checkbox" id="opt-adaptive-fallback" checked />
-                  <span class="ctp-switch-track"></span>
-                </label>
               </div>
             </div>
+          </section>
 
-            <div class="ctp-card setting-card">
-              <div class="setting-row">
-                <div class="setting-info">
-                  <h3 class="setting-title">WCAG Contrast Boost</h3>
-                  <p class="setting-desc">
-                    Actively checks computed foreground-to-surface contrast ratios during adaptive harmonization and upgrades low-contrast text to crisp WCAG AA Catppuccin text tokens.
-                  </p>
+          <!-- VIEW 4: ADVANCED -->
+          <section
+            class="view-panel"
+            id="view-advanced"
+            role="tabpanel"
+            aria-labelledby="tab-advanced"
+            hidden
+          >
+            <header class="page-header">
+              <h1 class="page-title">Advanced</h1>
+            </header>
+
+            <!-- Other Websites -->
+            <div class="section-block">
+              <h2 class="section-label">Other websites</h2>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-adaptive-fallback">Auto-theme other websites</label>
+                    <span class="row-hint">Style websites without a built-in theme</span>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-adaptive-fallback" checked />
+                    <span class="opt-switch-track"></span>
+                  </label>
                 </div>
-                <label class="ctp-switch" aria-label="Toggle WCAG contrast boost">
-                  <input type="checkbox" id="opt-contrast-boost" checked />
-                  <span class="ctp-switch-track"></span>
-                </label>
-              </div>
-            </div>
 
-            <div class="ctp-card setting-card">
-              <div class="setting-row">
-                <div class="setting-info">
-                  <h3 class="setting-title">Media &amp; SVG Preservation</h3>
-                  <p class="setting-desc">
-                    Strictly isolates photos, video players, canvases, iframes, and inline SVG illustrations (<span class="mono">img</span>, <span class="mono">video</span>, <span class="mono">canvas</span>, <span class="mono">picture</span>, <span class="mono">svg</span>) so colors are never warped or inverted.
-                  </p>
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-contrast-boost">Boost text contrast</label>
+                    <span class="row-hint">Improve legibility on auto-themed sites</span>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-contrast-boost" checked />
+                    <span class="opt-switch-track"></span>
+                  </label>
                 </div>
-                <label class="ctp-switch" aria-label="Toggle media and SVG preservation">
-                  <input type="checkbox" id="opt-preserve-media" checked />
-                  <span class="ctp-switch-track"></span>
-                </label>
-              </div>
-            </div>
-          </div>
 
-          <!-- Engine Mode Legend -->
-          <div class="ctp-card section-card">
-            <h3 class="card-title">Per-Site Engine Modes</h3>
-            <div class="mode-legend-grid">
-              <div class="mode-legend-item">
-                <span class="ctp-pill ctp-pill--accent">Auto</span>
-                <p>Uses a curated adapter when available, otherwise falls back to the Adaptive Engine.</p>
-              </div>
-              <div class="mode-legend-item">
-                <span class="ctp-pill ctp-pill--curated">Curated</span>
-                <p>Runs only the built-in curated adapter for the site (no adaptive fallback).</p>
-              </div>
-              <div class="mode-legend-item">
-                <span class="ctp-pill ctp-pill--adaptive">Adaptive</span>
-                <p>Forces the Universal Adaptive Engine even if a curated adapter exists.</p>
-              </div>
-              <div class="mode-legend-item">
-                <span class="ctp-pill ctp-pill--off">Off</span>
-                <p>Leaves the website completely untouched and removes all injected styles.</p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- VIEW 4: BACKUP & ABOUT -->
-        <section
-          class="view-panel"
-          id="view-backup"
-          role="tabpanel"
-          aria-labelledby="tab-backup"
-          hidden
-        >
-          <header class="view-header">
-            <div>
-              <h2 class="view-title">Backup &amp; About</h2>
-              <p class="view-desc">
-                Export or import your Catppuccin settings, reset defaults, or review keyboard shortcuts and cross-browser details.
-              </p>
-            </div>
-          </header>
-
-          <div class="backup-grid">
-            <!-- Export JSON -->
-            <div class="ctp-card section-card">
-              <h3 class="card-title">Export Settings</h3>
-              <p class="card-desc">
-                Save a portable versioned JSON backup of your flavor, accent, display preferences, adapter states, and per-site rules.
-              </p>
-              <div class="button-row">
-                <button type="button" class="ctp-btn ctp-btn-primary" id="export-copy-btn">
-                  Copy JSON
-                </button>
-                <button type="button" class="ctp-btn ctp-btn-secondary" id="export-download-btn">
-                  Download .json
-                </button>
-              </div>
-              <textarea
-                class="ctp-textarea export-preview"
-                id="export-json-preview"
-                rows="7"
-                readonly
-                aria-label="Exported settings JSON preview"
-              ></textarea>
-            </div>
-
-            <!-- Import JSON -->
-            <div class="ctp-card section-card">
-              <h3 class="card-title">Import Settings</h3>
-              <p class="card-desc">
-                Upload a saved <span class="mono">.json</span> backup file or paste JSON below. Invalid schemas and malformed hostnames are safely rejected.
-              </p>
-
-              <div class="button-row">
-                <label class="ctp-btn ctp-btn-secondary file-upload-btn" for="import-file-input">
-                  Choose .json File
-                </label>
-                <input
-                  type="file"
-                  id="import-file-input"
-                  class="sr-only"
-                  accept=".json,application/json"
-                />
-                <button type="button" class="ctp-btn ctp-btn-primary" id="import-apply-btn">
-                  Import JSON
-                </button>
-              </div>
-
-              <textarea
-                class="ctp-textarea"
-                id="import-json-input"
-                rows="7"
-                placeholder='Paste exported JSON here (e.g. { "schema": "catppuccin-web-theme-settings", "settings": { ... } })'
-                aria-label="Paste settings JSON to import"
-              ></textarea>
-
-              <p class="import-feedback" id="import-feedback" hidden></p>
-            </div>
-          </div>
-
-          <!-- Reset to Defaults -->
-          <div class="ctp-card section-card reset-card">
-            <div class="setting-row">
-              <div class="setting-info">
-                <h3 class="card-title">Reset to Defaults</h3>
-                <p class="card-desc">
-                  Restores default Mocha + Mauve settings, re-enables all curated styles and file explorer icons, and clears per-site rules.
-                </p>
-              </div>
-              <div class="reset-actions">
-                <button type="button" class="ctp-btn ctp-btn-danger" id="reset-defaults-btn">
-                  Reset Defaults
-                </button>
-                <button type="button" class="ctp-btn ctp-btn-ghost" id="reset-cancel-btn" hidden>
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Keyboard Shortcuts & Browser Notes -->
-          <div class="ctp-card section-card">
-            <h3 class="card-title">Keyboard Shortcuts &amp; Browser Notes</h3>
-            <div class="about-grid">
-              <div class="about-block">
-                <h4 class="setting-subtitle">Default Shortcut</h4>
-                <div class="shortcut-row">
-                  <kbd class="ctp-kbd">Alt+Shift+C</kbd>
-                  <span>Toggle Catppuccin theme for the active website</span>
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <label class="row-label" for="opt-preserve-media">Keep images &amp; graphics untouched</label>
+                    <span class="row-hint">Never invert photos, video, or SVGs</span>
+                  </div>
+                  <label class="opt-switch">
+                    <input type="checkbox" id="opt-preserve-media" checked />
+                    <span class="opt-switch-track"></span>
+                  </label>
                 </div>
-                <p class="card-desc">
-                  Customize shortcuts in Chrome via <span class="mono">chrome://extensions/shortcuts</span> or in Firefox via <span class="mono">about:addons</span> &rarr; Gear icon &rarr; Manage Extension Shortcuts.
-                </p>
-              </div>
-
-              <div class="about-block">
-                <h4 class="setting-subtitle">Privacy &amp; Architecture</h4>
-                <ul class="about-list">
-                  <li><strong>Zero external network calls:</strong> 100% local CSS &amp; palette assets, zero telemetry or analytics.</li>
-                  <li><strong>Cross-browser MV3:</strong> Native builds for Chrome MV3 and Firefox 109+ MV3 with CSP-safe fallback injection.</li>
-                  <li><strong>Official Catppuccin Palette v1.7+:</strong> All 4 flavors &times; 26 colors with WCAG 2.1 contrast calculation.</li>
-                  <li><strong>File Explorer Icons Attribution (MIT):</strong> 656 icons &amp; 2,372 associations from <span class="mono">catppuccin/web-file-explorer-icons</span> (v1.7.1) &amp; <span class="mono">catppuccin/vscode-icons</span> (v1.26.0).</li>
-                </ul>
               </div>
             </div>
-          </div>
-        </section>
+
+            <!-- Data -->
+            <div class="section-block">
+              <h2 class="section-label">Data</h2>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <span class="row-label">Export settings</span>
+                  </div>
+                  <div class="row-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" id="export-copy-btn">
+                      Copy
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="export-download-btn">
+                      Download JSON
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row setting-row--stack">
+                  <div class="row-top-split">
+                    <div class="row-copy">
+                      <span class="row-label">Import settings</span>
+                    </div>
+                    <div class="row-actions">
+                      <label class="btn btn-secondary btn-sm file-btn" for="import-file-input">
+                        Upload file
+                      </label>
+                      <input
+                        type="file"
+                        id="import-file-input"
+                        class="sr-only"
+                        accept=".json,application/json"
+                      />
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        id="import-toggle-paste-btn"
+                        aria-expanded="false"
+                        aria-controls="import-paste-panel"
+                      >
+                        Paste JSON
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="import-paste-panel" id="import-paste-panel" hidden>
+                    <textarea
+                      class="field-textarea mono"
+                      id="import-json-input"
+                      rows="5"
+                      placeholder="Paste exported JSON…"
+                      aria-label="Paste settings JSON"
+                    ></textarea>
+                    <div class="import-paste-actions">
+                      <span class="import-feedback" id="import-feedback" hidden></span>
+                      <button type="button" class="btn btn-primary btn-sm" id="import-apply-btn">
+                        Import
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div class="row-copy">
+                    <span class="row-label">Reset settings</span>
+                    <span class="row-hint">Restore default theme, icons, and rules</span>
+                  </div>
+                  <div class="row-actions">
+                    <button type="button" class="btn btn-ghost btn-sm" id="reset-cancel-btn" hidden>
+                      Cancel
+                    </button>
+                    <button type="button" class="btn btn-danger-quiet btn-sm" id="reset-defaults-btn">
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Quiet Colophon -->
+            <footer class="colophon">
+              <span>Catppuccin Web Theme <span class="mono" id="colophon-version">v1.0.0</span></span>
+              <span class="colophon-sep" aria-hidden="true">·</span>
+              <span>Toggle site: <kbd class="colophon-kbd">Alt+Shift+C</kbd></span>
+              <span class="colophon-sep" aria-hidden="true">·</span>
+              <span>Themes from catppuccin/userstyles &amp; catppuccin/web-file-explorer-icons (MIT)</span>
+            </footer>
+          </section>
+        </div>
       </main>
     </div>
 
-    <!-- Live Toast Notification -->
+    <!-- Subtle Toast Feedback -->
     <div class="ctp-toast" id="options-toast" role="status" aria-live="polite">
       <span class="ctp-toast-dot" aria-hidden="true"></span>
       <span id="options-toast-text"></span>
