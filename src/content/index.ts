@@ -1,20 +1,24 @@
 /**
  * Content Script Bootstrap & Catppuccin Theme Engine Orchestrator (`run_at: "document_start"`).
  *
- * Responsibilities:
- * - Kicks off `loadSettings()` immediately at top-level evaluation for zero-FOUC paint.
- * - Matches `location.href` against all 130 curated entries (127 upstream `catppuccin/userstyles`
- *   including YouTube PR #2341 + `seventv-twitch` overlay + 2 custom adapters `discord`/`gitlab`).
- * - For upstream curated styles: stamps an instant zero-FOUC root backdrop synchronously,
- *   fetches exact compiled CSS via `GET_STYLE_CSS` from `background.js` (with `applyGeneration`
- *   race protection), and injects pure upstream CSS (+ optional per-site `customCss`) with
- *   automatic CSP fallback.
- * - For custom inline adapters (`discord`, `gitlab`): renders synchronously at `document_start`.
- * - Runs Adaptive Universal Engine ONLY in the top frame (`window === window.top`), never
- *   inside arbitrary third-party iframes; curated styles run in iframes when section rules match.
- * - Handles `GET_TAB_DIAGNOSTICS`, `REAPPLY_THEME`, and `GET_ADAPTERS` runtime messages
- *   (subframes reapply silently without hijacking top-frame tab diagnostics).
- * - Exports a fully injectable, testable `ContentThemeController` API.
+ * Zero-Flash Navigation Architecture:
+ * 1. T = 0.0ms (Pre-JS): Browser-native MV3 `prepaint/*.css` registered by `background.js`
+ *    paints `:root` in Catppuccin `base` before JS even starts.
+ * 2. T = 0.1ms (Sync `document_start`): `primeFromFastCache()` reads `__ctp_fast_cache_v1`
+ *    synchronously from `sessionStorage`/`localStorage` BEFORE any `await`:
+ *    - Warm enabled hit: synchronously mounts the FULL compiled CSS into `#ctp-ext-style`
+ *      and skips `GET_STYLE_CSS` completely (0 Service Worker wake, 0 DOM rewrite, 0 flash)
+ *      when resolved settings match the cache signature.
+ *    - Cached disabled hit: synchronously stamps `data-ctp-disabled="1"` to suppress
+ *      `prepaint/*.css` immediately with zero dark flash on excluded sites.
+ *    - Cold cache miss: stamps `data-ctp-pending="1"` (strict 150ms failsafe timer) +
+ *      expanded `buildInstantBackdropCss` while `GET_STYLE_CSS` fetches, clearing pending
+ *      the instant full CSS injects and populating the cache for subsequent clicks.
+ * 3. Instant 0ms cascade & SPA recovery: `StyleInjector` re-asserts `<head>` ordering in
+ *    0ms microtasks; `PageEnvironmentObserver` hooks `turbo:before-render`/`turbo:render`/
+ *    `turbo:load`/`yt-navigate-start`/`yt-navigate-finish`/`popstate` for pre-paint recovery.
+ * 4. Top-frame & iframe safety: Adaptive Engine & File Explorer Icons run ONLY in the top
+ *    frame (`window === window.top`); curated styles run in iframes when section rules match.
  */
 
 import {
@@ -25,6 +29,7 @@ import {
 } from '../adapters/index';
 import { isExtensionContext } from '../shared/browser-api';
 import { createDefaultSettings } from '../shared/defaults';
+import { matchFileExplorerProvider } from '../shared/file-icons';
 import {
   onRuntimeMessage,
   requestStyleCss,
@@ -32,6 +37,7 @@ import {
 } from '../shared/messaging';
 import { getFlavorPalette } from '../shared/palette';
 import {
+  findMatchingSiteRule,
   loadSettings,
   migrateSettings,
   normalizeHostname,
@@ -58,6 +64,18 @@ import {
   composeThemeCss,
   composeUpstreamThemeCss,
 } from './base-css';
+import {
+  buildFastCacheSignature,
+  computeUrlBucket,
+  hashCustomCss,
+  readFastThemeCache,
+  writeFastThemeCache,
+  type FastThemeCacheEntry,
+} from './fast-cache';
+import {
+  FileExplorerIconsEngine,
+  type FileIconsPackFetcher,
+} from './file-explorer-icons';
 import {
   StyleInjector,
   type FallbackTransport,
@@ -91,12 +109,46 @@ export {
   getCssByteSize,
 } from './base-css';
 export {
+  buildFastCacheSignature,
+  clearFastThemeCache,
+  computeUrlBucket,
+  FAST_CACHE_KEY,
+  FAST_CACHE_MAX_BYTES,
+  FAST_CACHE_TTL_MS,
+  FAST_CACHE_VERSION,
+  hashCustomCss,
+  readFastThemeCache,
+  writeFastThemeCache,
+  type FastCacheSignatureFields,
+  type FastThemeCacheEntry,
+} from './fast-cache';
+export {
+  buildIconVariableRule,
+  buildPlatformIconCss,
+  FILE_ICONS_ATTR,
+  FILE_ICONS_OPEN_ATTR,
+  FILE_ICONS_STYLE_ID,
+  FileExplorerIconsEngine,
+  getReplacementsForProvider,
+  ICON_CSS_VAR,
+  OPEN_ICON_CSS_VAR,
+  PROVIDER_REPLACEMENTS,
+  resetFileIconsPackCache,
+  type FileExplorerIconsEngineOptions,
+  type FileExplorerIconsSyncParams,
+  type FileIconsPackFetcher,
+  type ReplacementSelectorSet,
+} from './file-explorer-icons';
+export {
   detectPageNonce,
   isStyleBlockedByCsp,
+  PENDING_FAILSAFE_MS,
   ROOT_ATTR_ACCENT,
   ROOT_ATTR_DARK,
+  ROOT_ATTR_DISABLED,
   ROOT_ATTR_ENGINE,
   ROOT_ATTR_FLAVOR,
+  ROOT_ATTR_PENDING,
   STYLE_ELEMENT_ID,
   STYLE_MANAGED_ATTR,
   StyleInjector,
@@ -122,8 +174,8 @@ export interface StyleCssRequestParams {
 
 /**
  * Safely detect whether the current window is the top-level browsing context.
- * Adaptive theming runs ONLY in the top frame (`window === window.top`), never
- * inside arbitrary third-party iframes.
+ * Adaptive theming and File Explorer Icons run ONLY in the top frame (`window === window.top`),
+ * never inside arbitrary third-party iframes.
  */
 export function isTopFrame(win?: Window): boolean {
   const target = win ?? (typeof window !== 'undefined' ? window : undefined);
@@ -226,12 +278,14 @@ export interface ContentControllerOptions {
   readonly fetchStyleCssFn?: (
     params: StyleCssRequestParams,
   ) => Promise<ExtResponseFor<'GET_STYLE_CSS'>>;
+  readonly fetchFileIconsPackFn?: FileIconsPackFetcher;
   readonly renderAdapterCssFn?: (
     adapter: SiteAdapter,
     ctx: AdapterRenderContext,
   ) => string;
   readonly getAdaptersMetadataFn?: () => readonly SiteAdapterMetadata[];
   readonly fallbackTransport?: FallbackTransport;
+  readonly disableFastCache?: boolean;
   readonly disableObservers?: boolean;
   readonly disableOrderGuard?: boolean;
   readonly sliceBudgetMs?: number;
@@ -294,10 +348,12 @@ export class ContentThemeController {
     ctx: AdapterRenderContext,
   ) => string;
   private readonly getAdaptersMetadataFn: () => readonly SiteAdapterMetadata[];
+  private readonly disableFastCache: boolean;
   private readonly disableObservers: boolean;
 
   private readonly injector: StyleInjector;
   private readonly adaptive: AdaptiveHarmonizer;
+  private readonly fileIcons: FileExplorerIconsEngine;
   private readonly observer: PageEnvironmentObserver;
 
   private started = false;
@@ -314,6 +370,10 @@ export class ContentThemeController {
   private applyGeneration = 0;
   private upstreamMountedKey: string | null = null;
   private pendingApplyPromise: Promise<PageDiagnostics> | null = null;
+
+  private primedEntry: FastThemeCacheEntry | null = null;
+  private primedSignature: string | null = null;
+  private lastWrittenCacheKey = '';
 
   private unsubSettings: (() => void) | null = null;
   private unsubMessages: (() => void) | null = null;
@@ -339,6 +399,7 @@ export class ContentThemeController {
     this.renderAdapterCssFn = options.renderAdapterCssFn ?? renderAdapterCss;
     this.getAdaptersMetadataFn =
       options.getAdaptersMetadataFn ?? (() => ADAPTER_METADATA);
+    this.disableFastCache = Boolean(options.disableFastCache);
     this.disableObservers = Boolean(options.disableObservers);
 
     this.injector = new StyleInjector({
@@ -353,6 +414,16 @@ export class ContentThemeController {
       sliceBudgetMs: options.sliceBudgetMs,
     });
 
+    this.fileIcons = new FileExplorerIconsEngine({
+      doc: this.doc,
+      win: this.win,
+      fetchPackFn: options.fetchFileIconsPackFn,
+      disableObserver: this.disableObservers,
+      onCspFallbackCss: (css) => {
+        this.injector.setSupplementaryFallbackCss(css);
+      },
+    });
+
     this.observer = new PageEnvironmentObserver(
       {
         onSystemThemeChange: (prefersDark) => {
@@ -360,6 +431,9 @@ export class ContentThemeController {
         },
         onHydrationCheck: () => {
           this.handleHydrationCheck();
+        },
+        onImmediateIntegrityCheck: () => {
+          this.handleImmediateIntegrityCheck();
         },
       },
       { doc: this.doc, win: this.win },
@@ -370,9 +444,64 @@ export class ContentThemeController {
   }
 
   /**
-   * Start the controller: attach runtime listeners & observers and apply initial settings.
-   * Pass an already-in-flight `loadSettings()` promise from top-level `document_start`
-   * to achieve minimum possible first-paint latency.
+   * Synchronously mount the cached full stylesheet (or `data-ctp-disabled="1"`)
+   * from `sessionStorage`/`localStorage` at T = 0.1ms BEFORE any `await` or body parse.
+   */
+  public primeFromFastCache(): FastThemeCacheEntry | null {
+    if (this.disableFastCache || this.destroyed) {
+      return null;
+    }
+
+    const startMs = nowMs();
+    const url = this.getCurrentUrl();
+    const hostname = this.getCurrentHostname(url);
+    const cached = readFastThemeCache(this.win, url, hostname);
+    if (!cached) {
+      return null;
+    }
+
+    if (!cached.enabled) {
+      this.injector.setDisabled(true);
+      this.activeEngine = 'off';
+      this.activeAdapter = null;
+      this.matchedStyleIds = [];
+      this.primedEntry = cached;
+      this.primedSignature = buildFastCacheSignature(cached);
+      return cached;
+    }
+
+    if (!cached.css.trim() || cached.engine === 'off') {
+      return null;
+    }
+
+    if (cached.engine === 'adaptive' && !this.topFrame) {
+      return null;
+    }
+
+    this.injector.setDisabled(false);
+    this.injector.setPending(false);
+    this.injector.applyCss(cached.css, {
+      flavor: cached.flavor,
+      accent: cached.accent,
+      engine: cached.engine,
+      isDark: cached.isDark,
+    });
+
+    this.activeEngine = cached.engine;
+    this.matchedStyleIds = [...cached.styleIds];
+    this.upstreamMountedKey =
+      cached.engine === 'curated' && cached.styleIds.length > 0
+        ? cached.styleIds.join(',')
+        : null;
+    this.primedEntry = cached;
+    this.primedSignature = buildFastCacheSignature(cached);
+    this.lastInjectionMs = roundMs(nowMs() - startMs);
+    return cached;
+  }
+
+  /**
+   * Start the controller: synchronously prime from fast-cache at T = 0.1ms,
+   * attach runtime listeners & observers, and reconcile against authoritative settings.
    */
   public async start(
     initialSettingsPromise?: Promise<ExtensionSettings>,
@@ -383,6 +512,9 @@ export class ContentThemeController {
 
     if (!this.started) {
       this.started = true;
+
+      // Synchronous 0.1ms full-CSS mount BEFORE awaiting storage.local!
+      this.primeFromFastCache();
 
       this.unsubMessages = this.onMessageFn((message) =>
         this.handleMessage(message),
@@ -412,16 +544,13 @@ export class ContentThemeController {
     }
 
     this.applySettings(settings);
-    if (this.pendingApplyPromise) {
-      return this.pendingApplyPromise;
-    }
-    return this.getDiagnostics();
+    return this.flushPendingApply();
   }
 
   /**
-   * Resolve config, match curated styles (128 upstream + 2 custom) or adaptive engine,
-   * stamp zero-FOUC styles synchronously, and initiate race-safe `GET_STYLE_CSS` fetch
-   * when an upstream compiled bundle matches.
+   * Resolve config, check warm fast-cache signature (skipping `GET_STYLE_CSS` IPC when
+   * unchanged), match curated styles (128 upstream + 2 custom) or adaptive engine,
+   * sync File Explorer Icons, and persist updated CSS to fast-cache for instant next-link paint.
    */
   public applySettings(rawSettings: ExtensionSettings): PageDiagnostics {
     const startMs = nowMs();
@@ -442,6 +571,23 @@ export class ContentThemeController {
     );
     this.currentConfig = effectiveConfig;
 
+    // Sync File Explorer Icons (top-frame only, zero IPC unless enabled & matched on host)
+    const matchedSiteRule = findMatchingSiteRule(settings.siteRules, hostname);
+    const siteToggleEnabled = matchedSiteRule
+      ? matchedSiteRule.rule.enabled
+      : true;
+    const fileIconsProvider =
+      this.topFrame && settings.globalEnabled && siteToggleEnabled
+        ? matchFileExplorerProvider(hostname, effectiveConfig.fileExplorerIcons)
+        : null;
+
+    this.fileIcons.sync({
+      provider: fileIconsProvider,
+      flavor: effectiveConfig.flavor,
+      specificFolders: effectiveConfig.fileExplorerIcons.specificFolders,
+      monochrome: effectiveConfig.fileExplorerIcons.monochrome,
+    });
+
     const matched =
       effectiveConfig.enabled && effectiveConfig.mode !== 'adaptive'
         ? this.matchCuratedStyles(url, hostname, effectiveConfig.disabledAdapters)
@@ -453,9 +599,72 @@ export class ContentThemeController {
       this.topFrame,
     );
 
+    const styleIds = activeEngine === 'curated' ? matched.all.map((m) => m.id) : [];
+    const urlBucket = computeUrlBucket(url);
+    const customCssHash = hashCustomCss(effectiveConfig.customCss);
+    const expectedSignature = buildFastCacheSignature({
+      enabled: activeEngine !== 'off',
+      flavor: effectiveConfig.flavor,
+      accent: effectiveConfig.accent,
+      oledCrust: effectiveConfig.oledCrust,
+      engine: activeEngine,
+      styleIds,
+      urlBucket,
+      customCssHash,
+    });
+
+    // Consume synchronously primed fast-cache state once on reconciliation
+    const primedSig = this.primedSignature;
+    const primedEntry = this.primedEntry;
+    this.primedSignature = null;
+    this.primedEntry = null;
+
     this.activeEngine = activeEngine;
     this.activeAdapter = adapter;
+    this.matchedStyleIds = styleIds;
 
+    // --- WARM FAST-CACHE HIT (0 GET_STYLE_CSS IPC, 0 Service Worker wake, 0 DOM rewrite!) ---
+    if (
+      !this.disableFastCache &&
+      primedSig !== null &&
+      primedEntry !== null &&
+      primedSig === expectedSignature
+    ) {
+      if (activeEngine === 'off') {
+        this.upstreamMountedKey = null;
+        if (this.adaptive.isActive()) {
+          this.adaptive.teardown();
+        }
+        this.injector.setDisabled(true);
+        return this.getDiagnostics();
+      }
+
+      this.injector.setDisabled(false);
+      this.injector.setPending(false);
+      this.injector.ensureIntact();
+
+      if (activeEngine === 'adaptive') {
+        const palette = getFlavorPalette(
+          effectiveConfig.flavor,
+          effectiveConfig.oledCrust,
+        );
+        if (this.adaptive.isActive()) {
+          this.adaptive.update(effectiveConfig, palette);
+        } else {
+          this.adaptive.start(effectiveConfig, palette);
+        }
+      } else {
+        if (this.adaptive.isActive()) {
+          this.adaptive.teardown();
+        }
+        this.upstreamMountedKey =
+          matched.upstreamIds.length > 0 ? matched.upstreamIds.join(',') : null;
+      }
+
+      return this.getDiagnostics();
+    }
+
+    // --- OFF / DISABLED ---
     if (activeEngine === 'off') {
       this.matchedStyleIds = [];
       this.upstreamMountedKey = null;
@@ -463,17 +672,32 @@ export class ContentThemeController {
         this.adaptive.teardown();
       }
       this.injector.teardown();
+      this.injector.setDisabled(true);
+      this.persistFastCache({
+        hostname,
+        enabled: false,
+        config: effectiveConfig,
+        engine: 'off',
+        styleIds: [],
+        urlBucket,
+        customCssHash,
+        css: '',
+      });
       this.lastInjectionMs = roundMs(nowMs() - startMs);
       return this.getDiagnostics();
     }
 
+    this.injector.setDisabled(false);
+
+    // --- ADAPTIVE ENGINE ---
     if (activeEngine === 'adaptive') {
       this.matchedStyleIds = [];
       this.upstreamMountedKey = null;
-      return this.activateAdaptive(effectiveConfig, startMs);
+      this.injector.setPending(false);
+      return this.activateAdaptive(effectiveConfig, startMs, urlBucket, customCssHash);
     }
 
-    // --- Curated Engine ---
+    // --- CURATED ENGINE ---
     if (this.adaptive.isActive()) {
       this.adaptive.teardown();
     }
@@ -485,20 +709,23 @@ export class ContentThemeController {
       isDark: effectiveConfig.isDark,
     };
 
-    const styleIds = matched.all.map((m) => m.id);
-    this.matchedStyleIds = styleIds;
-
     // Path A: Upstream compiled bundle(s) lazy-loaded via background `GET_STYLE_CSS`
     if (matched.upstreamIds.length > 0) {
       const upstreamKey = matched.upstreamIds.join(',');
+      const alreadyHasStyledCss =
+        this.upstreamMountedKey === upstreamKey ||
+        Boolean(primedEntry?.enabled && primedEntry.css.trim().length > 0);
 
-      // On first paint or site transition, stamp instant zero-FOUC root backdrop
-      // synchronously; on live flavor/accent hot-swap for the same site, preserve the
-      // currently mounted stylesheet during the ~1-2ms IPC so there is zero unstyled flash.
-      if (this.upstreamMountedKey !== upstreamKey) {
+      // Cold cache: shield body with `data-ctp-pending="1"` (strict 150ms failsafe) +
+      // expanded backdrop CSS until full CSS arrives.
+      // Warm hot-swap (same site or stale fast cache): preserve currently mounted CSS
+      // during the ~2ms IPC so there is zero unstyled flash.
+      if (!alreadyHasStyledCss) {
+        this.injector.setPending(true);
         const backdropCss = buildInstantBackdropCss(effectiveConfig);
         this.injector.applyCss(backdropCss, rootMeta);
       } else {
+        this.injector.setPending(false);
         this.injector.stampRootAttributes(rootMeta);
       }
 
@@ -506,8 +733,12 @@ export class ContentThemeController {
         generation,
         startMs,
         url,
+        hostname,
+        urlBucket,
+        customCssHash,
         upstreamKey,
         upstreamIds: matched.upstreamIds,
+        allStyleIds: styleIds,
         customAdapter: matched.customAdapter,
         effectiveConfig,
         settings,
@@ -520,6 +751,7 @@ export class ContentThemeController {
 
     // Path B: Custom inline adapter (`discord`, `gitlab`, or unit-test mock adapter)
     this.upstreamMountedKey = null;
+    this.injector.setPending(false);
     if (matched.customAdapter) {
       const palette = getFlavorPalette(
         effectiveConfig.flavor,
@@ -538,6 +770,16 @@ export class ContentThemeController {
       const engineCss = this.renderAdapterCssFn(matched.customAdapter, ctx);
       const fullCss = composeThemeCss(effectiveConfig, engineCss);
       this.injector.applyCss(fullCss, rootMeta);
+      this.persistFastCache({
+        hostname,
+        enabled: true,
+        config: effectiveConfig,
+        engine: 'curated',
+        styleIds,
+        urlBucket,
+        customCssHash,
+        css: fullCss,
+      });
       this.lastInjectionMs = roundMs(nowMs() - startMs);
       return this.getDiagnostics();
     }
@@ -547,13 +789,14 @@ export class ContentThemeController {
     this.activeAdapter = null;
     this.matchedStyleIds = [];
     this.injector.teardown();
+    this.injector.setDisabled(true);
     this.lastInjectionMs = roundMs(nowMs() - startMs);
     return this.getDiagnostics();
   }
 
   /**
    * Re-read latest settings (or apply provided settings) and return fresh diagnostics
-   * once any async upstream style fetch has completed.
+   * once any async upstream style or icon pack fetch has completed.
    */
   public async reapply(
     explicitSettings?: ExtensionSettings,
@@ -566,18 +809,22 @@ export class ContentThemeController {
       return this.getDiagnostics();
     }
     this.applySettings(targetSettings);
-    if (this.pendingApplyPromise) {
-      return this.pendingApplyPromise;
-    }
-    return this.getDiagnostics();
+    return this.flushPendingApply();
   }
 
   /**
-   * Await any in-flight async upstream `GET_STYLE_CSS` fetch (useful in tests & UI telemetry).
+   * Await any in-flight async upstream `GET_STYLE_CSS` or `GET_FILE_ICONS_PACK` fetches.
    */
   public async flushPendingApply(): Promise<PageDiagnostics> {
+    const tasks: Promise<unknown>[] = [];
     if (this.pendingApplyPromise) {
-      return this.pendingApplyPromise;
+      tasks.push(this.pendingApplyPromise);
+    }
+    if (this.fileIcons.hasPending()) {
+      tasks.push(this.fileIcons.flushPending());
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
     }
     return this.getDiagnostics();
   }
@@ -610,6 +857,8 @@ export class ContentThemeController {
         this.activeEngine === 'off' ? 0 : this.injector.getStyleBytes(),
       adaptiveNodesStyled:
         this.activeEngine === 'adaptive' ? this.adaptive.getStyledCount() : 0,
+      fileIconsCount: this.fileIcons.getStyledCount(),
+      fileIconsProvider: this.fileIcons.getActiveProvider(),
     };
   }
 
@@ -626,8 +875,8 @@ export class ContentThemeController {
         if (!this.topFrame) {
           return undefined;
         }
-        if (this.pendingApplyPromise) {
-          return this.pendingApplyPromise.then((diagnostics) => ({
+        if (this.pendingApplyPromise || this.fileIcons.hasPending()) {
+          return this.flushPendingApply().then((diagnostics) => ({
             ok: true as const,
             diagnostics,
           }));
@@ -662,21 +911,25 @@ export class ContentThemeController {
   }
 
   /**
-   * Remove all injected styles and adaptive attributes while keeping listeners attached.
+   * Remove all injected styles, file explorer icons, and adaptive attributes
+   * while keeping listeners attached.
    */
   public teardown(): void {
     this.applyGeneration++;
     this.pendingApplyPromise = null;
     this.upstreamMountedKey = null;
+    this.primedEntry = null;
+    this.primedSignature = null;
     this.activeEngine = 'off';
     this.activeAdapter = null;
     this.matchedStyleIds = [];
+    this.fileIcons.teardown();
     this.adaptive.teardown();
     this.injector.teardown();
   }
 
   /**
-   * Completely tear down styles, observers, and runtime subscriptions.
+   * Completely tear down styles, file explorer icons, observers, and runtime subscriptions.
    */
   public destroy(): void {
     if (this.destroyed) {
@@ -701,6 +954,10 @@ export class ContentThemeController {
     return this.adaptive.flushSync(maxElements);
   }
 
+  public rescanFileIconsSync(): number {
+    return this.fileIcons.rescanSync();
+  }
+
   public flushFallback(): Promise<void> {
     return this.injector.flushFallback();
   }
@@ -711,6 +968,10 @@ export class ContentThemeController {
 
   public getAdaptiveHarmonizer(): AdaptiveHarmonizer {
     return this.adaptive;
+  }
+
+  public getFileExplorerIcons(): FileExplorerIconsEngine {
+    return this.fileIcons;
   }
 
   public isInTopFrame(): boolean {
@@ -753,6 +1014,60 @@ export class ContentThemeController {
     return normalizeHostname(rawHost);
   }
 
+  private persistFastCache(params: {
+    readonly hostname: string;
+    readonly enabled: boolean;
+    readonly config: EffectiveSiteConfig;
+    readonly engine: ActiveEngine;
+    readonly styleIds: readonly string[];
+    readonly urlBucket: string;
+    readonly customCssHash: string;
+    readonly css: string;
+  }): void {
+    if (this.disableFastCache || !params.hostname) {
+      return;
+    }
+
+    const sig = buildFastCacheSignature({
+      enabled: params.enabled,
+      flavor: params.config.flavor,
+      accent: params.config.accent,
+      oledCrust: params.config.oledCrust,
+      engine: params.engine,
+      styleIds: params.styleIds,
+      urlBucket: params.urlBucket,
+      customCssHash: params.customCssHash,
+    });
+    const cacheKey = `${params.hostname}|${sig}|${params.css.length}`;
+    if (cacheKey === this.lastWrittenCacheKey) {
+      return;
+    }
+
+    const palette = getFlavorPalette(
+      params.config.flavor,
+      params.config.oledCrust,
+    );
+    const entry: FastThemeCacheEntry = {
+      v: 1,
+      hostname: params.hostname,
+      enabled: params.enabled,
+      flavor: params.config.flavor,
+      accent: params.config.accent,
+      oledCrust: params.config.oledCrust,
+      isDark: params.config.isDark,
+      baseBg: palette.colors.base.hex,
+      engine: params.engine,
+      styleIds: [...params.styleIds],
+      urlBucket: params.urlBucket,
+      customCssHash: params.customCssHash,
+      css: params.css,
+      savedAt: Date.now(),
+    };
+
+    writeFastThemeCache(this.win, entry);
+    this.lastWrittenCacheKey = cacheKey;
+  }
+
   private matchCuratedStyles(
     url: string,
     hostname: string,
@@ -790,6 +1105,8 @@ export class ContentThemeController {
   private activateAdaptive(
     effectiveConfig: EffectiveSiteConfig,
     startMs: number,
+    urlBucket: string,
+    customCssHash: string,
   ): PageDiagnostics {
     this.activeEngine = 'adaptive';
     this.activeAdapter = null;
@@ -810,6 +1127,17 @@ export class ContentThemeController {
       isDark: effectiveConfig.isDark,
     });
 
+    this.persistFastCache({
+      hostname: effectiveConfig.hostname,
+      enabled: true,
+      config: effectiveConfig,
+      engine: 'adaptive',
+      styleIds: [],
+      urlBucket,
+      customCssHash,
+      css: fullCss,
+    });
+
     this.lastInjectionMs = roundMs(nowMs() - startMs);
 
     if (this.adaptive.isActive()) {
@@ -825,8 +1153,12 @@ export class ContentThemeController {
     readonly generation: number;
     readonly startMs: number;
     readonly url: string;
+    readonly hostname: string;
+    readonly urlBucket: string;
+    readonly customCssHash: string;
     readonly upstreamKey: string;
     readonly upstreamIds: readonly string[];
+    readonly allStyleIds: readonly string[];
     readonly customAdapter: SiteAdapter | null;
     readonly effectiveConfig: EffectiveSiteConfig;
     readonly settings: ExtensionSettings;
@@ -836,8 +1168,12 @@ export class ContentThemeController {
       generation,
       startMs,
       url,
+      hostname,
+      urlBucket,
+      customCssHash,
       upstreamKey,
       upstreamIds,
+      allStyleIds,
       customAdapter,
       effectiveConfig,
       settings,
@@ -897,25 +1233,43 @@ export class ContentThemeController {
         }
 
         this.injector.applyCss(finalCss, rootMeta);
+        this.injector.setPending(false);
         this.upstreamMountedKey = upstreamKey;
+        this.persistFastCache({
+          hostname,
+          enabled: true,
+          config: effectiveConfig,
+          engine: 'curated',
+          styleIds: allStyleIds,
+          urlBucket,
+          customCssHash,
+          css: finalCss,
+        });
         this.lastInjectionMs = roundMs(nowMs() - startMs);
         return this.getDiagnostics();
       }
 
-      // No matching section CSS or fetch failure: never leave a bare backdrop stranded.
+      // No matching section CSS or fetch failure: ALWAYS release pending veil cleanly!
+      this.injector.setPending(false);
       this.upstreamMountedKey = null;
       if (
         this.topFrame &&
         effectiveConfig.mode === 'auto' &&
         effectiveConfig.adaptiveFallback
       ) {
-        return this.activateAdaptive(effectiveConfig, startMs);
+        return this.activateAdaptive(
+          effectiveConfig,
+          startMs,
+          urlBucket,
+          customCssHash,
+        );
       }
 
       this.activeEngine = 'off';
       this.activeAdapter = null;
       this.matchedStyleIds = [];
       this.injector.teardown();
+      this.injector.setDisabled(true);
       this.lastInjectionMs = roundMs(nowMs() - startMs);
       return this.getDiagnostics();
     } finally {
@@ -939,6 +1293,32 @@ export class ContentThemeController {
     }
   }
 
+  /**
+   * Immediate (0ms, pre-paint) integrity check triggered on SPA navigation events
+   * (`turbo:before-render`, `turbo:render`, `turbo:load`, `yt-navigate-start`,
+   * `yt-navigate-finish`, `popstate`) or root `data-ctp-*` attribute mutations.
+   */
+  private handleImmediateIntegrityCheck(): void {
+    if (this.destroyed) {
+      return;
+    }
+
+    const latestUrl = this.getCurrentUrl();
+    if (latestUrl && latestUrl !== this.lastUrl && this.currentSettings) {
+      this.applySettings(this.currentSettings);
+      return;
+    }
+
+    if (this.activeEngine !== 'off') {
+      this.injector.ensureIntact();
+    }
+
+    if (this.fileIcons.getActiveProvider() !== null) {
+      this.fileIcons.ensureIntact();
+      this.fileIcons.rescanSync();
+    }
+  }
+
   private handleHydrationCheck(): void {
     if (this.destroyed) {
       return;
@@ -949,6 +1329,10 @@ export class ContentThemeController {
     if (latestUrl && latestUrl !== this.lastUrl && this.currentSettings) {
       this.applySettings(this.currentSettings);
       return;
+    }
+
+    if (this.fileIcons.getActiveProvider() !== null) {
+      this.fileIcons.ensureIntact();
     }
 
     if (this.activeEngine === 'off') {
@@ -993,9 +1377,10 @@ function isThemeableBrowserDocument(): boolean {
 }
 
 if (isThemeableBrowserDocument() && isExtensionContext()) {
-  // Kick off storage.local.get synchronously at document_start evaluation time
-  // before constructing observers or waiting for DOM parsing.
+  // 1. Kick off storage.local.get at T = 0.0ms
   const initialSettingsPromise = loadSettings();
   const controller = createContentController();
+  // 2. controller.start() synchronously primes full cached CSS (or data-ctp-disabled="1")
+  //    at T = 0.1ms BEFORE awaiting initialSettingsPromise!
   void controller.start(initialSettingsPromise);
 }

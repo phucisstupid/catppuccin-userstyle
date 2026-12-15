@@ -720,7 +720,9 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     const backdrop = buildInstantBackdropCss(
       resolveEffectiveConfig(baseSettings, 'twitch.tv', true),
     );
-    expect(backdrop).toBe('html{background-color:#1e1e2e;color-scheme:dark;}');
+    expect(backdrop).toBe(
+      'html,body{background-color:#1e1e2e!important;color-scheme:dark!important;}html[data-ctp-pending="1"] body{opacity:0!important;}',
+    );
     const pureUpstream = composeUpstreamThemeCss('.upstream-root{color:#cdd6f4}', '.user{margin:0}');
     expect(pureUpstream).toBe('.upstream-root{color:#cdd6f4}\n.user{margin:0}');
     expect(pureUpstream).not.toContain('::-webkit-scrollbar');
@@ -751,7 +753,7 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     // Apply Mocha -> synchronously mounts instant backdrop BEFORE IPC settles
     controller.applySettings({ ...baseSettings, flavor: 'mocha', accent: 'mauve' });
     expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe(
-      'html{background-color:#1e1e2e;color-scheme:dark;}',
+      'html,body{background-color:#1e1e2e!important;color-scheme:dark!important;}html[data-ctp-pending="1"] body{opacity:0!important;}',
     );
     expect(requestedStyleIds[0]).toEqual(['twitch', 'seventv-twitch']);
 

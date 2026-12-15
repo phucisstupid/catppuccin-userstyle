@@ -16,8 +16,20 @@ import {
   MAX_CUSTOM_CSS_BYTES,
 } from '../../shared/defaults';
 import {
+  areAllFileExplorerProvidersEnabled,
+  cloneFileExplorerIconsConfig,
+  countEnabledFileExplorerProviders,
+  disableAllFileExplorerIcons,
+  enableAllFileExplorerIcons,
+  FILE_EXPLORER_PROVIDER_IDS,
+  FILE_EXPLORER_PROVIDERS,
+  renderFileIconSvg,
+  svgToDataUri,
+} from '../../shared/file-icons';
+import {
   requestAdapters,
   requestExportSettings,
+  requestFileIconsPack,
   requestImportSettings,
   requestSettings,
   requestUpdateSettings,
@@ -42,6 +54,8 @@ import type {
   AdapterCategory,
   EngineMode,
   ExtensionSettings,
+  FileExplorerIconsConfig,
+  FileIconsPack,
   FlavorId,
   SiteAdapterMetadata,
   SiteRule,
@@ -55,7 +69,7 @@ import {
   watchSystemColorScheme,
 } from '../shared/ui-theme';
 
-type ViewId = 'appearance' | 'sites' | 'adaptive' | 'backup';
+type ViewId = 'appearance' | 'sites' | 'icons' | 'adaptive' | 'backup';
 type SourceFilter = 'all' | 'upstream' | 'custom' | 'caveat' | 'disabled';
 
 const MAX_VISIBLE_HOST_CHIPS = 4;
@@ -63,9 +77,61 @@ const MAX_VISIBLE_HOST_CHIPS = 4;
 const VALID_VIEWS: ReadonlySet<ViewId> = new Set([
   'appearance',
   'sites',
+  'icons',
   'adaptive',
   'backup',
 ]);
+
+interface IconPreviewRowSpec {
+  readonly label: string;
+  readonly iconId: string;
+  readonly genericFallbackId?: string;
+}
+
+const LIVE_ICON_PREVIEW_SPECS: readonly IconPreviewRowSpec[] = [
+  { label: 'src/', iconId: 'folder_src_open', genericFallbackId: '_folder_open' },
+  { label: '.github/', iconId: 'folder_github', genericFallbackId: '_folder' },
+  { label: 'index.ts', iconId: 'typescript' },
+  { label: 'main.rs', iconId: 'rust' },
+  { label: 'app.py', iconId: 'python' },
+  { label: 'package.json', iconId: 'json' },
+  { label: 'README.md', iconId: 'markdown' },
+  { label: 'Dockerfile', iconId: 'docker' },
+  { label: '.gitignore', iconId: 'git' },
+  { label: 'ci.yml', iconId: 'yaml' },
+];
+
+/**
+ * Compact fallback copy of the 12 official Catppuccin vscode-icons preview SVGs
+ * used only when running standalone without an extension runtime or HTTP server
+ * (e.g. file:// or happy-dom) so the live icon preview strip never renders empty.
+ */
+const FALLBACK_PREVIEW_SVGS: Readonly<Record<string, string>> = {
+  folder_src_open:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path stroke="var(--vscode-ctp-text)" d="M1.87 8 2.56 5.26C2.67 4.81 3.07 4.5 3.53 4.5H14.47c.55 0 1 .45 1 1 0 .08-.01.16-.03.24L15.12 7M6 13.5H2a1.5 1.5 0 0 1-1.5-1.5V3.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v1"/><path stroke="var(--vscode-ctp-green)" d="M10.5 8.5 7.5 12l3 3.5m2-7 3 3.5-3 3.5"/></g></svg>',
+  folder_github:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path stroke="var(--vscode-ctp-text)" d="M4.5 4.5H12c.83 0 1.5.67 1.5 1.5v.5M6 13.5H2A1.5 1.5 0 0 1 .5 12V3.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v1"/><path stroke="var(--vscode-ctp-overlay1)" d="M10 14.9c-1.5.5-1.25-.65-2-.9m5 1.5v-1.06c0-.45-.24-.67-.5-.94 1.23-.13 2.5-.58 2.5-2.63 0-.54-.2-.97-.57-1.35.17-.46.16-.98-.04-1.43 0 0-.48-.13-1.53.58a5.4 5.4 0 0 0-2.71 0c-1.05-.71-1.53-.58-1.53-.58-.2.45-.21.97-.04 1.43-.37.38-.57.81-.57 1.35 0 2.05 1.27 2.5 2.5 2.63-.26.27-.54.58-.5.94V15.5"/></g></svg>',
+  _folder_open:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="var(--vscode-ctp-text)" stroke-linecap="round" stroke-linejoin="round" d="m1.87 8 .7-2.74a1 1 0 01.96-.76h10.94a1 1 0 01.97 1.24l-1.75 7a1 1 0 01-.97.76H2A1.5 1.5 0 01.5 12V3.5a1 1 0 011-1h5a1 1 0 011 1v1"/></svg>',
+  _folder:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="var(--vscode-ctp-text)" stroke-linecap="round" stroke-linejoin="round" d="M4.5 4.5H12c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5H2A1.5 1.5 0 01.5 12V3.5a1 1 0 011-1h5a1 1 0 011 1v1"/></svg>',
+  typescript:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="none" stroke="var(--vscode-ctp-blue)" stroke-linecap="round" stroke-linejoin="round"><path d="M4 1.5h8A2.5 2.5 0 0114.5 4v8a2.5 2.5 0 01-2.5 2.5H4A2.5 2.5 0 011.5 12V4A2.5 2.5 0 014 1.5"/><path d="M12.5 8.75c0-.69-.54-1.25-1.2-1.25h-.6c-.66 0-1.2.56-1.2 1.25S10.04 10 10.7 10h.6c.66 0 1.2.56 1.2 1.25s-.54 1.25-1.2 1.25h-.6c-.66 0-1.2-.56-1.2-1.25m-3-3.75v5M5 7.5h3"/></g></svg>',
+  rust:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="none" stroke="var(--vscode-ctp-peach)" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 9.5Q8 13.505.5 9.5l1-1-1-2 2-.5V4.5h2l.5-2 1.5 1 1.5-2 1.5 2 1.5-1 .5 2h2V6l2 .5-1 2z"/><path d="M6.5 7.5a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m5 0a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1M4 11.02c-.67.37-1.5.98-1.5 2.23s1.22 1.22 2 1.25v-2M12 11c.67.37 1.5 1 1.5 2.25s-1.22 1.22-2 1.25v-2"/></g></svg>',
+  python:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path stroke="var(--vscode-ctp-blue)" d="M8.5 5.5h-3m6 0V3c0-.8-.7-1.5-1.5-1.5H7c-.8 0-1.5.7-1.5 1.5v2.5H3c-.8 0-1.5.7-1.5 1.5v2c0 .8.7 1.5 1.48 1.5"/><path stroke="var(--vscode-ctp-yellow)" d="M10.5 10.5h-3m-3 0V13c0 .8.7 1.5 1.5 1.5h3c.8 0 1.5-.7 1.5-1.5v-2.5H13c.8 0 1.5-.7 1.5-1.5V7c0-.8-.7-1.5-1.48-1.5H11.5c0 1.5 0 2-1 2h-2"/><path stroke="var(--vscode-ctp-blue)" d="M2.98 10.5H4.5c0-1.5 0-2 1-2h2M7.5 3.5v0"/><path stroke="var(--vscode-ctp-yellow)" d="M8.5 12.5v0"/></g></svg>',
+  json:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="var(--vscode-ctp-yellow)" stroke-linecap="round" stroke-linejoin="round" d="M4.5 2.5H4c-.75 0-1.5.75-1.5 1.5v2c0 1.1-1 2-1.83 2 .83 0 1.83.9 1.83 2v2c0 .75.75 1.5 1.5 1.5h.5m7-11h.5c.75 0 1.5.75 1.5 1.5v2c0 1.1 1 2 1.83 2-.83 0-1.83.9-1.83 2v2c0 .74-.75 1.5-1.5 1.5h-.5m-6.5-3a.5.5 0 100-1 .5.5 0 000 1m3 0a.5.5 0 100-1 .5.5 0 000 1m3 0a.5.5 0 100-1 .5.5 0 000 1"/></svg>',
+  markdown:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="var(--vscode-ctp-sapphire)" stroke-linecap="round" stroke-linejoin="round" d="m9.25 8.25 2.25 2.25 2.25-2.25M3.5 11V5.5l2.04 3 1.96-3V11m4-.5V5M1.65 2.5h12.7c.59 0 1.15.49 1.15 1v9c0 .51-.56 1-1.15 1H1.65c-.59 0-1.15-.49-1.15-1V3.58c0-.5.56-1.08 1.15-1.08"/></svg>',
+  docker:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="var(--vscode-ctp-blue)" stroke-linecap="round" stroke-linejoin="round" d="M.5 8.5H11l.75-.5a5.35 5.35 0 010-3.5c1 .6 1 1.88 1.74 2 .77-.09 1.23.01 2 .52 0 0-.97 1.77-2.5 1.98-1.93 3.65-4.5 5.5-6.98 5.5C0 14.5.5 8.5.5 8.5m1 0v-2m0 0h8m-6 2v-4m0 0h4m-2-2h2m-2 6v-6m2 6v-6m2 6v-2"/></svg>',
+  git:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path stroke="var(--vscode-ctp-text)" d="M8.5 10.5a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m0-6a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m3 3a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m-4-2v4m-1-6-1-1m4 4-1-1"/><path stroke="var(--vscode-ctp-peach)" d="m9.06 1.06 5.88 5.88a1.5 1.5 0 010 2.12l-5.88 5.88a1.5 1.5 0 01-2.12 0L1.06 9.06a1.5 1.5 0 010-2.12l5.88-5.88a1.5 1.5 0 012.12 0"/></g></svg>',
+  yaml:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="var(--vscode-ctp-red)" stroke-linecap="round" stroke-linejoin="round" d="M2.5 1.5h3l3 4 3-4h3l-9 13h-3L7 8z"/></svg>',
+};
 
 const CATEGORY_LABELS: Readonly<Record<AdapterCategory | 'all', string>> = {
   all: 'All',
@@ -97,6 +163,7 @@ interface OptionsState {
   adapterQuery: string;
   adapterCategory: AdapterCategory | 'all';
   adapterSource: SourceFilter;
+  fileIconsPack: FileIconsPack | null;
   editingRuleHost: string | null;
   resetArmed: boolean;
 }
@@ -194,6 +261,7 @@ async function initOptions(): Promise<void> {
     adapterQuery: '',
     adapterCategory: 'all',
     adapterSource: 'all',
+    fileIconsPack: null,
     editingRuleHost: null,
     resetArmed: false,
   };
@@ -204,12 +272,14 @@ async function initOptions(): Promise<void> {
   const sidebarGlobalToggle = byId<HTMLInputElement>('sidebar-global-toggle');
   const sidebarGlobalState = byId<HTMLSpanElement>('sidebar-global-state');
   const navAdapterCount = byId<HTMLSpanElement>('nav-adapter-count');
+  const navIconsBadge = byId<HTMLSpanElement>('nav-icons-badge');
   const navButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>('.sidebar-nav .nav-item'),
   );
   const viewPanels = new Map<ViewId, HTMLElement>([
     ['appearance', byId<HTMLElement>('view-appearance')],
     ['sites', byId<HTMLElement>('view-sites')],
+    ['icons', byId<HTMLElement>('view-icons')],
     ['adaptive', byId<HTMLElement>('view-adaptive')],
     ['backup', byId<HTMLElement>('view-backup')],
   ]);
@@ -271,6 +341,24 @@ async function initOptions(): Promise<void> {
   const ruleCssBytes = byId<HTMLSpanElement>('rule-css-bytes');
   const rulesList = byId<HTMLDivElement>('rules-list');
   const rulesEmpty = byId<HTMLDivElement>('rules-empty');
+
+  // File Explorer Icons Elements
+  const iconsStatusPill = byId<HTMLSpanElement>('icons-status-pill');
+  const iconsStatusText = byId<HTMLSpanElement>('icons-status-text');
+  const enableAllIconsBtn = byId<HTMLButtonElement>('enable-all-icons-btn');
+  const disableAllIconsBtn = byId<HTMLButtonElement>('disable-all-icons-btn');
+  const optIconsEnabled = byId<HTMLInputElement>('opt-icons-enabled');
+  const iconsPreviewMeta = byId<HTMLSpanElement>('icons-preview-meta');
+  const iconsPreviewGrid = byId<HTMLDivElement>('icons-preview-grid');
+  const iconsProvidersCounter = byId<HTMLSpanElement>('icons-providers-counter');
+  const iconsProvidersGrid = byId<HTMLDivElement>('icons-providers-grid');
+  const optIconsSpecificFolders = byId<HTMLInputElement>('opt-icons-specific-folders');
+  const optIconsMonochrome = byId<HTMLInputElement>('opt-icons-monochrome');
+  const iconsCustomDomainForm = byId<HTMLFormElement>('icons-custom-domain-form');
+  const iconsCustomDomainInput = byId<HTMLInputElement>('icons-custom-domain-input');
+  const iconsCustomDomainError = byId<HTMLSpanElement>('icons-custom-domain-error');
+  const iconsCustomDomainsList = byId<HTMLDivElement>('icons-custom-domains-list');
+  const iconsCustomDomainsEmpty = byId<HTMLParagraphElement>('icons-custom-domains-empty');
 
   // Adaptive Engine Elements
   const optAdaptiveFallback = byId<HTMLInputElement>('opt-adaptive-fallback');
@@ -420,11 +508,15 @@ async function initOptions(): Promise<void> {
     replace = false,
   ): Promise<void> {
     if (replace) {
+      const defaults = createDefaultSettings();
       state.settings = {
-        ...createDefaultSettings(),
+        ...defaults,
         ...patch,
         disabledAdapters: patch.disabledAdapters ?? [],
         siteRules: patch.siteRules ?? {},
+        fileExplorerIcons: patch.fileExplorerIcons
+          ? cloneFileExplorerIconsConfig(patch.fileExplorerIcons)
+          : defaults.fileExplorerIcons,
       };
     } else {
       state.settings = {
@@ -432,6 +524,9 @@ async function initOptions(): Promise<void> {
         ...patch,
         disabledAdapters: patch.disabledAdapters ?? state.settings.disabledAdapters,
         siteRules: patch.siteRules ?? state.settings.siteRules,
+        fileExplorerIcons: patch.fileExplorerIcons
+          ? cloneFileExplorerIconsConfig(patch.fileExplorerIcons)
+          : state.settings.fileExplorerIcons,
       };
     }
 
@@ -980,6 +1075,187 @@ async function initOptions(): Promise<void> {
     }
   }
 
+  function renderFileExplorerIcons(): void {
+    const cfg = state.settings.fileExplorerIcons;
+    const totalProviders = FILE_EXPLORER_PROVIDER_IDS.length;
+    const enabledProviders = countEnabledFileExplorerProviders(cfg);
+    const allEnabled = areAllFileExplorerProvidersEnabled(cfg);
+    const iconCount = state.fileIconsPack?.iconCount ?? 656;
+    const activeFlavor = resolveUiFlavor(state.settings, state.prefersDark);
+    const palette = PALETTES[activeFlavor];
+
+    // Sidebar badge & View status pill
+    if (!cfg.enabled) {
+      navIconsBadge.textContent = 'Off';
+      iconsStatusPill.classList.remove('ctp-pill--curated', 'ctp-pill--accent');
+      iconsStatusPill.classList.add('ctp-pill--off');
+      iconsStatusText.textContent = `Off · ${enabledProviders} / ${totalProviders} platforms`;
+    } else {
+      navIconsBadge.textContent = `${enabledProviders}/${totalProviders}`;
+      iconsStatusPill.classList.remove('ctp-pill--off', 'ctp-pill--accent');
+      iconsStatusPill.classList.add('ctp-pill--curated');
+      const customSuffix =
+        cfg.customDomains.length > 0
+          ? ` + ${cfg.customDomains.length} custom`
+          : '';
+      iconsStatusText.textContent = `${enabledProviders} / ${totalProviders} platforms${customSuffix} · ${iconCount} icons`;
+    }
+
+    optIconsEnabled.checked = cfg.enabled;
+    enableAllIconsBtn.disabled = allEnabled;
+    disableAllIconsBtn.disabled = !cfg.enabled && enabledProviders === 0;
+    iconsProvidersCounter.textContent = `${enabledProviders} / ${totalProviders} enabled`;
+    optIconsSpecificFolders.checked = cfg.specificFolders;
+    optIconsMonochrome.checked = cfg.monochrome;
+
+    // Live flavor-synced SVG icon preview strip
+    iconsPreviewMeta.textContent = `${palette.name} · ${cfg.monochrome ? 'Monochrome' : 'Color'} · ${iconCount} icons`;
+    const previewFrag = document.createDocumentFragment();
+    for (const spec of LIVE_ICON_PREVIEW_SPECS) {
+      const targetKey =
+        !cfg.specificFolders && spec.genericFallbackId
+          ? spec.genericFallbackId
+          : spec.iconId;
+      const rawSvg =
+        state.fileIconsPack?.icons[targetKey] ??
+        FALLBACK_PREVIEW_SVGS[targetKey] ??
+        FALLBACK_PREVIEW_SVGS[spec.iconId] ??
+        '';
+      const coloredSvg = renderFileIconSvg(rawSvg, activeFlavor, cfg.monochrome);
+
+      const item = document.createElement('div');
+      item.className = 'icon-preview-item';
+      item.dataset.iconKey = targetKey;
+      item.title = `${spec.label} (${targetKey})`;
+
+      const img = document.createElement('img');
+      img.className = 'icon-preview-img';
+      img.width = 18;
+      img.height = 18;
+      img.alt = '';
+      if (coloredSvg) {
+        img.src = svgToDataUri(coloredSvg);
+      }
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'icon-preview-name';
+      nameEl.textContent = spec.label;
+
+      item.appendChild(img);
+      item.appendChild(nameEl);
+      previewFrag.appendChild(item);
+    }
+    iconsPreviewGrid.replaceChildren(previewFrag);
+
+    // 7 Supported Platforms grid
+    const providersFrag = document.createDocumentFragment();
+    for (const provider of FILE_EXPLORER_PROVIDERS) {
+      const isProviderOn = Boolean(cfg.providers[provider.id]);
+      const isEffectiveOn = cfg.enabled && isProviderOn;
+
+      const card = document.createElement('article');
+      card.className = 'provider-card';
+      card.classList.toggle('is-active', isEffectiveOn);
+      card.classList.toggle('is-inactive', !isEffectiveOn);
+
+      const head = document.createElement('div');
+      head.className = 'provider-card-head';
+
+      const nameEl = document.createElement('h4');
+      nameEl.className = 'provider-name';
+      nameEl.textContent = provider.name;
+
+      const switchLabel = document.createElement('label');
+      switchLabel.className = 'ctp-switch ctp-switch--sm';
+      switchLabel.setAttribute('aria-label', `Enable file explorer icons on ${provider.name}`);
+
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.dataset.provider = provider.id;
+      checkbox.checked = isProviderOn;
+      checkbox.addEventListener('change', () => {
+        const nextConfig: FileExplorerIconsConfig = cloneFileExplorerIconsConfig(
+          state.settings.fileExplorerIcons,
+        );
+        nextConfig.providers[provider.id] = checkbox.checked;
+        if (checkbox.checked) {
+          nextConfig.enabled = true;
+        } else if (
+          countEnabledFileExplorerProviders(nextConfig) === 0 &&
+          nextConfig.customDomains.length === 0
+        ) {
+          nextConfig.enabled = false;
+        }
+        void commitPatch({ fileExplorerIcons: nextConfig });
+      });
+
+      const track = document.createElement('span');
+      track.className = 'ctp-switch-track';
+      switchLabel.appendChild(checkbox);
+      switchLabel.appendChild(track);
+
+      head.appendChild(nameEl);
+      head.appendChild(switchLabel);
+      card.appendChild(head);
+
+      const desc = document.createElement('p');
+      desc.className = 'adapter-desc';
+      desc.textContent = provider.description;
+      card.appendChild(desc);
+
+      const hostsWrap = document.createElement('div');
+      hostsWrap.className = 'adapter-hosts';
+      for (const host of provider.hosts) {
+        const chip = document.createElement('span');
+        chip.className = 'host-chip';
+        chip.textContent = host;
+        hostsWrap.appendChild(chip);
+      }
+      card.appendChild(hostsWrap);
+
+      providersFrag.appendChild(card);
+    }
+    iconsProvidersGrid.replaceChildren(providersFrag);
+
+    // Self-Hosted Custom Domains
+    const domainsFrag = document.createDocumentFragment();
+    for (const domain of cfg.customDomains) {
+      const chip = document.createElement('span');
+      chip.className = 'custom-domain-chip';
+
+      const label = document.createElement('span');
+      label.textContent = domain;
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'custom-domain-remove';
+      removeBtn.setAttribute('aria-label', `Remove self-hosted domain ${domain}`);
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('click', () => {
+        const nextConfig = cloneFileExplorerIconsConfig(
+          state.settings.fileExplorerIcons,
+        );
+        nextConfig.customDomains = nextConfig.customDomains.filter(
+          (d) => d !== domain,
+        );
+        if (
+          countEnabledFileExplorerProviders(nextConfig) === 0 &&
+          nextConfig.customDomains.length === 0
+        ) {
+          nextConfig.enabled = false;
+        }
+        void commitPatch({ fileExplorerIcons: nextConfig });
+        showToast(`Removed self-hosted domain ${domain}`, 'info');
+      });
+
+      chip.appendChild(label);
+      chip.appendChild(removeBtn);
+      domainsFrag.appendChild(chip);
+    }
+    iconsCustomDomainsList.replaceChildren(domainsFrag);
+    iconsCustomDomainsEmpty.hidden = cfg.customDomains.length > 0;
+  }
+
   function renderAdaptive(): void {
     optAdaptiveFallback.checked = state.settings.adaptiveFallback;
     optContrastBoost.checked = state.settings.adaptiveContrastBoost;
@@ -994,6 +1270,7 @@ async function initOptions(): Promise<void> {
     renderThemeAndAppearance();
     renderAdapters();
     renderSiteRules();
+    renderFileExplorerIcons();
     renderAdaptive();
     renderBackup();
   }
@@ -1161,6 +1438,84 @@ async function initOptions(): Promise<void> {
     showToast(`Saved rule for ${normalizedHost}`, 'success');
   });
 
+  // File Explorer Icons Controls
+  enableAllIconsBtn.addEventListener('click', () => {
+    const nextConfig = enableAllFileExplorerIcons(state.settings.fileExplorerIcons);
+    void commitPatch({ fileExplorerIcons: nextConfig });
+    const count = state.fileIconsPack?.iconCount ?? 656;
+    showToast(
+      `Enabled all ${count} Catppuccin file explorer icons across ${FILE_EXPLORER_PROVIDER_IDS.length} platforms`,
+      'success',
+    );
+  });
+
+  disableAllIconsBtn.addEventListener('click', () => {
+    const nextConfig = disableAllFileExplorerIcons(state.settings.fileExplorerIcons);
+    void commitPatch({ fileExplorerIcons: nextConfig });
+    showToast('Disabled Catppuccin file explorer icons.', 'info');
+  });
+
+  optIconsEnabled.addEventListener('change', () => {
+    const current = state.settings.fileExplorerIcons;
+    if (optIconsEnabled.checked) {
+      const hasAnyTarget =
+        countEnabledFileExplorerProviders(current) > 0 ||
+        current.customDomains.length > 0;
+      const nextConfig = hasAnyTarget
+        ? { ...cloneFileExplorerIconsConfig(current), enabled: true }
+        : enableAllFileExplorerIcons(current);
+      void commitPatch({ fileExplorerIcons: nextConfig });
+    } else {
+      const nextConfig = cloneFileExplorerIconsConfig(current);
+      nextConfig.enabled = false;
+      void commitPatch({ fileExplorerIcons: nextConfig });
+    }
+  });
+
+  optIconsSpecificFolders.addEventListener('change', () => {
+    const nextConfig = cloneFileExplorerIconsConfig(
+      state.settings.fileExplorerIcons,
+    );
+    nextConfig.specificFolders = optIconsSpecificFolders.checked;
+    void commitPatch({ fileExplorerIcons: nextConfig });
+  });
+
+  optIconsMonochrome.addEventListener('change', () => {
+    const nextConfig = cloneFileExplorerIconsConfig(
+      state.settings.fileExplorerIcons,
+    );
+    nextConfig.monochrome = optIconsMonochrome.checked;
+    void commitPatch({ fileExplorerIcons: nextConfig });
+  });
+
+  iconsCustomDomainForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    iconsCustomDomainError.hidden = true;
+    const normalized = normalizeHostname(iconsCustomDomainInput.value);
+    if (!normalized) {
+      iconsCustomDomainError.textContent =
+        'Enter a valid hostname such as git.company.com or forgejo.local.';
+      iconsCustomDomainError.hidden = false;
+      iconsCustomDomainInput.focus();
+      return;
+    }
+
+    const nextConfig = cloneFileExplorerIconsConfig(
+      state.settings.fileExplorerIcons,
+    );
+    if (nextConfig.customDomains.includes(normalized)) {
+      iconsCustomDomainError.textContent = `${normalized} is already added.`;
+      iconsCustomDomainError.hidden = false;
+      return;
+    }
+
+    nextConfig.customDomains.push(normalized);
+    nextConfig.enabled = true;
+    iconsCustomDomainInput.value = '';
+    void commitPatch({ fileExplorerIcons: nextConfig });
+    showToast(`Added self-hosted domain ${normalized}`, 'success');
+  });
+
   // Adaptive Engine switches
   optAdaptiveFallback.addEventListener('change', () => {
     void commitPatch({ adaptiveFallback: optAdaptiveFallback.checked });
@@ -1308,7 +1663,44 @@ async function initOptions(): Promise<void> {
   watchSystemColorScheme((nextPrefersDark) => {
     state.prefersDark = nextPrefersDark;
     renderThemeAndAppearance();
+    renderFileExplorerIcons();
   });
+
+  function applyHashView(): void {
+    const hashView = window.location.hash.replace(/^#/, '').trim().toLowerCase();
+    if (hashView && VALID_VIEWS.has(hashView as ViewId)) {
+      setActiveView(hashView as ViewId);
+    }
+  }
+
+  window.addEventListener('hashchange', applyHashView);
+
+  async function loadFileIconsPack(): Promise<void> {
+    if (inExtension) {
+      const res = await requestFileIconsPack();
+      if (res.ok && res.pack) {
+        state.fileIconsPack = res.pack;
+        renderFileExplorerIcons();
+      }
+      return;
+    }
+
+    // Standalone preview: try fetching built icon pack cleanly; fallback SVGs always cover preview
+    try {
+      if (typeof fetch === 'function' && window.location.protocol !== 'file:') {
+        const res = await fetch('../../icons-pack/file-explorer-icons.json');
+        if (res.ok) {
+          const parsed = (await res.json()) as FileIconsPack;
+          if (parsed && parsed.icons) {
+            state.fileIconsPack = parsed;
+            renderFileExplorerIcons();
+          }
+        }
+      }
+    } catch {
+      // Built-in FALLBACK_PREVIEW_SVGS renders all 10 live icons cleanly offline.
+    }
+  }
 
   // Initial Load
   if (inExtension) {
@@ -1328,6 +1720,8 @@ async function initOptions(): Promise<void> {
       state.searchIndex = buildSearchIndex(state.adapters);
     }
 
+    applyHashView();
+
     subscribeSettings((nextSettings) => {
       state.settings = cloneSettings(nextSettings);
       renderAll();
@@ -1339,10 +1733,13 @@ async function initOptions(): Promise<void> {
     state.settings = settings;
     if (query.tab && VALID_VIEWS.has(query.tab as ViewId)) {
       setActiveView(query.tab as ViewId);
+    } else {
+      applyHashView();
     }
   }
 
   renderAll();
+  void loadFileIconsPack();
 }
 
 document.addEventListener('DOMContentLoaded', () => {

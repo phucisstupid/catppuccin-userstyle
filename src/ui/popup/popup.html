@@ -111,10 +111,22 @@
           </div>
 
           <div class="site-status-row">
-            <span class="ctp-pill ctp-pill--curated site-engine-pill" id="engine-status-pill">
-              <span class="ctp-pill-dot" aria-hidden="true"></span>
-              <span class="site-engine-text" id="engine-status-text">Curated: GitHub</span>
-            </span>
+            <div class="site-status-pills">
+              <span class="ctp-pill ctp-pill--curated site-engine-pill" id="engine-status-pill">
+                <span class="ctp-pill-dot" aria-hidden="true"></span>
+                <span class="site-engine-text" id="engine-status-text">Curated: GitHub</span>
+              </span>
+
+              <button
+                type="button"
+                class="ctp-pill ctp-pill--accent site-icons-pill mono"
+                id="site-icons-pill"
+                title="Catppuccin File Explorer Icons active — click to configure"
+                hidden
+              >
+                <span id="site-icons-text">Icons: 0</span>
+              </button>
+            </div>
 
             <span
               class="telemetry-chip mono"

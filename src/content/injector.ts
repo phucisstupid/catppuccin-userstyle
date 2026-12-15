@@ -37,6 +37,8 @@ export const ROOT_ATTR_FLAVOR = 'data-ctp-flavor';
 export const ROOT_ATTR_ACCENT = 'data-ctp-accent';
 export const ROOT_ATTR_ENGINE = 'data-ctp-engine';
 export const ROOT_ATTR_DARK = 'data-ctp-dark';
+export const ROOT_ATTR_PENDING = 'data-ctp-pending';
+export const ROOT_ATTR_DISABLED = 'data-ctp-disabled';
 
 const ROOT_ATTRS = [
   ROOT_ATTR_FLAVOR,
@@ -45,8 +47,8 @@ const ROOT_ATTRS = [
   ROOT_ATTR_DARK,
 ] as const;
 
-const ORDER_DEBOUNCE_MS = 80;
-const MAX_REPOSITIONS_PER_WINDOW = 8;
+export const PENDING_FAILSAFE_MS = 150;
+const MAX_REPOSITIONS_PER_WINDOW = 24;
 const REPOSITION_WINDOW_MS = 1000;
 
 export interface RootThemeMetadata {
@@ -150,12 +152,13 @@ export class StyleInjector {
 
   private usingCspFallback = false;
   private lastFallbackCss: string | null = null;
+  private supplementaryFallbackCss = '';
   private fallbackQueue: Promise<void> = Promise.resolve();
   private fallbackGeneration = 0;
 
   private orderObserver: MutationObserver | null = null;
   private observedTarget: Node | null = null;
-  private orderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingFailsafeTimer: ReturnType<typeof setTimeout> | null = null;
   private repositionWindowStart = 0;
   private repositionsInWindow = 0;
 
@@ -236,7 +239,8 @@ export class StyleInjector {
     // Fast no-op path when CSS hasn't changed and our active mechanism is still healthy.
     if (
       css === this.currentCss &&
-      ((this.usingCspFallback && this.lastFallbackCss === css) ||
+      ((this.usingCspFallback &&
+        this.lastFallbackCss === this.composeFallbackPayload(css)) ||
         (!this.usingCspFallback &&
           this.styleEl !== null &&
           this.styleEl.isConnected))
@@ -257,10 +261,13 @@ export class StyleInjector {
 
     if (!css.trim()) {
       this.removeStyleElement();
-      if (this.lastFallbackCss !== null) {
+      this.usingCspFallback = false;
+      const remaining = this.supplementaryFallbackCss.trim();
+      if (remaining && this.transport) {
+        this.enqueueFallbackInsert(remaining);
+      } else if (this.lastFallbackCss !== null) {
         this.enqueueFallbackRemoval();
       }
-      this.usingCspFallback = false;
       return {
         bytes: 0,
         blockedByCsp: false,
@@ -274,7 +281,7 @@ export class StyleInjector {
     // triggering repeated CSP violation errors in the console.
     if (this.usingCspFallback && this.transport) {
       this.removeStyleElement();
-      this.enqueueFallbackInsert(css);
+      this.enqueueFallbackInsert(this.composeFallbackPayload(css));
       return {
         bytes,
         blockedByCsp: true,
@@ -287,7 +294,7 @@ export class StyleInjector {
     if (!styleEl) {
       if (this.transport) {
         this.usingCspFallback = true;
-        this.enqueueFallbackInsert(css);
+        this.enqueueFallbackInsert(this.composeFallbackPayload(css));
         return {
           bytes,
           blockedByCsp: true,
@@ -313,7 +320,7 @@ export class StyleInjector {
       this.usingCspFallback = true;
       this.disconnectOrderGuard();
       this.removeStyleElement();
-      this.enqueueFallbackInsert(css);
+      this.enqueueFallbackInsert(this.composeFallbackPayload(css));
       return {
         bytes,
         blockedByCsp: true,
@@ -322,8 +329,9 @@ export class StyleInjector {
       };
     }
 
-    // If we previously had fallback CSS applied (e.g. recovered), clean it up.
-    if (this.lastFallbackCss !== null) {
+    // If we previously had fallback CSS applied (e.g. recovered), clean it up
+    // unless supplementary CSP fallback CSS is still active.
+    if (this.lastFallbackCss !== null && !this.supplementaryFallbackCss.trim()) {
       this.enqueueFallbackRemoval();
     }
 
@@ -367,11 +375,81 @@ export class StyleInjector {
   }
 
   /**
+   * Merge supplementary CSS (e.g. File Explorer Icons stylesheet when a strict
+   * self-hosted CSP blocks inline `<style>`) into the frame's single fallback slot.
+   */
+  public setSupplementaryFallbackCss(css: string): void {
+    const normalized = css.trim();
+    if (normalized === this.supplementaryFallbackCss) {
+      return;
+    }
+    this.supplementaryFallbackCss = normalized;
+    if (!this.transport) {
+      return;
+    }
+    const primary = this.usingCspFallback ? this.currentCss : '';
+    const combined = this.composeFallbackPayload(primary);
+    if (combined.trim()) {
+      this.enqueueFallbackInsert(combined);
+    } else if (this.lastFallbackCss !== null) {
+      this.enqueueFallbackRemoval();
+    }
+  }
+
+  /**
+   * Toggle `data-ctp-pending="1"` on `document.documentElement` to shield cold-cache
+   * first paint during async bundle fetch, backed by a strict 150ms failsafe timer.
+   */
+  public setPending(pending: boolean): void {
+    const root = this.doc.documentElement;
+    if (this.pendingFailsafeTimer !== null) {
+      clearTimeout(this.pendingFailsafeTimer);
+      this.pendingFailsafeTimer = null;
+    }
+
+    if (!pending) {
+      if (root && root.hasAttribute(ROOT_ATTR_PENDING)) {
+        root.removeAttribute(ROOT_ATTR_PENDING);
+      }
+      return;
+    }
+
+    if (root) {
+      this.setAttrIfChanged(root, ROOT_ATTR_PENDING, '1');
+      this.pendingFailsafeTimer = setTimeout(() => {
+        this.pendingFailsafeTimer = null;
+        if (root.hasAttribute(ROOT_ATTR_PENDING)) {
+          root.removeAttribute(ROOT_ATTR_PENDING);
+        }
+      }, PENDING_FAILSAFE_MS);
+    }
+  }
+
+  /**
+   * Toggle `data-ctp-disabled="1"` on `document.documentElement` so browser-native
+   * `prepaint/*.css` rules immediately stand down on excluded/disabled sites.
+   */
+  public setDisabled(disabled: boolean): void {
+    const root = this.doc.documentElement;
+    if (!root) {
+      return;
+    }
+    if (disabled) {
+      this.setPending(false);
+      this.setAttrIfChanged(root, ROOT_ATTR_DISABLED, '1');
+    } else if (root.hasAttribute(ROOT_ATTR_DISABLED)) {
+      root.removeAttribute(ROOT_ATTR_DISABLED);
+    }
+  }
+
+  /**
    * Cleanly tear down all injected styles, CSP fallback CSS, root attributes, and observers.
    */
   public teardown(): void {
     this.fallbackGeneration++;
     this.disconnectOrderGuard();
+    this.setPending(false);
+    this.setDisabled(false);
     this.removeStyleElement();
     this.clearRootAttributes();
 
@@ -379,7 +457,21 @@ export class StyleInjector {
     this.currentBytes = 0;
     this.usingCspFallback = false;
 
-    this.enqueueFallbackRemoval();
+    const remaining = this.supplementaryFallbackCss.trim();
+    if (remaining && this.transport) {
+      this.enqueueFallbackInsert(remaining);
+    } else {
+      this.enqueueFallbackRemoval();
+    }
+  }
+
+  private composeFallbackPayload(primaryCss: string): string {
+    const p = primaryCss.trim();
+    const s = this.supplementaryFallbackCss.trim();
+    if (p && s) {
+      return `${p}\n${s}`;
+    }
+    return p || s;
   }
 
   /**
@@ -519,15 +611,20 @@ export class StyleInjector {
     this.disconnectOrderGuard();
 
     this.orderObserver = new MutationObserver((records) => {
-      let relevant = false;
+      if (this.usingCspFallback || !this.currentCss.trim()) {
+        return;
+      }
+
+      let removedOurs = false;
+      let relevantAdded = false;
       for (const rec of records) {
         for (let i = 0; i < rec.removedNodes.length; i++) {
           if (rec.removedNodes[i] === this.styleEl) {
-            relevant = true;
+            removedOurs = true;
             break;
           }
         }
-        if (relevant) break;
+        if (removedOurs) break;
 
         for (let i = 0; i < rec.addedNodes.length; i++) {
           const node = rec.addedNodes[i];
@@ -536,27 +633,34 @@ export class StyleInjector {
           }
           const tag = (node as Element).tagName;
           if (tag === 'HEAD' || tag === 'STYLE' || tag === 'LINK') {
-            relevant = true;
+            relevantAdded = true;
             break;
           }
         }
-        if (relevant) break;
+        if (relevantAdded) break;
       }
 
-      if (!relevant) {
+      if (!removedOurs && !relevantAdded) {
         return;
       }
 
-      if (this.orderDebounceTimer !== null) {
+      // Execute immediately inside the MutationObserver microtask (0ms — BEFORE paint!)
+      // so SPA head swaps or late Polymer/React <style> injections never flash even 1 frame.
+      if (removedOurs) {
+        this.ensureIntact();
         return;
       }
 
-      this.orderDebounceTimer = setTimeout(() => {
-        this.orderDebounceTimer = null;
-        if (!this.usingCspFallback && this.currentCss.trim()) {
-          this.ensureIntact();
-        }
-      }, ORDER_DEBOUNCE_MS);
+      const mountTarget = getMountTarget(this.doc);
+      if (
+        !this.styleEl ||
+        !this.styleEl.isConnected ||
+        !mountTarget ||
+        this.styleEl.parentNode !== mountTarget ||
+        mountTarget.lastElementChild !== this.styleEl
+      ) {
+        this.ensureIntact();
+      }
     });
 
     // Observe direct children ONLY (no subtree, no attributes) for minimal overhead.
@@ -565,10 +669,6 @@ export class StyleInjector {
   }
 
   private disconnectOrderGuard(): void {
-    if (this.orderDebounceTimer !== null) {
-      clearTimeout(this.orderDebounceTimer);
-      this.orderDebounceTimer = null;
-    }
     if (this.orderObserver) {
       this.orderObserver.disconnect();
       this.orderObserver = null;

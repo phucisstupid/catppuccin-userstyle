@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { getPrepaintVariants } from '../src/shared/prepaint';
 
 const ROOT = process.cwd();
 const CHROME_DIST = path.join(ROOT, 'dist', 'chrome');
@@ -99,9 +100,15 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       expect(cs.all_frames).toBe(true);
       expect(cs.matches).toEqual(expect.arrayContaining(['http://*/*', 'https://*/*']));
 
-      // Anti-fingerprinting: styles/* must NEVER be exposed in web_accessible_resources
+      // Anti-fingerprinting: styles/*, icons-pack/*, and prepaint/* must NEVER be exposed in web_accessible_resources
       const warJson = JSON.stringify(m.web_accessible_resources ?? []);
       expect(warJson, `${browser}: styles/* must not be web_accessible`).not.toContain('styles');
+      expect(warJson, `${browser}: icons-pack/* must not be web_accessible`).not.toContain(
+        'icons-pack',
+      );
+      expect(warJson, `${browser}: prepaint/* must not be web_accessible`).not.toContain(
+        'prepaint',
+      );
 
       // Action popup, options UI, and keyboard command
       expect(m.action.default_popup).toBe('ui/popup/popup.html');
@@ -191,6 +198,41 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       expect(distBundles).toContain('youtube.json');
       expect(distBundles).toContain('github.json');
       expect(distBundles).toContain('seventv-twitch.json');
+
+      // Compiled 656-icon File Explorer Icons pack present inside dist/<browser>/icons-pack/
+      const distIconsPack = path.join(distDir, 'icons-pack', 'file-explorer-icons.json');
+      expect(fs.existsSync(distIconsPack), `[${browser}] Missing icons-pack/file-explorer-icons.json`).toBe(
+        true,
+      );
+      const parsedPack = readJson<{ version: number; iconCount: number; icons: Record<string, string> }>(
+        distIconsPack,
+      );
+      expect(parsedPack.version, `[${browser}] icons-pack version`).toBe(1);
+      expect(parsedPack.iconCount, `[${browser}] icons-pack iconCount`).toBe(656);
+      expect(Object.keys(parsedPack.icons), `[${browser}] icons-pack icons length`).toHaveLength(
+        656,
+      );
+
+      // Zero SVG icon bloat inside content.js (656 icons stay lazily loaded via GET_FILE_ICONS_PACK)
+      const contentJsText = fs.readFileSync(contentJs, 'utf8');
+      expect(contentJsText, `[${browser}] content.js must not inline vscode-icons SVGs`).not.toContain(
+        '--vscode-ctp-blue',
+      );
+      expect(contentJsText, `[${browser}] content.js must not inline vscode-icons SVGs`).not.toContain(
+        '--vscode-ctp-mauve',
+      );
+
+      // All 38 native MV3 pre-paint CSS assets emitted in dist/<browser>/prepaint/
+      const expectedPrepaint = getPrepaintVariants();
+      expect(expectedPrepaint).toHaveLength(38);
+      for (const variant of expectedPrepaint) {
+        const absPrepaint = path.join(distDir, variant.path);
+        expect(fs.existsSync(absPrepaint), `[${browser}] Missing ${variant.path}`).toBe(true);
+        const content = fs.readFileSync(absPrepaint, 'utf8');
+        expect(content, `[${browser}] ${variant.path} exact content`).toBe(variant.css);
+        expect(content).toContain('data-ctp-disabled="1"');
+        expect(content).toContain('data-ctp-pending="1"');
+      }
 
       // Strict MV3 Extension CSP compliance on UI HTML
       for (const htmlFile of [popupHtml, optionsHtml]) {

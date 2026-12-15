@@ -1,0 +1,961 @@
+// @vitest-environment happy-dom
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearFileIconsPackCache,
+  handleRuntimeMessage,
+  setFileIconsPackLoader,
+} from '../src/background/index';
+import {
+  ContentThemeController,
+  FILE_ICONS_ATTR,
+  FILE_ICONS_OPEN_ATTR,
+  FILE_ICONS_STYLE_ID,
+  FileExplorerIconsEngine,
+  ICON_CSS_VAR,
+  OPEN_ICON_CSS_VAR,
+  createContentController,
+  resetFileIconsPackCache,
+  type FallbackTransport,
+} from '../src/content/index';
+import { createDefaultSettings } from '../src/shared/defaults';
+import {
+  FILE_EXPLORER_PROVIDERS,
+  FILE_EXPLORER_PROVIDER_IDS,
+  FILE_ICON_PREVIEW_SAMPLES,
+  areAllFileExplorerProvidersEnabled,
+  countEnabledFileExplorerProviders,
+  createDefaultFileExplorerIconsConfig,
+  disableAllFileExplorerIcons,
+  enableAllFileExplorerIcons,
+  matchFileExplorerProvider,
+  renderFileIconSvg,
+  resolveFileIconName,
+  svgToDataUri,
+} from '../src/shared/file-icons';
+import { FLAVOR_IDS, PALETTES } from '../src/shared/palette';
+import {
+  exportSettingsJson,
+  importSettingsJson,
+  migrateSettings,
+  resolveEffectiveConfig,
+} from '../src/shared/storage';
+import type {
+  ExtensionSettings,
+  FileIconsPack,
+  FlavorId,
+} from '../src/shared/types';
+
+const ROOT = process.cwd();
+const GENERATED_PACK_PATH = path.join(
+  ROOT,
+  'generated',
+  'icons',
+  'file-explorer-icons.json',
+);
+const VENDOR_ICONS_DIR = path.join(
+  ROOT,
+  'vendor',
+  'catppuccin-file-explorer-icons',
+);
+const OPTIONS_HTML_PATH = path.join(ROOT, 'src', 'ui', 'options', 'options.html');
+
+function loadRealIconsPack(): FileIconsPack {
+  return JSON.parse(fs.readFileSync(GENERATED_PACK_PATH, 'utf8')) as FileIconsPack;
+}
+
+function resetDom(): void {
+  document.documentElement.innerHTML = '<head></head><body></body>';
+  for (const attr of Array.from(document.documentElement.attributes)) {
+    document.documentElement.removeAttribute(attr.name);
+  }
+}
+
+describe('Compiled 656-icon Catppuccin File Explorer Icons pack audit', () => {
+  const pack = loadRealIconsPack();
+
+  it('ships all 656 icons, all 2,372 associations, 0 broken targets, and MIT attribution files', () => {
+    expect(pack.version).toBe(1);
+    expect(pack.iconCount).toBe(656);
+    expect(Object.keys(pack.icons)).toHaveLength(656);
+
+    const fileNameCount = Object.keys(pack.associations.fileNames).length;
+    const fileExtCount = Object.keys(pack.associations.fileExtensions).length;
+    const folderNameCount = Object.keys(pack.associations.folderNames).length;
+    const langIdCount = Object.keys(pack.associations.languageIds).length;
+
+    expect(fileNameCount).toBe(1084);
+    expect(fileExtCount).toBe(729);
+    expect(folderNameCount).toBe(421);
+    expect(langIdCount).toBe(138);
+    expect(fileNameCount + fileExtCount + folderNameCount + langIdCount).toBe(2372);
+
+    // Core fallback & preview icons must exist
+    for (const coreId of [
+      '_file',
+      '_folder',
+      '_folder_open',
+      'folder_git',
+      'folder_git_open',
+      'symlink',
+      'folder_symlink',
+      'folder_symlink_open',
+      ...FILE_ICON_PREVIEW_SAMPLES,
+    ]) {
+      expect(pack.icons[coreId], `Missing core icon "${coreId}"`).toBeTruthy();
+    }
+
+    // Every association target must resolve to an existing icon in pack.icons
+    const ownHas = Object.prototype.hasOwnProperty;
+    for (const [groupName, table] of Object.entries(pack.associations)) {
+      for (const [key, iconId] of Object.entries(table)) {
+        expect(key, `${groupName} key must be lowercase`).toBe(key.toLowerCase());
+        expect(
+          ownHas.call(pack.icons, iconId),
+          `Broken ${groupName}["${key}"] -> "${iconId}"`,
+        ).toBe(true);
+      }
+    }
+
+    // Vendored MIT attribution files exist
+    for (const licenseFile of ['LICENSE', 'COPYING.md', 'vscode-icons-LICENSE']) {
+      const abs = path.join(VENDOR_ICONS_DIR, licenseFile);
+      expect(fs.existsSync(abs), `Missing ${licenseFile}`).toBe(true);
+      expect(fs.readFileSync(abs, 'utf8')).toContain('MIT');
+    }
+  });
+
+  it('resolves EVERY var(--vscode-ctp-*) token across all 656 icons for all 4 flavors and monochrome, leaving 0 raw vars in data URIs', () => {
+    const iconEntries = Object.entries(pack.icons);
+
+    for (const flavor of FLAVOR_IDS) {
+      const palette = PALETTES[flavor];
+      for (const [iconId, svgTemplate] of iconEntries) {
+        const rendered = renderFileIconSvg(svgTemplate, flavor, false);
+        expect(rendered, `${iconId} (${flavor}) unresolved var()`).not.toContain(
+          'var(--vscode-ctp-',
+        );
+        expect(rendered, `${iconId} (${flavor}) starts with <svg`).toMatch(/^<svg\b/);
+
+        const mono = renderFileIconSvg(svgTemplate, flavor, true);
+        expect(mono, `${iconId} (${flavor} mono) unresolved var()`).not.toContain(
+          'var(--vscode-ctp-',
+        );
+        if (svgTemplate.includes('var(--vscode-ctp-')) {
+          expect(mono, `${iconId} (${flavor} mono) uses text hex`).toContain(
+            palette.colors.text.hex,
+          );
+        }
+      }
+
+      // Verify exact color mapping on TypeScript icon & data URI encoding
+      const tsRendered = renderFileIconSvg(pack.icons.typescript!, flavor, false);
+      expect(tsRendered).toContain(palette.colors.blue.hex);
+      const uri = svgToDataUri(tsRendered);
+      expect(uri.startsWith('data:image/svg+xml,')).toBe(true);
+      expect(uri).not.toContain('#');
+      expect(uri).not.toContain('"');
+      expect(uri).not.toContain('var(--vscode-ctp-');
+    }
+  });
+});
+
+describe('File Explorer Icons config, migration, provider matcher & name resolver', () => {
+  const pack = loadRealIconsPack();
+
+  it('defaults to enabled-all (7/7 platforms), supports Disable All / Enable All, preserves explicit false, and migrates legacy settings cleanly', () => {
+    const def = createDefaultFileExplorerIconsConfig();
+    expect(def.enabled).toBe(true);
+    expect(def.specificFolders).toBe(true);
+    expect(def.monochrome).toBe(false);
+    expect(def.customDomains).toEqual([]);
+    expect(countEnabledFileExplorerProviders(def)).toBe(7);
+    expect(areAllFileExplorerProvidersEnabled(def)).toBe(true);
+    for (const id of FILE_EXPLORER_PROVIDER_IDS) {
+      expect(def.providers[id]).toBe(true);
+    }
+
+    const allOn = enableAllFileExplorerIcons({
+      specificFolders: false,
+      monochrome: true,
+      customDomains: ['git.company.com'],
+    });
+    expect(allOn.enabled).toBe(true);
+    expect(countEnabledFileExplorerProviders(allOn)).toBe(7);
+    expect(areAllFileExplorerProvidersEnabled(allOn)).toBe(true);
+    for (const id of FILE_EXPLORER_PROVIDER_IDS) {
+      expect(allOn.providers[id]).toBe(true);
+    }
+    expect(allOn.specificFolders).toBe(false);
+    expect(allOn.monochrome).toBe(true);
+    expect(allOn.customDomains).toEqual(['git.company.com']);
+
+    const allOff = disableAllFileExplorerIcons(allOn);
+    expect(allOff.enabled).toBe(false);
+    expect(countEnabledFileExplorerProviders(allOff)).toBe(0);
+    expect(areAllFileExplorerProvidersEnabled(allOff)).toBe(false);
+    expect(allOff.customDomains).toEqual(['git.company.com']);
+
+    // Legacy settings without `fileExplorerIcons` backfill the enabled-all default cleanly
+    const legacy = migrateSettings({
+      globalEnabled: true,
+      flavor: 'mocha',
+      accent: 'mauve',
+      version: 1,
+    });
+    expect(legacy.fileExplorerIcons).toEqual(createDefaultFileExplorerIconsConfig());
+    expect(legacy.fileExplorerIcons.enabled).toBe(true);
+    expect(countEnabledFileExplorerProviders(legacy.fileExplorerIcons)).toBe(7);
+
+    // Explicitly saved disabled settings are faithfully preserved
+    const preservedOff = migrateSettings({
+      ...createDefaultSettings(),
+      fileExplorerIcons: disableAllFileExplorerIcons(),
+    });
+    expect(preservedOff.fileExplorerIcons.enabled).toBe(false);
+    expect(countEnabledFileExplorerProviders(preservedOff.fileExplorerIcons)).toBe(0);
+
+    // Dirty values & custom domains are sanitized cleanly and round-trip via export/import
+    const sanitized = migrateSettings({
+      ...createDefaultSettings(),
+      fileExplorerIcons: {
+        enabled: true,
+        providers: {
+          github: true,
+          gitlab: 'yes' as unknown as boolean,
+          gitea: false,
+          forgejo: true,
+          bitbucket: false,
+          tangled: false,
+          sourcehut: true,
+        },
+        specificFolders: false,
+        monochrome: true,
+        customDomains: [
+          'https://Git.Company.COM/org/repo',
+          'git.company.com',
+          'invalid host with spaces',
+          'forgejo.local.',
+        ],
+      },
+    });
+    expect(sanitized.fileExplorerIcons.enabled).toBe(true);
+    expect(sanitized.fileExplorerIcons.providers.github).toBe(true);
+    expect(sanitized.fileExplorerIcons.providers.gitlab).toBe(true); // falls back to default (true)
+    expect(sanitized.fileExplorerIcons.providers.gitea).toBe(false); // explicit false preserved
+    expect(sanitized.fileExplorerIcons.providers.bitbucket).toBe(false);
+    expect(sanitized.fileExplorerIcons.providers.forgejo).toBe(true);
+    expect(sanitized.fileExplorerIcons.customDomains).toEqual([
+      'git.company.com',
+      'forgejo.local',
+    ]);
+
+    const json = exportSettingsJson(sanitized);
+    const reimported = importSettingsJson(json);
+    expect(reimported.ok).toBe(true);
+    if (reimported.ok) {
+      expect(reimported.settings.fileExplorerIcons).toEqual(
+        sanitized.fileExplorerIcons,
+      );
+    }
+
+    const effective = resolveEffectiveConfig(sanitized, 'github.com', true);
+    expect(effective.fileExplorerIcons).toEqual(sanitized.fileExplorerIcons);
+  });
+
+  it('matches all 7 built-in platforms and self-hosted customDomains accurately', () => {
+    const allOn = enableAllFileExplorerIcons({ customDomains: ['git.internal.dev'] });
+    expect(FILE_EXPLORER_PROVIDERS).toHaveLength(7);
+
+    const builtInCases: Array<[string, string]> = [
+      ['github.com', 'github'],
+      ['www.github.com', 'github'],
+      ['gitlab.com', 'gitlab'],
+      ['gitea.com', 'gitea'],
+      ['codeberg.org', 'forgejo'],
+      ['bitbucket.org', 'bitbucket'],
+      ['tangled.org', 'tangled'],
+      ['git.sr.ht', 'sourcehut'],
+      ['hg.sr.ht', 'sourcehut'],
+      ['git.internal.dev', 'custom'],
+      ['sub.git.internal.dev', 'custom'],
+    ];
+
+    for (const [host, expected] of builtInCases) {
+      expect(matchFileExplorerProvider(host, allOn), host).toBe(expected);
+    }
+
+    expect(matchFileExplorerProvider('example.com', allOn)).toBeNull();
+    expect(matchFileExplorerProvider('mygithub.com', allOn)).toBeNull();
+    expect(
+      matchFileExplorerProvider('github.com', disableAllFileExplorerIcons(allOn)),
+    ).toBeNull();
+
+    // Disabling one provider disables only that provider
+    const withoutGithub = {
+      ...allOn,
+      providers: { ...allOn.providers, github: false },
+    };
+    expect(matchFileExplorerProvider('github.com', withoutGithub)).toBeNull();
+    expect(matchFileExplorerProvider('gitlab.com', withoutGithub)).toBe('gitlab');
+  });
+
+  it('resolves exact vscode-icons precedence (files, multi-part extensions, folders, open variants, submodules, symlinks, prototype safety)', () => {
+    expect(resolveFileIconName(pack, 'package.json', 'file')).toBe('package-json');
+    expect(resolveFileIconName(pack, 'Dockerfile', 'file')).toBe('docker');
+    expect(resolveFileIconName(pack, '.gitignore', 'file')).toBe('git');
+    expect(resolveFileIconName(pack, 'index.ts', 'file')).toBe('typescript');
+    expect(resolveFileIconName(pack, 'index.spec.ts', 'file')).toBe('typescript-test');
+    expect(resolveFileIconName(pack, 'main.rs', 'file')).toBe('rust');
+    expect(resolveFileIconName(pack, 'README.md', 'file')).toBe('readme');
+    expect(resolveFileIconName(pack, 'unknown.zzzz123', 'file')).toBe('_file');
+
+    // Folders (closed & open, collapsed paths, LRM markers, specificFolders off)
+    expect(resolveFileIconName(pack, 'src', 'folder', { isOpen: false })).toBe('folder_src');
+    expect(resolveFileIconName(pack, 'src', 'folder', { isOpen: true })).toBe('folder_src_open');
+    expect(resolveFileIconName(pack, '.github/', 'folder', { isOpen: false })).toBe(
+      'folder_github',
+    );
+    expect(resolveFileIconName(pack, '\u200Esrc/tests/', 'folder', { isOpen: true })).toBe(
+      'folder_tests_open',
+    );
+    expect(
+      resolveFileIconName(pack, 'src', 'folder', {
+        isOpen: false,
+        specificFolders: false,
+      }),
+    ).toBe('_folder');
+    expect(
+      resolveFileIconName(pack, 'src', 'folder', {
+        isOpen: true,
+        specificFolders: false,
+      }),
+    ).toBe('_folder_open');
+
+    // Submodules & symlinks
+    expect(resolveFileIconName(pack, 'vendor/sub', 'submodule', { isOpen: false })).toBe(
+      'folder_git',
+    );
+    expect(resolveFileIconName(pack, 'vendor/sub', 'submodule', { isOpen: true })).toBe(
+      'folder_git_open',
+    );
+    expect(resolveFileIconName(pack, 'link.txt', 'symlink')).toBe('symlink');
+
+    // Prototype keys must never crash or match Object.prototype methods
+    expect(resolveFileIconName(pack, 'constructor', 'file')).toBe('_file');
+    expect(resolveFileIconName(pack, '__proto__', 'folder')).toBe('_folder');
+    expect(resolveFileIconName(pack, 'toString', 'file')).toBe('_file');
+  });
+});
+
+describe('Background GET_FILE_ICONS_PACK caching, deduplication & error handling', () => {
+  const pack = loadRealIconsPack();
+
+  beforeEach(() => {
+    clearFileIconsPackCache();
+    setFileIconsPackLoader(null);
+  });
+
+  afterEach(() => {
+    clearFileIconsPackCache();
+    setFileIconsPackLoader(null);
+  });
+
+  it('serves the 656-icon pack, caches in memory, and deduplicates concurrent in-flight loads', async () => {
+    let calls = 0;
+    setFileIconsPackLoader(async () => {
+      calls++;
+      await new Promise((r) => setTimeout(r, 10));
+      return pack;
+    });
+
+    const [res1, res2] = await Promise.all([
+      handleRuntimeMessage({ type: 'GET_FILE_ICONS_PACK' }, {}),
+      handleRuntimeMessage({ type: 'GET_FILE_ICONS_PACK' }, {}),
+    ]);
+    expect(calls).toBe(1);
+    expect(res1.ok).toBe(true);
+    expect(res2.ok).toBe(true);
+    if (res1.ok && 'pack' in res1) {
+      expect(res1.pack.iconCount).toBe(656);
+    }
+
+    // Subsequent call hits cache with zero extra loader invocations
+    const res3 = await handleRuntimeMessage({ type: 'GET_FILE_ICONS_PACK' }, {});
+    expect(calls).toBe(1);
+    expect(res3.ok).toBe(true);
+  });
+
+  it('returns structured ok:false error when icon pack fails to load', async () => {
+    setFileIconsPackLoader(async () => null);
+    const res = await handleRuntimeMessage({ type: 'GET_FILE_ICONS_PACK' }, {});
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toMatch(/file explorer icons? pack/i);
+    }
+  });
+});
+
+describe('FileExplorerIconsEngine across all 7 platforms + custom domains', () => {
+  const pack = loadRealIconsPack();
+
+  beforeEach(() => {
+    resetDom();
+    resetFileIconsPackCache();
+  });
+
+  afterEach(() => {
+    resetDom();
+    resetFileIconsPackCache();
+  });
+
+  function createEngine(
+    fetchPackFn?: () => Promise<{ ok: true; pack: FileIconsPack } | { ok: false; error: string }>,
+    onCspFallbackCss?: (css: string) => void,
+  ): { engine: FileExplorerIconsEngine; fetchSpy: ReturnType<typeof vi.fn> } {
+    const fetchSpy = vi.fn(
+      fetchPackFn ?? (async () => ({ ok: true as const, pack })),
+    );
+    const engine = new FileExplorerIconsEngine({
+      doc: document,
+      win: window,
+      fetchPackFn: fetchSpy,
+      disableObserver: true,
+      onCspFallbackCss,
+    });
+    return { engine, fetchSpy };
+  }
+
+  it('does ZERO IPC when disabled (provider === null) and leaves zero DOM artifacts', () => {
+    const { engine, fetchSpy } = createEngine();
+    engine.sync({
+      provider: null,
+      flavor: 'mocha',
+      specificFolders: true,
+      monochrome: false,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(document.getElementById(FILE_ICONS_STYLE_ID)).toBeNull();
+    expect(engine.getStyledCount()).toBe(0);
+  });
+
+  it('themes GitHub rows (main table, side tree closed/open, PR tree, release assets) SPA-safely without mutating child nodes', async () => {
+    document.body.innerHTML = `
+      <div class="react-directory-filename-column" id="gh-dir">
+        <svg class="icon-directory"><path d="M0 0h16v16H0z"/></svg>
+        <div class="react-directory-filename-cell"><a href="/org/repo/tree/main/src">src</a></div>
+      </div>
+      <div class="react-directory-filename-column" id="gh-file">
+        <svg class="octicon-file"><path d="M0 0h16v16H0z"/></svg>
+        <div class="react-directory-filename-cell"><a href="/org/repo/blob/main/index.ts">index.ts</a></div>
+      </div>
+      <div class="react-directory-filename-column" id="gh-sub">
+        <svg class="octicon-file-submodule"><path d="M0 0h16v16H0z"/></svg>
+        <div class="react-directory-filename-cell"><a aria-label="vendor (Submodule)" href="/org/sub">vendor</a></div>
+      </div>
+      <ul aria-label="Files">
+        <li>
+          <div class="PRIVATE_TreeView-item-content" id="gh-tree-open">
+            <span class="PRIVATE_TreeView-item-visual"><svg class="octicon-file-directory-open-fill"></svg></span>
+            <span class="PRIVATE_TreeView-item-content-text">.github</span>
+          </div>
+        </li>
+      </ul>
+      <li class="Box-row" id="gh-release">
+        <svg class="octicon-package"></svg>
+        <a href="/org/repo/releases/download/v1.0.0/bundle.zip">Source</a>
+      </li>
+    `;
+
+    const initialChildCounts = ['gh-dir', 'gh-file', 'gh-sub', 'gh-tree-open', 'gh-release'].map(
+      (id) => document.getElementById(id)!.children.length,
+    );
+
+    const { engine, fetchSpy } = createEngine();
+    engine.sync({
+      provider: 'github',
+      flavor: 'mocha',
+      specificFolders: true,
+      monochrome: false,
+    });
+    await engine.flushPending();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(document.getElementById('gh-dir')?.getAttribute(FILE_ICONS_ATTR)).toBe('folder_src');
+    expect(document.getElementById('gh-file')?.getAttribute(FILE_ICONS_ATTR)).toBe('typescript');
+    expect(document.getElementById('gh-sub')?.getAttribute(FILE_ICONS_ATTR)).toBe('folder_git');
+    expect(document.getElementById('gh-tree-open')?.getAttribute(FILE_ICONS_ATTR)).toBe(
+      'folder_github',
+    );
+    expect(document.getElementById('gh-tree-open')?.getAttribute(FILE_ICONS_OPEN_ATTR)).toBe('1');
+    expect(document.getElementById('gh-release')?.getAttribute(FILE_ICONS_ATTR)).toBe('zip');
+    expect(engine.getStyledCount()).toBe(5);
+
+    // SPA safety: child node counts untouched
+    const afterChildCounts = ['gh-dir', 'gh-file', 'gh-sub', 'gh-tree-open', 'gh-release'].map(
+      (id) => document.getElementById(id)!.children.length,
+    );
+    expect(afterChildCounts).toEqual(initialChildCounts);
+
+    // Style sheet only emits usedIcons (5 icons, NOT all 656!) and contains zero raw var(--vscode-ctp-*)
+    const styleEl = document.getElementById(FILE_ICONS_STYLE_ID);
+    expect(styleEl).not.toBeNull();
+    const css = styleEl!.textContent ?? '';
+    expect(engine.getUsedIcons().length).toBe(5);
+    expect(css).toContain(ICON_CSS_VAR);
+    expect(css).toContain(OPEN_ICON_CSS_VAR);
+    expect(css).toContain(PALETTES.mocha.colors.blue.hex.replace('#', '%23'));
+    expect(css).not.toContain('var(--vscode-ctp-');
+    expect(css).not.toContain('[data-catppuccin-file-explorer-icons="haskell"]');
+
+    // Hot-swap flavor -> latte, monochrome -> true, specificFolders -> false (0 extra IPC!)
+    const t0 = performance.now();
+    engine.sync({
+      provider: 'github',
+      flavor: 'latte',
+      specificFolders: true,
+      monochrome: false,
+    });
+    const hotSwapMs = performance.now() - t0;
+    expect(hotSwapMs).toBeLessThan(25);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(styleEl!.textContent).toContain(PALETTES.latte.colors.blue.hex.replace('#', '%23'));
+
+    engine.sync({
+      provider: 'github',
+      flavor: 'latte',
+      specificFolders: false,
+      monochrome: true,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(document.getElementById('gh-dir')?.getAttribute(FILE_ICONS_ATTR)).toBe('_folder');
+    expect(styleEl!.textContent).toContain(PALETTES.latte.colors.text.hex.replace('#', '%23'));
+
+    // Clean full teardown leaves zero residue
+    engine.teardown();
+    expect(document.getElementById(FILE_ICONS_STYLE_ID)).toBeNull();
+    expect(document.querySelectorAll(`[${FILE_ICONS_ATTR}]`)).toHaveLength(0);
+    expect(document.querySelectorAll(`[${FILE_ICONS_OPEN_ATTR}]`)).toHaveLength(0);
+    expect(engine.getStyledCount()).toBe(0);
+  });
+
+  it('themes GitLab, Gitea, Forgejo/Codeberg, Bitbucket, Tangled, SourceHut, and custom self-hosted domains accurately', async () => {
+    const platformFixtures: Array<{
+      provider: 'gitlab' | 'gitea' | 'forgejo' | 'bitbucket' | 'tangled' | 'sourcehut' | 'custom';
+      html: string;
+      assertions: Array<{ id: string; expectedIcon: string; expectedOpen?: string | null }>;
+    }> = [
+      {
+        provider: 'gitlab',
+        html: `
+          <table class="tree-table"><tr class="tree-item" id="gl-file">
+            <td class="tree-item-file-name">
+              <span><svg><use href="#doc"></use></svg></span>
+              <a class="tree-item-link">\u200EDockerfile</a>
+            </td>
+          </tr></table>
+          <div class="file-tree-browser"><div class="repository-tree-list">
+            <div class="file-row folder is-open" id="gl-dir">
+              <svg></svg><span class="file-row-name">\u200Edocs</span>
+            </div>
+          </div></div>
+        `,
+        assertions: [
+          { id: 'gl-file', expectedIcon: 'docker' },
+          { id: 'gl-dir', expectedIcon: 'folder_docs', expectedOpen: '1' },
+        ],
+      },
+      {
+        provider: 'gitea',
+        html: `
+          <table id="repo-files-table">
+            <tr class="repo-file-item" id="gt-dir">
+              <td class="name"><svg class="svg octicon-file-directory-fill"></svg><a href="/tests">tests</a></td>
+            </tr>
+            <tr class="repo-file-item" id="gt-file">
+              <td class="name"><svg class="svg octicon-file"></svg><a href="/Cargo.toml">Cargo.toml</a></td>
+            </tr>
+          </table>
+          <div class="view-file-tree-items">
+            <div class="tree-item type-directory" id="gt-open">
+              <span class="item-toggle"><svg class="octicon-chevron-down"></svg></span>
+              <span class="item-content"><svg class="svg"></svg><span class="gt-ellipsis">src</span></span>
+            </div>
+          </div>
+        `,
+        assertions: [
+          { id: 'gt-dir', expectedIcon: 'folder_tests' },
+          { id: 'gt-file', expectedIcon: 'cargo' },
+          { id: 'gt-open', expectedIcon: 'folder_src', expectedOpen: '1' },
+        ],
+      },
+      {
+        provider: 'forgejo',
+        html: `
+          <table id="repo-files-table">
+            <tr class="entry" id="fg-dir">
+              <td class="name"><svg class="svg octicon-file-directory-fill"></svg><a href="/scripts">scripts</a></td>
+            </tr>
+            <tr class="entry" id="fg-file">
+              <td class="name"><svg class="svg octicon-file"></svg><a href="/main.rs">main.rs</a></td>
+            </tr>
+          </table>
+        `,
+        assertions: [
+          { id: 'fg-dir', expectedIcon: 'folder_scripts' },
+          { id: 'fg-file', expectedIcon: 'rust' },
+        ],
+      },
+      {
+        provider: 'bitbucket',
+        html: `
+          <table data-qa="repository-directory">
+            <tr id="bb-dir"><td><svg></svg><a aria-label="Directory, src">src</a></td></tr>
+            <tr id="bb-file"><td><svg></svg><a aria-label="File, package.json">package.json</a></td></tr>
+          </table>
+          <div data-qa="bk-file__header" id="bb-header">
+            <div><svg></svg></div>
+            <span>README.md</span>
+            <div><button aria-label="Copy File Path"></button></div>
+          </div>
+        `,
+        assertions: [
+          { id: 'bb-dir', expectedIcon: 'folder_src' },
+          { id: 'bb-file', expectedIcon: 'package-json' },
+          { id: 'bb-header', expectedIcon: 'readme' },
+        ],
+      },
+      {
+        provider: 'tangled',
+        html: `
+          <div class="file-tree">
+            <div class="tree-entry" data-kind="directory" id="tg-dir"><span class="tree-icon"></span><span class="tree-name">src</span></div>
+            <div class="tree-entry" data-kind="file" id="tg-file"><span class="tree-icon"></span><span class="tree-name">app.py</span></div>
+            <div class="tree-entry" data-kind="submodule" id="tg-sub"><span class="tree-icon"></span><span class="tree-name">sub</span></div>
+            <div class="tree-entry" data-kind="symlink" id="tg-sym"><span class="tree-icon"></span><span class="tree-name">alias</span></div>
+          </div>
+          <div class="diff-file-tree">
+            <div class="tree-directory" aria-expanded="true" id="tg-diff-open"><span class="tree-name">docs</span></div>
+          </div>
+        `,
+        assertions: [
+          { id: 'tg-dir', expectedIcon: 'folder_src' },
+          { id: 'tg-file', expectedIcon: 'python' },
+          { id: 'tg-sub', expectedIcon: 'folder_git' },
+          { id: 'tg-sym', expectedIcon: 'symlink' },
+          { id: 'tg-diff-open', expectedIcon: 'folder_docs', expectedOpen: '1' },
+        ],
+      },
+      {
+        provider: 'sourcehut',
+        html: `
+          <div class="tree-list">
+            <div class="mode"><span title="040000">drwxr-xr-x</span></div>
+            <div class="name tree" id="sh-dir"><a href="/src/">src/</a></div>
+            <div class="mode"><span title="160000">m---------</span></div>
+            <div class="name commit" id="sh-sub"><a href="/sub">sub</a></div>
+            <div class="mode"><span title="120000">lrwxrwxrwx</span></div>
+            <div class="name" id="sh-sym"><a href="/link">link</a></div>
+            <div class="mode"><span title="100644">-rw-r--r--</span></div>
+            <div class="name" id="sh-file"><a href="/Makefile">Makefile</a></div>
+          </div>
+        `,
+        assertions: [
+          { id: 'sh-dir', expectedIcon: 'folder_src' },
+          { id: 'sh-sub', expectedIcon: 'folder_git' },
+          { id: 'sh-sym', expectedIcon: 'symlink' },
+          { id: 'sh-file', expectedIcon: 'makefile' },
+        ],
+      },
+      {
+        provider: 'custom',
+        html: `
+          <table id="repo-files-table">
+            <tr class="entry" id="cust-fg">
+              <td class="name"><svg class="svg octicon-file"></svg><a href="/ci.yml">ci.yml</a></td>
+            </tr>
+          </table>
+          <div class="react-directory-filename-column" id="cust-gh">
+            <svg class="icon-directory"></svg>
+            <div class="react-directory-filename-cell"><a href="/src">src</a></div>
+          </div>
+        `,
+        assertions: [
+          { id: 'cust-fg', expectedIcon: 'yaml' },
+          { id: 'cust-gh', expectedIcon: 'folder_src' },
+        ],
+      },
+    ];
+
+    for (const fixture of platformFixtures) {
+      resetDom();
+      document.body.innerHTML = fixture.html;
+      const { engine } = createEngine();
+      engine.sync({
+        provider: fixture.provider,
+        flavor: 'mocha',
+        specificFolders: true,
+        monochrome: false,
+      });
+      await engine.flushPending();
+
+      for (const check of fixture.assertions) {
+        const el = document.getElementById(check.id);
+        expect(
+          el?.getAttribute(FILE_ICONS_ATTR),
+          `${fixture.provider} #${check.id}`,
+        ).toBe(check.expectedIcon);
+        if (check.expectedOpen !== undefined) {
+          expect(
+            el?.getAttribute(FILE_ICONS_OPEN_ATTR),
+            `${fixture.provider} #${check.id} open`,
+          ).toBe(check.expectedOpen);
+        }
+      }
+      engine.teardown();
+    }
+  });
+
+  it('wires ContentThemeController top-frame guard, CSP supplementary fallback, and PageDiagnostics', async () => {
+    document.body.innerHTML = `
+      <div class="react-directory-filename-column">
+        <svg class="icon-directory"></svg>
+        <div class="react-directory-filename-cell"><a>src</a></div>
+      </div>
+      <div class="react-directory-filename-column">
+        <svg class="octicon-file"></svg>
+        <div class="react-directory-filename-cell"><a>tsconfig.json</a></div>
+      </div>
+    `;
+
+    const settings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      flavor: 'mocha',
+      accent: 'mauve',
+      fileExplorerIcons: enableAllFileExplorerIcons(),
+    };
+
+    const fetchIconsSpy = vi.fn(async () => ({ ok: true as const, pack }));
+    const controller: ContentThemeController = createContentController({
+      doc: document,
+      win: window,
+      url: 'https://github.com/catppuccin/userstyles',
+      hostname: 'github.com',
+      isTopFrame: true,
+      loadSettingsFn: async () => settings,
+      fetchStyleCssFn: async () => ({
+        ok: true,
+        css: ':root{--bgColor-default:#1e1e2e;}',
+        renderMs: 0.4,
+        bytes: 31,
+      }),
+      fetchFileIconsPackFn: fetchIconsSpy,
+      disableObservers: true,
+    });
+
+    await controller.start();
+    await controller.getFileExplorerIcons().flushPending();
+
+    const diag = controller.getDiagnostics();
+    expect(diag.fileIconsProvider).toBe('github');
+    expect(diag.fileIconsCount).toBe(2);
+    expect(fetchIconsSpy).toHaveBeenCalledTimes(1);
+
+    // Subframe must NEVER run FileExplorerIconsEngine
+    const subFetchSpy = vi.fn(async () => ({ ok: true as const, pack }));
+    const subController = createContentController({
+      doc: document,
+      win: window,
+      url: 'https://github.com/catppuccin/userstyles',
+      hostname: 'github.com',
+      isTopFrame: false,
+      loadSettingsFn: async () => settings,
+      fetchStyleCssFn: async () => ({ ok: true, css: '', renderMs: 0.1, bytes: 0 }),
+      fetchFileIconsPackFn: subFetchSpy,
+      disableObservers: true,
+    });
+    await subController.start();
+    expect(subFetchSpy).not.toHaveBeenCalled();
+    expect(subController.getDiagnostics().fileIconsProvider).toBeNull();
+    subController.destroy();
+
+    controller.destroy();
+    expect(document.getElementById(FILE_ICONS_STYLE_ID)).toBeNull();
+
+    // CSP supplementary fallback verification
+    const inserted: string[] = [];
+    const fallbackTransport: FallbackTransport = {
+      insertCss: async (css) => {
+        inserted.push(css);
+        return { ok: true, bytes: css.length };
+      },
+      removeCss: async () => ({ ok: true, removed: true }),
+    };
+    const origCreate = document.createElement.bind(document);
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = origCreate(tagName);
+      if (tagName.toLowerCase() === 'style') {
+        Object.defineProperty(el, 'sheet', { value: null, configurable: true });
+      }
+      return el;
+    });
+    try {
+      const cspCtrl = createContentController({
+        doc: document,
+        win: window,
+        url: 'https://git.company.example/repo',
+        hostname: 'git.company.example',
+        isTopFrame: true,
+        loadSettingsFn: async () => ({
+          ...settings,
+          fileExplorerIcons: enableAllFileExplorerIcons({
+            customDomains: ['git.company.example'],
+          }),
+        }),
+        fetchFileIconsPackFn: async () => ({ ok: true as const, pack }),
+        fallbackTransport,
+        disableObservers: true,
+      });
+      await cspCtrl.start();
+      await cspCtrl.getFileExplorerIcons().flushPending();
+
+      expect(cspCtrl.getFileExplorerIcons().isUsingCspFallback()).toBe(true);
+      expect(inserted.some((css) => css.includes(ICON_CSS_VAR))).toBe(true);
+      cspCtrl.destroy();
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+});
+
+describe('Options UI — Enable All Icons / Disable All button & live SVG preview', () => {
+  const pack = loadRealIconsPack();
+
+  beforeEach(() => {
+    resetDom();
+  });
+
+  afterEach(() => {
+    resetDom();
+    vi.resetModules();
+    delete (globalThis as Record<string, unknown>).chrome;
+  });
+
+  it('starts enabled-all by default (7/7), disables cleanly on #disable-all-icons-btn, and re-enables all 7 platforms on #enable-all-icons-btn', async () => {
+    const html = fs
+      .readFileSync(OPTIONS_HTML_PATH, 'utf8')
+      .replace(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi, '')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+    document.documentElement.innerHTML = html;
+
+    let storedSettings: ExtensionSettings = createDefaultSettings();
+    const sentMessages: Array<Record<string, unknown>> = [];
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: 'test-options-ext',
+        getURL: (p: string) => `chrome-extension://test-options-ext/${p}`,
+        sendMessage: (
+          msg: Record<string, unknown>,
+          cb?: (res: unknown) => void,
+        ) => {
+          sentMessages.push(msg);
+          let response: unknown = { ok: true };
+          if (msg.type === 'GET_SETTINGS') {
+            response = { ok: true, settings: storedSettings };
+          } else if (msg.type === 'GET_ADAPTERS') {
+            response = { ok: true, adapters: [] };
+          } else if (msg.type === 'GET_FILE_ICONS_PACK') {
+            response = { ok: true, pack };
+          } else if (msg.type === 'UPDATE_SETTINGS') {
+            storedSettings = migrateSettings({
+              ...storedSettings,
+              ...(msg.patch as Partial<ExtensionSettings>),
+            });
+            response = { ok: true, settings: storedSettings };
+          }
+          if (cb) cb(response);
+          return Promise.resolve(response);
+        },
+        onMessage: { addListener: () => {}, removeListener: () => {} },
+      },
+      storage: {
+        local: {
+          get: (_k: unknown, cb?: (r: unknown) => void) => {
+            const out = { catppuccin_settings: storedSettings };
+            if (cb) cb(out);
+            return Promise.resolve(out);
+          },
+          set: (_items: unknown, cb?: () => void) => {
+            if (cb) cb();
+            return Promise.resolve();
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+    };
+
+    await import('../src/ui/options/options');
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    await new Promise((r) => setTimeout(r, 40));
+
+    const enableBtn = document.getElementById('enable-all-icons-btn') as HTMLButtonElement;
+    const disableBtn = document.getElementById('disable-all-icons-btn') as HTMLButtonElement;
+    const masterToggle = document.getElementById('opt-icons-enabled') as HTMLInputElement;
+    const navBadge = document.getElementById('nav-icons-badge')!;
+    const statusText = document.getElementById('icons-status-text')!;
+    const previewImgs = document.querySelectorAll('#icons-preview-grid img.icon-preview-img');
+
+    // Default state: enabled-all across all 7 platforms!
+    expect(enableBtn).not.toBeNull();
+    expect(disableBtn).not.toBeNull();
+    expect(masterToggle.checked).toBe(true);
+    expect(enableBtn.disabled).toBe(true);
+    expect(disableBtn.disabled).toBe(false);
+    expect(navBadge.textContent).toBe('7/7');
+    expect(statusText.textContent).toContain('7 / 7 platforms');
+    expect(statusText.textContent).toContain('656 icons');
+    expect(previewImgs.length).toBe(10);
+    for (const img of Array.from(previewImgs)) {
+      const src = img.getAttribute('src') ?? '';
+      expect(src.startsWith('data:image/svg+xml,')).toBe(true);
+      expect(src).not.toContain('var(--vscode-ctp-');
+    }
+    const initialProviders = document.querySelectorAll<HTMLInputElement>(
+      '#icons-providers-grid input[type="checkbox"]',
+    );
+    expect(initialProviders).toHaveLength(7);
+    expect(Array.from(initialProviders).every((el) => el.checked)).toBe(true);
+
+    // Click "Disable All"
+    disableBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(storedSettings.fileExplorerIcons.enabled).toBe(false);
+    expect(countEnabledFileExplorerProviders(storedSettings.fileExplorerIcons)).toBe(0);
+    expect(masterToggle.checked).toBe(false);
+    expect(enableBtn.disabled).toBe(false);
+    expect(disableBtn.disabled).toBe(true);
+    expect(navBadge.textContent).toBe('Off');
+
+    // Click "Enable All Icons" to turn everything back on in one click
+    enableBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(storedSettings.fileExplorerIcons.enabled).toBe(true);
+    expect(countEnabledFileExplorerProviders(storedSettings.fileExplorerIcons)).toBe(7);
+    expect(masterToggle.checked).toBe(true);
+    expect(enableBtn.disabled).toBe(true);
+    expect(disableBtn.disabled).toBe(false);
+    expect(navBadge.textContent).toBe('7/7');
+    const reenabledProviders = document.querySelectorAll<HTMLInputElement>(
+      '#icons-providers-grid input[type="checkbox"]',
+    );
+    expect(reenabledProviders).toHaveLength(7);
+    expect(Array.from(reenabledProviders).every((el) => el.checked)).toBe(true);
+    expect(
+      sentMessages.some((m) => m.type === 'UPDATE_SETTINGS'),
+    ).toBe(true);
+  });
+});

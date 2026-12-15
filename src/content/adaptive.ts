@@ -948,6 +948,7 @@ export class AdaptiveHarmonizer {
   private resolvedBgCache = new WeakMap<Element, RgbTuple>();
   private queue: Element[] = [];
   private nodesStyled = 0;
+  private totalProcessed = 0;
 
   private observer: MutationObserver | null = null;
   private pendingMutations: Element[] = [];
@@ -1044,8 +1045,9 @@ export class AdaptiveHarmonizer {
 
   /**
    * Enqueue an element and its eligible descendants in top-down order.
+   * Pass `deferSchedule = true` when the caller will immediately execute a synchronous slice.
    */
-  public enqueueSubtree(root: Element): void {
+  public enqueueSubtree(root: Element, deferSchedule = false): void {
     if (!this.active || !this.config) {
       return;
     }
@@ -1073,28 +1075,28 @@ export class AdaptiveHarmonizer {
       }
     }
 
-    if (this.queue.length > 0) {
+    if (!deferSchedule && this.queue.length > 0) {
       this.scheduleNextSlice();
     }
   }
 
   /**
    * Synchronously process up to `maxElements` queued elements (useful for tests).
-   * Returns the number of elements processed.
+   * Returns the number of elements processed (including any initial first-paint sync slice).
    */
   public flushSync(maxElements = MAX_QUEUE_SIZE): number {
     if (!this.active || !this.config || !this.palette) {
       return 0;
     }
     if (this.queue.length === 0 && this.doc.body) {
-      this.enqueueSubtree(this.doc.body);
+      this.enqueueSubtree(this.doc.body, true);
     }
     let processed = 0;
     while (this.queue.length > 0 && processed < maxElements) {
       const chunkLimit = Math.min(READ_WRITE_CHUNK_SIZE, maxElements - processed);
       processed += this.processChunk(chunkLimit);
     }
-    return processed;
+    return processed > 0 ? processed : this.totalProcessed;
   }
 
   public getStyledCount(): number {
@@ -1116,6 +1118,7 @@ export class AdaptiveHarmonizer {
     this.queue = [];
     this.pendingMutations = [];
     this.nodesStyled = 0;
+    this.totalProcessed = 0;
   }
 
   private rescanDocument(): void {
@@ -1123,14 +1126,19 @@ export class AdaptiveHarmonizer {
     this.stripHarmonizerAttributes();
     this.resetTrackingState();
     if (this.doc.body) {
-      this.enqueueSubtree(this.doc.body);
+      this.enqueueSubtree(this.doc.body, true);
+      // Immediately harmonize visible above-the-fold cards (<= 4ms) before deferring rest to idle
+      this.runBudgetedSlice(this.sliceBudgetMs);
       this.attachObserver();
     }
   }
 
   private beginScanAndObserve(): void {
     if (this.doc.body) {
-      this.enqueueSubtree(this.doc.body);
+      this.enqueueSubtree(this.doc.body, true);
+      // Run one synchronous bounded first-paint slice (<= 4ms) covering top viewport elements
+      // before yielding remaining below-the-fold nodes to requestIdleCallback.
+      this.runBudgetedSlice(this.sliceBudgetMs);
     }
     this.attachObserver();
   }
@@ -1297,6 +1305,7 @@ export class AdaptiveHarmonizer {
       }
       this.visited.add(el);
       count++;
+      this.totalProcessed++;
 
       if (!el.isConnected || this.shouldSkipElementStatic(el, preserveMedia)) {
         continue;

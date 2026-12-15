@@ -71,13 +71,19 @@ export function compactCss(css: string): string {
 
 /**
  * Minimal zero-FOUC root backdrop stamped synchronously at `document_start`
- * while a compiled upstream style bundle is fetched from `background.js`.
+ * on cold cache while a compiled upstream style bundle is fetched from `background.js`.
+ * Smoothly shields `body` via `data-ctp-pending="1"` (capped by a strict 150ms failsafe).
  */
 export function buildInstantBackdropCss(
   config: Pick<EffectiveSiteConfig, 'flavor' | 'oledCrust' | 'isDark'>,
 ): string {
   const palette = getFlavorPalette(config.flavor, config.oledCrust);
-  return `html{background-color:${palette.colors.base.hex};color-scheme:${palette.dark ? 'dark' : 'light'};}`;
+  const bg = palette.colors.base.hex;
+  const scheme = palette.dark ? 'dark' : 'light';
+  return (
+    `html,body{background-color:${bg}!important;color-scheme:${scheme}!important;}` +
+    `html[data-ctp-pending="1"] body{opacity:0!important;}`
+  );
 }
 
 /**

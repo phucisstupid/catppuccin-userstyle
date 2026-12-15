@@ -13,6 +13,7 @@ import {
   tabsApi,
 } from '../../shared/browser-api';
 import { createDefaultSettings, createDefaultSiteRule } from '../../shared/defaults';
+import { matchFileExplorerProvider } from '../../shared/file-icons';
 import {
   requestAdapters,
   requestReapplyTheme,
@@ -269,6 +270,11 @@ function computeMockDiagnostics(state: PopupState): PageDiagnostics | null {
     }
   }
 
+  const matchedIconProvider = matchFileExplorerProvider(
+    state.hostname,
+    state.settings.fileExplorerIcons,
+  );
+
   return {
     hostname: state.hostname,
     enabled: effective.enabled && activeEngine !== 'off',
@@ -276,6 +282,8 @@ function computeMockDiagnostics(state: PopupState): PageDiagnostics | null {
     adapterId,
     adapterName,
     matchedStyleIds,
+    fileIconsProvider: matchedIconProvider,
+    fileIconsCount: matchedIconProvider ? 42 : 0,
     flavor: effective.flavor,
     accent: effective.accent,
     injectionMs,
@@ -365,6 +373,8 @@ async function initPopup(): Promise<void> {
   const siteToggleLabel = byId<HTMLLabelElement>('site-toggle-label');
   const engineStatusPill = byId<HTMLSpanElement>('engine-status-pill');
   const engineStatusText = byId<HTMLSpanElement>('engine-status-text');
+  const siteIconsPill = byId<HTMLButtonElement>('site-icons-pill');
+  const siteIconsText = byId<HTMLSpanElement>('site-icons-text');
   const siteCaveatNote = byId<HTMLDivElement>('site-caveat-note');
   const siteCaveatText = byId<HTMLSpanElement>('site-caveat-text');
   const telemetryChip = byId<HTMLSpanElement>('telemetry-chip');
@@ -557,6 +567,21 @@ async function initPopup(): Promise<void> {
       telemetryChip.classList.toggle('is-muted', diagnostics.styleBytes === 0 && diagnostics.injectionMs === 0);
     }
 
+    // File Explorer Icons chip (shown when active on supported git platforms)
+    const iconProvider = hasSite ? diagnostics?.fileIconsProvider ?? null : null;
+    const iconCount = diagnostics?.fileIconsCount ?? 0;
+    if (iconProvider && iconCount > 0) {
+      siteIconsText.textContent = `Icons: ${iconCount}`;
+      siteIconsPill.title = `Catppuccin File Explorer Icons (${iconCount} styled) — click to configure`;
+      siteIconsPill.hidden = false;
+    } else if (iconProvider) {
+      siteIconsText.textContent = 'Icons';
+      siteIconsPill.title = 'Catppuccin File Explorer Icons enabled on this site — click to configure';
+      siteIconsPill.hidden = false;
+    } else {
+      siteIconsPill.hidden = true;
+    }
+
     // Engine Mode Segmented Control
     const activeMode: EngineMode = !hasSite
       ? 'off'
@@ -736,6 +761,23 @@ async function initPopup(): Promise<void> {
     params.set('flavor', resolveUiFlavor(state.settings, state.prefersDark));
     params.set('accent', state.settings.accent);
     if (state.settings.oledCrust) params.set('oled', '1');
+    window.location.href = `../options/options.html?${params.toString()}`;
+  });
+
+  siteIconsPill.addEventListener('click', () => {
+    if (inExtension) {
+      const url = runtimeApi.getURL('ui/options/options.html#icons');
+      const opened = window.open(url, '_blank', 'noopener');
+      if (!opened) {
+        void runtimeApi.openOptionsPage();
+      }
+      return;
+    }
+    const params = new URLSearchParams();
+    params.set('flavor', resolveUiFlavor(state.settings, state.prefersDark));
+    params.set('accent', state.settings.accent);
+    params.set('tab', 'icons');
+    params.set('icons', state.settings.fileExplorerIcons.enabled ? '1' : '0');
     window.location.href = `../options/options.html?${params.toString()}`;
   });
 

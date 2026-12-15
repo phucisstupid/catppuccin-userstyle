@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "upstreamWebExtension": {
+    "repo": "https://github.com/catppuccin/web-file-explorer-icons",
+    "version": "1.7.1",
+    "commit": "c3064d4",
+    "license": "MIT"
+  },
+  "upstreamIcons": {
+    "repo": "https://github.com/catppuccin/vscode-icons",
+    "version": "1.26.0",
+    "commit": "b6915da9f6889b683a110aa747de96c2820a537d",
+    "license": "MIT",
+    "sourceDir": "icons/css-variables"
+  },
+  "counts": {
+    "icons": 656,
+    "openFolderIcons": 116,
+    "fileNames": 1084,
+    "fileExtensions": 729,
+    "folderNames": 421,
+    "languageIds": 138,
+    "totalAssociations": 2372
+  }
+}

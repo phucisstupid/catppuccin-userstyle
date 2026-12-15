@@ -68,6 +68,35 @@ export interface SiteRule {
   customCss?: string;
 }
 
+export type FileExplorerProviderId =
+  | 'github'
+  | 'gitlab'
+  | 'gitea'
+  | 'forgejo'
+  | 'bitbucket'
+  | 'tangled'
+  | 'sourcehut';
+
+export interface FileExplorerIconsConfig {
+  enabled: boolean;
+  providers: Record<FileExplorerProviderId, boolean>;
+  specificFolders: boolean;
+  monochrome: boolean;
+  customDomains: string[];
+}
+
+export interface FileIconsPack {
+  readonly version: 1;
+  readonly iconCount: number;
+  readonly icons: Readonly<Record<string, string>>;
+  readonly associations: {
+    readonly fileNames: Readonly<Record<string, string>>;
+    readonly fileExtensions: Readonly<Record<string, string>>;
+    readonly folderNames: Readonly<Record<string, string>>;
+    readonly languageIds: Readonly<Record<string, string>>;
+  };
+}
+
 export interface ExtensionSettings {
   globalEnabled: boolean;
   flavor: FlavorId;
@@ -83,6 +112,7 @@ export interface ExtensionSettings {
   preserveMedia: boolean;
   disabledAdapters: string[];
   siteRules: Record<string, SiteRule>;
+  fileExplorerIcons: FileExplorerIconsConfig;
   version: number;
 }
 
@@ -154,6 +184,7 @@ export interface EffectiveSiteConfig {
   readonly customCss: string;
   readonly matchedRuleHost: string | null;
   readonly disabledAdapters: readonly string[];
+  readonly fileExplorerIcons: FileExplorerIconsConfig;
 }
 
 export interface AdapterRenderContext {
@@ -184,6 +215,8 @@ export interface PageDiagnostics {
   injectionMs: number;
   styleBytes: number;
   adaptiveNodesStyled: number;
+  fileIconsCount?: number;
+  fileIconsProvider?: FileExplorerProviderId | 'custom' | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +263,8 @@ export type ExtMessage =
       readonly flavor: FlavorId;
       readonly accent: AccentId;
       readonly oledCrust?: boolean;
-    };
+    }
+  | { readonly type: 'GET_FILE_ICONS_PACK' };
 
 export type ExtMessageType = ExtMessage['type'];
 
@@ -282,6 +316,10 @@ export interface ExtResponseSuccessMap {
     readonly css: string;
     readonly renderMs: number;
     readonly bytes: number;
+  };
+  GET_FILE_ICONS_PACK: {
+    readonly ok: true;
+    readonly pack: FileIconsPack;
   };
 }
 

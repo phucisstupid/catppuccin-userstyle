@@ -55,6 +55,21 @@ export interface ScriptingCssInjection {
   readonly origin?: 'AUTHOR' | 'USER';
 }
 
+export interface RegisteredContentScript {
+  readonly id: string;
+  readonly matches?: string[];
+  readonly excludeMatches?: string[];
+  readonly css?: string[];
+  readonly js?: string[];
+  readonly runAt?: 'document_start' | 'document_end' | 'document_idle';
+  readonly allFrames?: boolean;
+  readonly persistAcrossSessions?: boolean;
+}
+
+export interface ContentScriptFilter {
+  readonly ids?: string[];
+}
+
 // Minimal internal runtime shape to avoid requiring @types/chrome or webextension-polyfill.
 interface RawStorageArea {
   get(
@@ -111,6 +126,7 @@ interface RawExtensionNamespace {
       ) => boolean | Promise<unknown> | void
     >;
     onInstalled?: RawEvent<(details: InstalledDetails) => void>;
+    onStartup?: RawEvent<() => void>;
     getURL?(path: string): string;
     openOptionsPage?(cb?: () => void): Promise<void> | void;
     getManifest?(): Record<string, unknown>;
@@ -157,6 +173,18 @@ interface RawExtensionNamespace {
       injection: ScriptingCssInjection,
       cb?: () => void,
     ): Promise<void> | void;
+    registerContentScripts?(
+      scripts: RegisteredContentScript[],
+      cb?: () => void,
+    ): Promise<void> | void;
+    unregisterContentScripts?(
+      filter?: ContentScriptFilter,
+      cb?: () => void,
+    ): Promise<void> | void;
+    getRegisteredContentScripts?(
+      filter?: ContentScriptFilter,
+      cb?: (scripts: RegisteredContentScript[]) => void,
+    ): Promise<RegisteredContentScript[]> | void;
   };
   action?: RawActionApi;
   browserAction?: RawActionApi;
@@ -426,6 +454,17 @@ export const runtimeApi = {
     };
   },
 
+  onStartup(listener: () => void): () => void {
+    const event = getRawApi()?.runtime?.onStartup;
+    if (!event) {
+      return () => {};
+    }
+    event.addListener(listener);
+    return () => {
+      event.removeListener(listener);
+    };
+  },
+
   getURL(path: string): string {
     const fn = getRawApi()?.runtime?.getURL;
     return fn ? fn(path) : path;
@@ -564,6 +603,42 @@ export const scriptingApi = {
     await callApi<void>(api, (cb) =>
       cb ? scripting.removeCSS(injection, cb) : scripting.removeCSS(injection),
     );
+  },
+
+  async registerContentScripts(
+    scripts: RegisteredContentScript[],
+  ): Promise<void> {
+    const api = getRawApi();
+    const fn = api?.scripting?.registerContentScripts;
+    if (!api || !fn) {
+      return;
+    }
+    await callApi<void>(api, (cb) => (cb ? fn(scripts, cb) : fn(scripts)));
+  },
+
+  async unregisterContentScripts(filter?: ContentScriptFilter): Promise<void> {
+    const api = getRawApi();
+    const fn = api?.scripting?.unregisterContentScripts;
+    if (!api || !fn) {
+      return;
+    }
+    await callApi<void>(api, (cb) =>
+      cb ? fn(filter, cb) : filter ? fn(filter) : fn(),
+    );
+  },
+
+  async getRegisteredContentScripts(
+    filter?: ContentScriptFilter,
+  ): Promise<RegisteredContentScript[]> {
+    const api = getRawApi();
+    const fn = api?.scripting?.getRegisteredContentScripts;
+    if (!api || !fn) {
+      return [];
+    }
+    const result = await callApi<RegisteredContentScript[]>(api, (cb) =>
+      cb ? fn(filter, cb) : filter ? fn(filter) : fn(),
+    );
+    return Array.isArray(result) ? result : [];
   },
 };
 

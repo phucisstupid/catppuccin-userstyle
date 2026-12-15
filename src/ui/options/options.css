@@ -1024,7 +1024,206 @@ body {
 }
 
 /* ---------------------------------------------------------------------------
- * View 3: Adaptive Engine
+ * View 3: File Explorer Icons
+ * ------------------------------------------------------------------------- */
+
+.icons-hero-card {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border-color: var(--ui-accent-ring);
+}
+
+.icons-hero-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.icons-hero-copy {
+  flex: 1;
+  min-width: 240px;
+}
+
+.icons-hero-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.icons-enable-all-btn {
+  padding: 9px 16px;
+  font-size: 13px;
+}
+
+.icons-preview-box {
+  border-radius: 11px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-canvas);
+  overflow: hidden;
+}
+
+.icons-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--ctp-bg-crust);
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.icons-preview-heading {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ctp-text-muted);
+}
+
+.icons-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+}
+
+.icon-preview-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-card);
+  border: 1px solid var(--ui-border);
+  min-width: 0;
+}
+
+.icon-preview-img {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.icon-preview-name {
+  font-family: var(--ui-font-mono);
+  font-size: 11.5px;
+  color: var(--ctp-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.providers-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.provider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-canvas);
+  transition: border-color var(--ui-transition-fast), opacity var(--ui-transition-fast);
+}
+
+.provider-card:hover {
+  border-color: var(--ui-border-strong);
+}
+
+.provider-card.is-active {
+  border-color: var(--ui-accent-ring);
+}
+
+.provider-card.is-inactive {
+  opacity: 0.78;
+}
+
+.provider-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.provider-name {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 680;
+  color: var(--ctp-text-primary);
+}
+
+.custom-domain-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.custom-domain-form .ctp-input {
+  flex: 1;
+}
+
+.custom-domains-list {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.custom-domains-list:empty {
+  display: none;
+}
+
+.custom-domain-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px 4px 10px;
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-canvas);
+  border: 1px solid var(--ui-border-strong);
+  font-family: var(--ui-font-mono);
+  font-size: 12px;
+  color: var(--ctp-text-primary);
+}
+
+.custom-domain-remove {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ctp-text-muted);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+  transition: background-color var(--ui-transition-fast), color var(--ui-transition-fast);
+}
+
+.custom-domain-remove:hover {
+  background: rgba(var(--ctp-red-rgb), 0.18);
+  color: var(--ctp-red);
+}
+
+.custom-domains-empty[hidden] {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * View 4: Adaptive Engine
  * ------------------------------------------------------------------------- */
 
 .tier-grid {
@@ -1239,11 +1438,16 @@ body {
   }
 
   .adapters-grid,
+  .providers-grid,
   .tier-grid,
   .backup-grid,
   .about-grid,
   .mode-legend-grid,
   .rule-form-grid {
     grid-template-columns: 1fr;
+  }
+
+  .icons-preview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

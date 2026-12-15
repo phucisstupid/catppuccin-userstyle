@@ -576,6 +576,10 @@ describe('Upstream compiled bundles structural audit (all 128 bundles)', () => {
     expect(mochaCss).toContain('.a3s');
     expect(mochaCss).toContain('.aoO.T-I-atl');
 
+    // Theme-only discipline (AGENTS.md): ZERO invented left side highlight bars on unread/selected rows
+    expect(mochaCss).not.toMatch(/inset\s+[1-9]\d*px\s+0\s+0\s+0/i);
+    expect(latteCss).not.toMatch(/inset\s+[1-9]\d*px\s+0\s+0\s+0/i);
+
     // Embedded email media safety & dark-mode white newsletter legibility (#4c4f69 ink)
     expect(mochaCss).toMatch(/\.a3s[^}]*img[^}]*filter:none\s*!important/);
     expect(mochaCss).toContain('#4c4f69');

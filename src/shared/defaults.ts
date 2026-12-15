@@ -2,6 +2,10 @@
  * Default settings, schema constants, and rule factory helpers.
  */
 
+import {
+  cloneFileExplorerIconsConfig,
+  createDefaultFileExplorerIconsConfig,
+} from './file-icons';
 import type { EngineMode, ExtensionSettings, SiteRule } from './types';
 
 export const SETTINGS_VERSION = 1;
@@ -41,6 +45,13 @@ export const DEFAULT_SETTINGS: Readonly<ExtensionSettings> = Object.freeze({
   preserveMedia: true,
   disabledAdapters: [],
   siteRules: {},
+  fileExplorerIcons: Object.freeze({
+    ...createDefaultFileExplorerIconsConfig(),
+    providers: Object.freeze({
+      ...createDefaultFileExplorerIconsConfig().providers,
+    }),
+    customDomains: Object.freeze([]) as unknown as string[],
+  }),
   version: SETTINGS_VERSION,
 });
 
@@ -52,6 +63,9 @@ export function createDefaultSettings(): ExtensionSettings {
     ...DEFAULT_SETTINGS,
     disabledAdapters: [],
     siteRules: {},
+    fileExplorerIcons: cloneFileExplorerIconsConfig(
+      DEFAULT_SETTINGS.fileExplorerIcons,
+    ),
   };
 }
 

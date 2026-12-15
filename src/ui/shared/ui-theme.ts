@@ -8,6 +8,10 @@
 
 import { isExtensionContext } from '../../shared/browser-api';
 import {
+  disableAllFileExplorerIcons,
+  enableAllFileExplorerIcons,
+} from '../../shared/file-icons';
+import {
   getFlavorPalette,
   getPaletteCssVariables,
   isAccentId,
@@ -33,6 +37,7 @@ export interface PreviewQueryOverrides {
   readonly accent?: AccentId;
   readonly oledCrust?: boolean;
   readonly autoSystemTheme?: boolean;
+  readonly icons?: boolean;
   readonly tab?: string;
   readonly host?: string;
   readonly engine?: 'curated' | 'adaptive' | 'off';
@@ -182,6 +187,7 @@ export function parsePreviewQueryOverrides(
   const rawAccent = params.get('accent')?.trim().toLowerCase();
   const rawOled = parseBoolParam(params.get('oled'));
   const rawAuto = parseBoolParam(params.get('auto'));
+  const rawIcons = parseBoolParam(params.get('icons'));
   const rawTab = params.get('tab')?.trim().toLowerCase() || undefined;
   const rawHost = params.get('host')?.trim().toLowerCase() || undefined;
   const rawEngine = params.get('engine')?.trim().toLowerCase();
@@ -196,6 +202,7 @@ export function parsePreviewQueryOverrides(
     accent: isAccentId(rawAccent) ? rawAccent : undefined,
     oledCrust: rawOled,
     autoSystemTheme: rawAuto,
+    icons: rawIcons,
     tab: rawTab,
     host: rawHost,
     engine,
@@ -225,6 +232,12 @@ export function applyStandaloneQueryOverrides(
         : query.flavor !== undefined
           ? false
           : settings.autoSystemTheme,
+    fileExplorerIcons:
+      query.icons === true
+        ? enableAllFileExplorerIcons(settings.fileExplorerIcons)
+        : query.icons === false
+          ? disableAllFileExplorerIcons(settings.fileExplorerIcons)
+          : settings.fileExplorerIcons,
   };
 
   return { settings: next, query };

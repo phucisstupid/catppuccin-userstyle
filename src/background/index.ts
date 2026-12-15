@@ -20,10 +20,16 @@ import {
   tabsApi,
   type BrowserMessageSender,
   type BrowserTab,
+  type RegisteredContentScript,
 } from '../shared/browser-api';
 import { createDefaultSettings, STORAGE_KEY } from '../shared/defaults';
 import { onRuntimeMessage, sendTabMessage } from '../shared/messaging';
 import { getAccentForeground, getFlavorPalette } from '../shared/palette';
+import {
+  computePrepaintExcludeMatches,
+  PREPAINT_SCRIPT_ID,
+  resolvePrepaintCssPath,
+} from '../shared/prepaint';
 import {
   exportSettingsJson,
   extractHostnameFromUrl,
@@ -44,6 +50,7 @@ import type {
   ExtensionSettings,
   ExtMessage,
   ExtResponse,
+  FileIconsPack,
   FlavorId,
   PageDiagnostics,
   SiteAdapterMetadata,
@@ -56,6 +63,8 @@ const SAFE_STYLE_ID_REGEX = /^[a-z0-9][a-z0-9-]{0,80}$/;
 export type StyleBundleLoader = (
   styleId: string,
 ) => Promise<CompiledStyleBundle | null>;
+
+export type FileIconsPackLoader = () => Promise<FileIconsPack | null>;
 
 const FLAVOR_BADGE_LABELS: Readonly<Record<FlavorId, string>> = {
   latte: 'LT',
@@ -84,6 +93,53 @@ const fallbackCssByFrame = new Map<string, TrackedFallbackCss>();
 const styleBundleCache = new Map<string, CompiledStyleBundle>();
 const inflightBundleLoads = new Map<string, Promise<CompiledStyleBundle | null>>();
 let customStyleBundleLoader: StyleBundleLoader | null = null;
+let cachedFileIconsPack: FileIconsPack | null = null;
+let inflightFileIconsPackLoad: Promise<FileIconsPack | null> | null = null;
+let customFileIconsPackLoader: FileIconsPackLoader | null = null;
+let prepaintSyncQueue: Promise<void> = Promise.resolve();
+
+async function performPrepaintSync(settings: ExtensionSettings): Promise<void> {
+  try {
+    await scriptingApi.unregisterContentScripts({ ids: [PREPAINT_SCRIPT_ID] });
+  } catch {
+    // Ignore when no previous pre-paint registration exists.
+  }
+
+  if (!settings.globalEnabled) {
+    return;
+  }
+
+  const script: RegisteredContentScript = {
+    id: PREPAINT_SCRIPT_ID,
+    matches: ['http://*/*', 'https://*/*'],
+    excludeMatches: computePrepaintExcludeMatches(settings),
+    css: [resolvePrepaintCssPath(settings)],
+    runAt: 'document_start',
+    allFrames: false,
+    persistAcrossSessions: true,
+  };
+
+  try {
+    await scriptingApi.registerContentScripts([script]);
+  } catch {
+    // Never break settings saves if the host environment rejects dynamic script registration.
+  }
+}
+
+/**
+ * Synchronize the browser-native `ctp-prepaint` MV3 dynamic CSS content script
+ * with the current settings. Calls are serialized so rapid setting toggles never race.
+ */
+export function syncPrepaintContentScript(
+  settings: ExtensionSettings,
+): Promise<void> {
+  const next = prepaintSyncQueue.then(
+    () => performPrepaintSync(settings),
+    () => performPrepaintSync(settings),
+  );
+  prepaintSyncQueue = next;
+  return next;
+}
 
 function fallbackFrameKey(tabId: number, frameId: number): string {
   return `${tabId}:${frameId}`;
@@ -110,6 +166,72 @@ export function clearStyleBundleCache(): void {
  */
 export function setStyleBundleLoader(loader: StyleBundleLoader | null): void {
   customStyleBundleLoader = loader;
+}
+
+/**
+ * Clear the cached File Explorer Icons pack (intended for tests).
+ */
+export function clearFileIconsPackCache(): void {
+  cachedFileIconsPack = null;
+  inflightFileIconsPackLoad = null;
+}
+
+/**
+ * Override the File Explorer Icons pack loader (pass `null` to restore default fetch loader).
+ */
+export function setFileIconsPackLoader(loader: FileIconsPackLoader | null): void {
+  customFileIconsPackLoader = loader;
+}
+
+async function defaultLoadFileIconsPack(): Promise<FileIconsPack | null> {
+  const url = runtimeApi.getURL('icons-pack/file-explorer-icons.json');
+  try {
+    const response = await fetch(url);
+    if (!response.ok) {
+      return null;
+    }
+    const parsed = (await response.json()) as unknown;
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      (parsed as FileIconsPack).version === 1 &&
+      typeof (parsed as FileIconsPack).icons === 'object' &&
+      (parsed as FileIconsPack).icons !== null &&
+      typeof (parsed as FileIconsPack).associations === 'object' &&
+      (parsed as FileIconsPack).associations !== null
+    ) {
+      return parsed as FileIconsPack;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadFileIconsPackCached(): Promise<FileIconsPack | null> {
+  if (cachedFileIconsPack) {
+    return cachedFileIconsPack;
+  }
+  if (inflightFileIconsPackLoad) {
+    return inflightFileIconsPackLoad;
+  }
+
+  const loader = customFileIconsPackLoader ?? defaultLoadFileIconsPack;
+  const promise = Promise.resolve()
+    .then(() => loader())
+    .then((pack) => {
+      if (pack) {
+        cachedFileIconsPack = pack;
+      }
+      return pack;
+    })
+    .catch(() => null)
+    .finally(() => {
+      inflightFileIconsPackLoad = null;
+    });
+
+  inflightFileIconsPackLoad = promise;
+  return promise;
 }
 
 async function defaultLoadStyleBundle(
@@ -407,7 +529,10 @@ export async function handleRuntimeMessage(
         message.patch,
         Boolean(message.replace),
       );
-      await broadcastSettingsToTabs(settings);
+      await Promise.all([
+        syncPrepaintContentScript(settings),
+        broadcastSettingsToTabs(settings),
+      ]);
       return { ok: true, settings };
     }
 
@@ -475,7 +600,10 @@ export async function handleRuntimeMessage(
       }
 
       const toggled = await toggleSiteEnabled(hostname, message.enabled);
-      await broadcastSettingsToTabs(toggled.settings, toggled.hostname);
+      await Promise.all([
+        syncPrepaintContentScript(toggled.settings),
+        broadcastSettingsToTabs(toggled.settings, toggled.hostname),
+      ]);
 
       return {
         ok: true,
@@ -505,7 +633,10 @@ export async function handleRuntimeMessage(
         return result;
       }
       const saved = await saveSettings(result.settings);
-      await broadcastSettingsToTabs(saved);
+      await Promise.all([
+        syncPrepaintContentScript(saved),
+        broadcastSettingsToTabs(saved),
+      ]);
       return { ok: true, settings: saved };
     }
 
@@ -630,6 +761,17 @@ export async function handleRuntimeMessage(
       const renderMs = Number((performance.now() - startedAt).toFixed(3));
       return { ok: true, css, renderMs, bytes };
     }
+
+    case 'GET_FILE_ICONS_PACK': {
+      const pack = await loadFileIconsPackCached();
+      if (!pack) {
+        return {
+          ok: false,
+          error: 'File explorer icon pack is unavailable.',
+        };
+      }
+      return { ok: true, pack };
+    }
   }
 }
 
@@ -657,9 +799,17 @@ export function initBackground(): void {
   runtimeApi.onInstalled((details) => {
     void (async () => {
       const settings = await ensureSettingsInitialized();
+      await syncPrepaintContentScript(settings);
       if (details.reason === 'install' || details.reason === 'update') {
         await broadcastSettingsToTabs(settings);
       }
+    })();
+  });
+
+  runtimeApi.onStartup(() => {
+    void (async () => {
+      const settings = await loadSettings();
+      await syncPrepaintContentScript(settings);
     })();
   });
 
@@ -672,7 +822,10 @@ export function initBackground(): void {
       const hostname = extractHostnameFromUrl(targetTab?.url);
       if (!hostname) return;
       const toggled = await toggleSiteEnabled(hostname);
-      await broadcastSettingsToTabs(toggled.settings, toggled.hostname);
+      await Promise.all([
+        syncPrepaintContentScript(toggled.settings),
+        broadcastSettingsToTabs(toggled.settings, toggled.hostname),
+      ]);
     })();
   });
 
@@ -709,6 +862,7 @@ export function initBackground(): void {
 
   subscribeSettings((nextSettings) => {
     void (async () => {
+      await syncPrepaintContentScript(nextSettings);
       const tabs = await tabsApi.query({});
       await Promise.allSettled(
         tabs.map((tab) => updateBadgeForTab(tab, nextSettings)),

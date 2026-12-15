@@ -68,6 +68,7 @@
             role="tab"
             id="tab-appearance"
             data-view="appearance"
+            data-tab="appearance"
             aria-selected="true"
             aria-controls="view-appearance"
           >
@@ -91,6 +92,7 @@
             role="tab"
             id="tab-sites"
             data-view="sites"
+            data-tab="sites"
             aria-selected="false"
             aria-controls="view-sites"
           >
@@ -107,8 +109,40 @@
             type="button"
             class="nav-item"
             role="tab"
+            id="tab-icons"
+            data-view="icons"
+            data-tab="icons"
+            aria-selected="false"
+            aria-controls="view-icons"
+          >
+            <svg viewBox="0 0 18 18" aria-hidden="true" focusable="false">
+              <path
+                d="M2.5 5.2c0-.9.7-1.6 1.6-1.6h3.2l1.5 1.6h5.1c.9 0 1.6.7 1.6 1.6v6c0 .9-.7 1.6-1.6 1.6H4.1c-.9 0-1.6-.7-1.6-1.6V5.2Z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.45"
+                stroke-linejoin="round"
+              />
+              <path
+                d="M7.4 8.7 5.8 10.3 7.4 11.9 M10.6 8.7 12.2 10.3 10.6 11.9"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span>File Explorer Icons</span>
+            <span class="nav-count mono" id="nav-icons-badge">7/7</span>
+          </button>
+
+          <button
+            type="button"
+            class="nav-item"
+            role="tab"
             id="tab-adaptive"
             data-view="adaptive"
+            data-tab="adaptive"
             aria-selected="false"
             aria-controls="view-adaptive"
           >
@@ -131,6 +165,7 @@
             role="tab"
             id="tab-backup"
             data-view="backup"
+            data-tab="backup"
             aria-selected="false"
             aria-controls="view-backup"
           >
@@ -598,7 +633,173 @@
           </div>
         </section>
 
-        <!-- VIEW 3: ADAPTIVE ENGINE -->
+        <!-- VIEW 3: FILE EXPLORER ICONS -->
+        <section
+          class="view-panel"
+          id="view-icons"
+          role="tabpanel"
+          aria-labelledby="tab-icons"
+          hidden
+        >
+          <header class="view-header">
+            <div>
+              <h2 class="view-title">File Explorer Icons</h2>
+              <p class="view-desc">
+                Replace repository file &amp; folder icons across GitHub, GitLab, Gitea, Codeberg, Bitbucket, Tangled, and SourceHut with all <strong>656 official Catppuccin icons</strong> from <span class="mono">catppuccin/web-file-explorer-icons</span>, automatically synced to your active flavor.
+              </p>
+            </div>
+            <span class="ctp-pill ctp-pill--curated" id="icons-status-pill">
+              <span class="ctp-pill-dot" aria-hidden="true"></span>
+              <span id="icons-status-text">7 / 7 platforms · 656 icons</span>
+            </span>
+          </header>
+
+          <!-- Prominent One-Click Action Card -->
+          <div class="ctp-card icons-hero-card">
+            <div class="icons-hero-main">
+              <div class="icons-hero-copy">
+                <h3 class="card-title">All 656 Catppuccin File &amp; Folder Icons</h3>
+                <p class="card-desc">
+                  Enable every official icon across all 7 supported git hosts in a single click, or toggle individual platforms and self-hosted instances below.
+                </p>
+              </div>
+
+              <div class="icons-hero-controls">
+                <button
+                  type="button"
+                  class="ctp-btn ctp-btn-primary icons-enable-all-btn"
+                  id="enable-all-icons-btn"
+                >
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                    <path
+                      d="M3 8.4 6.3 11.7 13 4.6"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>Enable All Icons</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="ctp-btn ctp-btn-secondary"
+                  id="disable-all-icons-btn"
+                >
+                  Disable All
+                </button>
+
+                <label
+                  class="ctp-switch"
+                  title="Master switch for Catppuccin File Explorer Icons"
+                  aria-label="Enable Catppuccin File Explorer Icons"
+                >
+                  <input type="checkbox" id="opt-icons-enabled" checked />
+                  <span class="ctp-switch-track"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Live Flavor-Synced SVG Preview Strip -->
+            <div class="icons-preview-box">
+              <div class="icons-preview-bar">
+                <span class="icons-preview-heading">Live Icon Preview</span>
+                <span class="ctp-pill ctp-pill--accent mono" id="icons-preview-meta">
+                  Mocha · 656 icons
+                </span>
+              </div>
+              <div
+                class="icons-preview-grid"
+                id="icons-preview-grid"
+                aria-label="Live flavor-synced Catppuccin file explorer icon preview"
+              ></div>
+            </div>
+          </div>
+
+          <!-- 7 Supported Platforms -->
+          <div class="ctp-card section-card">
+            <div class="section-card-head">
+              <div>
+                <h3 class="card-title">Supported Platforms</h3>
+                <p class="card-desc">
+                  Toggle Catppuccin file explorer icons per code hosting platform. Enabling any platform activates File Explorer Icons automatically.
+                </p>
+              </div>
+              <span class="ctp-pill mono" id="icons-providers-counter">7 / 7 enabled</span>
+            </div>
+
+            <div class="providers-grid" id="icons-providers-grid"></div>
+          </div>
+
+          <!-- Icon Behavior Options -->
+          <div class="ctp-card setting-card">
+            <h3 class="card-title">Icon Display Options</h3>
+
+            <div class="switch-list">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h4 class="setting-subtitle">Specific Folder Icons</h4>
+                  <p class="setting-desc">
+                    Use distinctive icons for common directories like <span class="mono">src/</span>, <span class="mono">.github/</span>, <span class="mono">tests/</span>, and <span class="mono">docs/</span> instead of the generic folder icon.
+                  </p>
+                </div>
+                <label class="ctp-switch" aria-label="Enable specific folder icons">
+                  <input type="checkbox" id="opt-icons-specific-folders" checked />
+                  <span class="ctp-switch-track"></span>
+                </label>
+              </div>
+
+              <div class="card-divider"></div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h4 class="setting-subtitle">Monochrome Icons</h4>
+                  <p class="setting-desc">
+                    Render all 656 icons in your active flavor's primary <span class="mono">text</span> tone for a calm, minimal look.
+                  </p>
+                </div>
+                <label class="ctp-switch" aria-label="Enable monochrome file explorer icons">
+                  <input type="checkbox" id="opt-icons-monochrome" />
+                  <span class="ctp-switch-track"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Self-Hosted Custom Domains -->
+          <div class="ctp-card section-card">
+            <div>
+              <h3 class="card-title">Self-Hosted Git Domains</h3>
+              <p class="card-desc">
+                Add private GitHub Enterprise, self-hosted GitLab, Gitea, or Forgejo hostnames (e.g. <span class="mono">git.company.com</span>) to enable Catppuccin file explorer icons on your own instances.
+              </p>
+            </div>
+
+            <form class="custom-domain-form" id="icons-custom-domain-form">
+              <input
+                type="text"
+                class="ctp-input mono"
+                id="icons-custom-domain-input"
+                placeholder="e.g. git.company.com or forgejo.local"
+                aria-label="Self-hosted git hostname"
+                autocomplete="off"
+              />
+              <button type="submit" class="ctp-btn ctp-btn-primary" id="icons-add-domain-btn">
+                Add Domain
+              </button>
+            </form>
+            <span class="field-error" id="icons-custom-domain-error" hidden></span>
+
+            <div class="custom-domains-list" id="icons-custom-domains-list"></div>
+            <p class="card-desc custom-domains-empty" id="icons-custom-domains-empty">
+              No self-hosted domains added yet.
+            </p>
+          </div>
+        </section>
+
+        <!-- VIEW 4: ADAPTIVE ENGINE -->
         <section
           class="view-panel"
           id="view-adaptive"
@@ -806,7 +1007,7 @@
               <div class="setting-info">
                 <h3 class="card-title">Reset to Defaults</h3>
                 <p class="card-desc">
-                  Restores default Mocha + Mauve settings, re-enables all curated styles, and clears per-site rules.
+                  Restores default Mocha + Mauve settings, re-enables all curated styles and file explorer icons, and clears per-site rules.
                 </p>
               </div>
               <div class="reset-actions">
@@ -841,6 +1042,7 @@
                   <li><strong>Zero external network calls:</strong> 100% local CSS &amp; palette assets, zero telemetry or analytics.</li>
                   <li><strong>Cross-browser MV3:</strong> Native builds for Chrome MV3 and Firefox 109+ MV3 with CSP-safe fallback injection.</li>
                   <li><strong>Official Catppuccin Palette v1.7+:</strong> All 4 flavors &times; 26 colors with WCAG 2.1 contrast calculation.</li>
+                  <li><strong>File Explorer Icons Attribution (MIT):</strong> 656 icons &amp; 2,372 associations from <span class="mono">catppuccin/web-file-explorer-icons</span> (v1.7.1) &amp; <span class="mono">catppuccin/vscode-icons</span> (v1.26.0).</li>
                 </ul>
               </div>
             </div>

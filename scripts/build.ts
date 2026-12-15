@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
+import { getPrepaintVariants } from '../src/shared/prepaint';
 
 type BrowserTarget = 'chrome' | 'firefox';
 
@@ -34,6 +35,12 @@ const DIST_ROOT = path.join(ROOT, 'dist');
 const MANIFESTS_DIR = path.join(ROOT, 'manifests');
 const PUBLIC_ICONS_DIR = path.join(ROOT, 'public', 'icons');
 const GENERATED_STYLES_DIR = path.join(ROOT, 'generated', 'styles');
+const GENERATED_FILE_ICONS_FILE = path.join(
+  ROOT,
+  'generated',
+  'icons',
+  'file-explorer-icons.json',
+);
 const MIN_STRICT_STYLE_BUNDLES = 100;
 
 const ENTRIES: readonly EntrySpec[] = [
@@ -265,6 +272,44 @@ function copyCompiledStyles(outDir: string, isStrict: boolean): string[] {
   return [];
 }
 
+function copyFileIconsPack(outDir: string, isStrict: boolean): string[] {
+  if (!fs.existsSync(GENERATED_FILE_ICONS_FILE)) {
+    if (isStrict) {
+      return [
+        'generated/icons/file-explorer-icons.json (missing — run "npm run compile:icons" first)',
+      ];
+    }
+    console.log(
+      '  [skip] file explorer icons pack (generated/icons/file-explorer-icons.json not present yet — run "npm run compile:icons")',
+    );
+    return [];
+  }
+
+  const destDir = path.join(outDir, 'icons-pack');
+  fs.mkdirSync(destDir, { recursive: true });
+  const destFile = path.join(destDir, 'file-explorer-icons.json');
+  fs.copyFileSync(GENERATED_FILE_ICONS_FILE, destFile);
+  const bytes = fs.statSync(GENERATED_FILE_ICONS_FILE).size;
+  console.log(
+    `  [ok]   icons-pack/file-explorer-icons.json (${formatSize(bytes)} raw)`,
+  );
+  return [];
+}
+
+function emitPrepaintCss(outDir: string): void {
+  const variants = getPrepaintVariants();
+  let totalBytes = 0;
+  for (const variant of variants) {
+    const destPath = path.join(outDir, variant.path);
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    fs.writeFileSync(destPath, variant.css, 'utf8');
+    totalBytes += Buffer.byteLength(variant.css, 'utf8');
+  }
+  console.log(
+    `  [ok]   prepaint/*.css (${variants.length} files, ${formatSize(totalBytes)} raw)`,
+  );
+}
+
 async function buildTarget(
   target: BrowserTarget,
   options: { isDev: boolean; isStrict: boolean },
@@ -277,9 +322,11 @@ async function buildTarget(
 
   buildManifest(target, outDir);
   copyIcons(outDir);
+  emitPrepaintCss(outDir);
   const missingAssets = [
     ...copyUiAssets(outDir, options.isStrict),
     ...copyCompiledStyles(outDir, options.isStrict),
+    ...copyFileIconsPack(outDir, options.isStrict),
   ];
 
   const missingEntries: string[] = [];

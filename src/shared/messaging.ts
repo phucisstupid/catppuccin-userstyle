@@ -29,6 +29,7 @@ const MESSAGE_TYPES: ReadonlySet<string> = new Set<ExtMessageType>([
   'INSERT_CSS_FALLBACK',
   'REMOVE_CSS_FALLBACK',
   'GET_STYLE_CSS',
+  'GET_FILE_ICONS_PACK',
 ]);
 
 /**
@@ -201,4 +202,10 @@ export function requestStyleCss(params: {
     accent: params.accent,
     oledCrust: params.oledCrust,
   });
+}
+
+export function requestFileIconsPack(): Promise<
+  ExtResponseFor<'GET_FILE_ICONS_PACK'>
+> {
+  return sendRuntimeMessage({ type: 'GET_FILE_ICONS_PACK' });
 }

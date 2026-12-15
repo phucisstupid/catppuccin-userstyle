@@ -1,9 +1,11 @@
 /**
  * Lightweight Runtime Environment Observer:
  * 1. Watches OS/browser `prefers-color-scheme: dark` changes for live `autoSystemTheme`.
- * 2. Debounced SPA / hydration guard that watches `<html>` (`data-ctp-*` removal)
- *    and `<body>` (`style` / `class` hydration overwrites, e.g. X/Twitter & Next.js)
- *    plus `pageshow` / `popstate` transitions without expensive subtree observers.
+ * 2. Instant (0ms) SPA navigation recovery (`turbo:before-render`, `turbo:render`,
+ *    `turbo:load`, `yt-navigate-start`, `yt-navigate-finish`, `popstate`, `pageshow`)
+ *    and immediate `data-ctp-*` root-attribute restoration BEFORE browser paint.
+ * 3. Debounced `<html>`/`<body>` `style` / `class` hydration guard without expensive
+ *    subtree observers.
  */
 
 import {
@@ -16,6 +18,8 @@ import {
 export interface PageObserverCallbacks {
   readonly onSystemThemeChange: (prefersDark: boolean) => void;
   readonly onHydrationCheck: () => void;
+  /** Immediate (0ms, pre-paint) integrity & SPA recovery callback. */
+  readonly onImmediateIntegrityCheck?: () => void;
 }
 
 export interface PageObserverOptions {
@@ -34,6 +38,18 @@ const ROOT_WATCHED_ATTRS = [
   'class',
 ];
 const BODY_WATCHED_ATTRS = ['style', 'class'];
+
+const DOC_SPA_EVENTS = [
+  'turbo:before-render',
+  'turbo:render',
+  'turbo:load',
+] as const;
+
+const WIN_SPA_EVENTS = [
+  'yt-navigate-start',
+  'yt-navigate-finish',
+  'popstate',
+] as const;
 
 /**
  * Safely query `prefers-color-scheme: dark` in browsers and happy-dom/Node tests.
@@ -65,7 +81,7 @@ export class PageEnvironmentObserver {
   private bodyWaitObserver: MutationObserver | null = null;
   private hydrationTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private popstateHandler: (() => void) | null = null;
+  private spaNavHandler: (() => void) | null = null;
   private pageshowHandler: ((e: PageTransitionEvent) => void) | null = null;
   private domReadyHandler: (() => void) | null = null;
 
@@ -129,6 +145,17 @@ export class PageEnvironmentObserver {
   // Internal Listeners
   // -------------------------------------------------------------------------
 
+  private triggerImmediateCheck(): void {
+    if (!this.started) {
+      return;
+    }
+    if (this.callbacks.onImmediateIntegrityCheck) {
+      this.callbacks.onImmediateIntegrityCheck();
+    } else {
+      this.scheduleHydrationCheck();
+    }
+  }
+
   private scheduleHydrationCheck(): void {
     if (!this.started) {
       return;
@@ -159,9 +186,17 @@ export class PageEnvironmentObserver {
       if (typeof mql.addEventListener === 'function') {
         mql.addEventListener('change', listener);
       } else if (
-        typeof (mql as MediaQueryList & { addListener?: (fn: (e: MediaQueryListEvent) => void) => void }).addListener === 'function'
+        typeof (
+          mql as MediaQueryList & {
+            addListener?: (fn: (e: MediaQueryListEvent) => void) => void;
+          }
+        ).addListener === 'function'
       ) {
-        (mql as MediaQueryList & { addListener: (fn: (e: MediaQueryListEvent) => void) => void }).addListener(listener);
+        (
+          mql as MediaQueryList & {
+            addListener: (fn: (e: MediaQueryListEvent) => void) => void;
+          }
+        ).addListener(listener);
       }
     } catch {
       // Ignore matchMedia limitations in synthetic environments.
@@ -178,9 +213,17 @@ export class PageEnvironmentObserver {
       if (typeof this.mediaQuery.removeEventListener === 'function') {
         this.mediaQuery.removeEventListener('change', this.mediaListener);
       } else if (
-        typeof (this.mediaQuery as MediaQueryList & { removeListener?: (fn: (e: MediaQueryListEvent) => void) => void }).removeListener === 'function'
+        typeof (
+          this.mediaQuery as MediaQueryList & {
+            removeListener?: (fn: (e: MediaQueryListEvent) => void) => void;
+          }
+        ).removeListener === 'function'
       ) {
-        (this.mediaQuery as MediaQueryList & { removeListener: (fn: (e: MediaQueryListEvent) => void) => void }).removeListener(this.mediaListener);
+        (
+          this.mediaQuery as MediaQueryList & {
+            removeListener: (fn: (e: MediaQueryListEvent) => void) => void;
+          }
+        ).removeListener(this.mediaListener);
       }
     } catch {
       // Ignore cleanup errors.
@@ -190,15 +233,21 @@ export class PageEnvironmentObserver {
   }
 
   private attachNavigationListeners(): void {
-    this.popstateHandler = () => {
-      this.scheduleHydrationCheck();
+    this.spaNavHandler = () => {
+      this.triggerImmediateCheck();
     };
     this.pageshowHandler = (event) => {
       if (event.persisted) {
-        this.scheduleHydrationCheck();
+        this.triggerImmediateCheck();
       }
     };
-    this.win.addEventListener('popstate', this.popstateHandler);
+
+    for (const evt of DOC_SPA_EVENTS) {
+      this.doc.addEventListener(evt, this.spaNavHandler);
+    }
+    for (const evt of WIN_SPA_EVENTS) {
+      this.win.addEventListener(evt, this.spaNavHandler);
+    }
     this.win.addEventListener('pageshow', this.pageshowHandler);
 
     if (this.doc.readyState === 'loading') {
@@ -206,7 +255,7 @@ export class PageEnvironmentObserver {
         this.domReadyHandler = null;
         if (!this.started) return;
         this.attachBodyGuard();
-        this.scheduleHydrationCheck();
+        this.triggerImmediateCheck();
       };
       this.doc.addEventListener('DOMContentLoaded', this.domReadyHandler, {
         once: true,
@@ -215,9 +264,14 @@ export class PageEnvironmentObserver {
   }
 
   private detachNavigationListeners(): void {
-    if (this.popstateHandler) {
-      this.win.removeEventListener('popstate', this.popstateHandler);
-      this.popstateHandler = null;
+    if (this.spaNavHandler) {
+      for (const evt of DOC_SPA_EVENTS) {
+        this.doc.removeEventListener(evt, this.spaNavHandler);
+      }
+      for (const evt of WIN_SPA_EVENTS) {
+        this.win.removeEventListener(evt, this.spaNavHandler);
+      }
+      this.spaNavHandler = null;
     }
     if (this.pageshowHandler) {
       this.win.removeEventListener('pageshow', this.pageshowHandler);
@@ -237,8 +291,21 @@ export class PageEnvironmentObserver {
     if (!root) {
       return;
     }
-    this.rootObserver = new MutationObserver(() => {
-      this.scheduleHydrationCheck();
+    this.rootObserver = new MutationObserver((records) => {
+      let ctpAttrMutated = false;
+      for (let i = 0; i < records.length; i++) {
+        const attr = records[i]?.attributeName;
+        if (attr && attr.startsWith('data-ctp-')) {
+          ctpAttrMutated = true;
+          break;
+        }
+      }
+      if (ctpAttrMutated) {
+        // Restore wiped `data-ctp-*` root attributes immediately (0ms, before paint)
+        this.triggerImmediateCheck();
+      } else {
+        this.scheduleHydrationCheck();
+      }
     });
     this.rootObserver.observe(root, {
       attributes: true,
@@ -276,7 +343,7 @@ export class PageEnvironmentObserver {
     this.bodyWaitObserver = new MutationObserver(() => {
       if (this.doc.body) {
         this.attachBodyGuard();
-        this.scheduleHydrationCheck();
+        this.triggerImmediateCheck();
       }
     });
     this.bodyWaitObserver.observe(root, { childList: true });

@@ -16,10 +16,17 @@ import {
   SETTINGS_VERSION,
   STORAGE_KEY,
 } from './defaults';
+import {
+  cloneFileExplorerIconsConfig,
+  createDefaultFileExplorerIconsConfig,
+  FILE_EXPLORER_PROVIDER_IDS,
+} from './file-icons';
 import { isAccentId, isFlavorId, PALETTES } from './palette';
 import type {
   EffectiveSiteConfig,
   ExtensionSettings,
+  FileExplorerIconsConfig,
+  FileExplorerProviderId,
   FlavorId,
   SiteRule,
 } from './types';
@@ -243,6 +250,48 @@ function sanitizeSiteRules(raw: unknown): Record<string, SiteRule> {
   return rules;
 }
 
+const MAX_CUSTOM_ICON_DOMAINS = 128;
+
+export function sanitizeFileExplorerIcons(
+  raw: unknown,
+): FileExplorerIconsConfig {
+  const defaults = createDefaultFileExplorerIconsConfig();
+  if (!isPlainRecord(raw)) {
+    return defaults;
+  }
+
+  const providers = { ...defaults.providers } as Record<
+    FileExplorerProviderId,
+    boolean
+  >;
+  if (isPlainRecord(raw.providers)) {
+    for (const id of FILE_EXPLORER_PROVIDER_IDS) {
+      providers[id] = readBoolean(raw.providers[id], defaults.providers[id]);
+    }
+  }
+
+  const customDomains: string[] = [];
+  if (Array.isArray(raw.customDomains)) {
+    const seen = new Set<string>();
+    for (const entry of raw.customDomains) {
+      if (typeof entry !== 'string') continue;
+      const host = normalizeHostname(entry);
+      if (!host || seen.has(host)) continue;
+      seen.add(host);
+      customDomains.push(host);
+      if (customDomains.length >= MAX_CUSTOM_ICON_DOMAINS) break;
+    }
+  }
+
+  return {
+    enabled: readBoolean(raw.enabled, defaults.enabled),
+    providers,
+    specificFolders: readBoolean(raw.specificFolders, defaults.specificFolders),
+    monochrome: readBoolean(raw.monochrome, defaults.monochrome),
+    customDomains,
+  };
+}
+
 /**
  * Validate and migrate arbitrary persisted/imported data into a strict, safe
  * `ExtensionSettings` object at the current `SETTINGS_VERSION`.
@@ -286,6 +335,7 @@ export function migrateSettings(raw: unknown): ExtensionSettings {
     preserveMedia: readBoolean(raw.preserveMedia, DEFAULT_SETTINGS.preserveMedia),
     disabledAdapters: sanitizeDisabledAdapters(raw.disabledAdapters),
     siteRules: sanitizeSiteRules(raw.siteRules),
+    fileExplorerIcons: sanitizeFileExplorerIcons(raw.fileExplorerIcons),
     version: SETTINGS_VERSION,
   };
 
@@ -301,6 +351,7 @@ export function cloneSettings(settings: ExtensionSettings): ExtensionSettings {
     ...settings,
     disabledAdapters: [...settings.disabledAdapters],
     siteRules,
+    fileExplorerIcons: cloneFileExplorerIconsConfig(settings.fileExplorerIcons),
   };
 }
 
@@ -354,6 +405,7 @@ export function resolveEffectiveConfig(
     customCss: rule?.customCss ?? '',
     matchedRuleHost: match?.host ?? null,
     disabledAdapters: settings.disabledAdapters,
+    fileExplorerIcons: cloneFileExplorerIconsConfig(settings.fileExplorerIcons),
   };
 }
 
@@ -546,6 +598,10 @@ export async function updateSettings(
         : base.disabledAdapters,
     siteRules:
       patch.siteRules !== undefined ? patch.siteRules : base.siteRules,
+    fileExplorerIcons:
+      patch.fileExplorerIcons !== undefined
+        ? patch.fileExplorerIcons
+        : base.fileExplorerIcons,
     version: SETTINGS_VERSION,
   };
   return saveSettings(merged);

@@ -16,8 +16,21 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  FILE_ICONS_ATTR,
+  FILE_ICONS_OPEN_ATTR,
+  PROVIDER_REPLACEMENTS,
+  buildIconVariableRule,
+  buildPlatformIconCss,
+} from '../src/content/file-explorer-icons';
+import { resolveFileIconName } from '../src/shared/file-icons';
 import { instantiateStyleBundle } from '../src/shared/style-template';
-import type { AccentId, CompiledStyleBundle, FlavorId } from '../src/shared/types';
+import type {
+  AccentId,
+  CompiledStyleBundle,
+  FileIconsPack,
+  FlavorId,
+} from '../src/shared/types';
 
 const ROOT = process.cwd();
 const DIST_CHROME = path.join(ROOT, 'dist', 'chrome');
@@ -130,6 +143,212 @@ function loadDistBundle(id: string): CompiledStyleBundle {
   return JSON.parse(
     fs.readFileSync(path.join(DIST_CHROME, 'styles', `${id}.json`), 'utf8'),
   ) as CompiledStyleBundle;
+}
+
+function loadDistFileIconsPack(): FileIconsPack {
+  return JSON.parse(
+    fs.readFileSync(path.join(DIST_CHROME, 'icons-pack', 'file-explorer-icons.json'), 'utf8'),
+  ) as FileIconsPack;
+}
+
+/**
+ * Realistic GitHub File Explorer fixture combining `dist/chrome/styles/github.json`
+ * with the real 656-icon Catppuccin File Explorer Icons CSS engine (`buildPlatformIconCss`
+ * + `buildIconVariableRule` + `resolveFileIconName`) across both the main repo file table
+ * (`.react-directory-filename-column`) and the left side tree (`ul[aria-label="Files"]`).
+ */
+function buildGitHubFileIconsFixtureHtml(flavor: FlavorId, accent: AccentId): string {
+  const ghBundle = loadDistBundle('github');
+  const ghCss = instantiateStyleBundle(
+    ghBundle,
+    flavor,
+    accent,
+    'https://github.com/catppuccin/userstyle',
+    'github.com',
+  );
+  const pack = loadDistFileIconsPack();
+  const isLight = flavor === 'latte';
+
+  const entries: ReadonlyArray<{
+    readonly name: string;
+    readonly kind: 'folder' | 'file' | 'submodule';
+    readonly isOpen?: boolean;
+    readonly commit: string;
+    readonly age: string;
+  }> = [
+    { name: '.github', kind: 'folder', isOpen: false, commit: 'ci: verify 656 icons & 128 upstream styles', age: '12 minutes ago' },
+    { name: 'src', kind: 'folder', isOpen: true, commit: 'feat(icons): add 7-platform SPA-safe icon engine', age: '8 minutes ago' },
+    { name: 'tests', kind: 'folder', isOpen: false, commit: 'test(icons): verify all 7 platforms and Enable All UI', age: '4 minutes ago' },
+    { name: 'vendor', kind: 'submodule', isOpen: false, commit: 'chore(vendor): pin catppuccin/vscode-icons v1.26.0', age: '25 minutes ago' },
+    { name: '.gitignore', kind: 'file', commit: 'chore: keep compiled generated/ out of git', age: '1 hour ago' },
+    { name: 'Dockerfile', kind: 'file', commit: 'build: reproducible offline icon compiler image', age: '2 hours ago' },
+    { name: 'index.ts', kind: 'file', commit: 'feat(content): wire lazy GET_FILE_ICONS_PACK loader', age: '6 minutes ago' },
+    { name: 'package.json', kind: 'file', commit: 'build: add compile:icons and compile:icons:verify', age: '15 minutes ago' },
+    { name: 'README.md', kind: 'file', commit: 'docs: add File Explorer Icons guide & MIT notices', age: '10 minutes ago' },
+    { name: 'tsconfig.json', kind: 'file', commit: 'chore: strict TypeScript config', age: '3 hours ago' },
+  ];
+
+  const usedIcons = new Set<string>();
+  const taggedEntries = entries.map((e) => {
+    const iconName = resolveFileIconName(pack, e.name, e.kind, {
+      isOpen: false,
+      specificFolders: true,
+    });
+    usedIcons.add(iconName);
+    return { ...e, iconName };
+  });
+
+  const iconsCss = [
+    buildPlatformIconCss(PROVIDER_REPLACEMENTS.github),
+    ...Array.from(usedIcons).map((iconName) =>
+      buildIconVariableRule(pack, iconName, flavor, false),
+    ),
+  ].join('\n');
+
+  const sideTreeItems = taggedEntries
+    .map((e) => {
+      const openAttr = e.isOpen ? ` ${FILE_ICONS_OPEN_ATTR}="1"` : '';
+      const svgCls =
+        e.kind === 'folder'
+          ? e.isOpen
+            ? 'octicon octicon-file-directory-open-fill'
+            : 'octicon octicon-file-directory-fill'
+          : e.kind === 'submodule'
+            ? 'octicon octicon-file-submodule'
+            : 'octicon octicon-file';
+      return `<li class="tree-row">
+        <div class="PRIVATE_TreeView-item-content" ${FILE_ICONS_ATTR}="${e.iconName}"${openAttr}>
+          <span class="PRIVATE_TreeView-item-visual">
+            <svg class="${svgCls}" width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M2 2h12v12H2z"/></svg>
+          </span>
+          <span class="PRIVATE_TreeView-item-content-text">${e.name}</span>
+        </div>
+      </li>`;
+    })
+    .join('\n');
+
+  const tableRows = taggedEntries
+    .map((e) => {
+      const svgCls =
+        e.kind === 'folder'
+          ? 'icon-directory'
+          : e.kind === 'submodule'
+            ? 'octicon-file-submodule'
+            : 'octicon-file';
+      const aria = e.kind === 'submodule' ? ` aria-label="${e.name} (Submodule)"` : '';
+      return `<tr class="dir-row">
+        <td>
+          <div class="react-directory-filename-column" ${FILE_ICONS_ATTR}="${e.iconName}">
+            <svg class="${svgCls}" width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M2 2h12v12H2z"/></svg>
+            <div class="react-directory-filename-cell">
+              <a href="#${e.name}"${aria}>${e.name}</a>
+            </div>
+          </div>
+        </td>
+        <td class="muted">${e.commit}</td>
+        <td class="muted" style="text-align:right;white-space:nowrap;">${e.age}</td>
+      </tr>`;
+    })
+    .join('\n');
+
+  return `<!DOCTYPE html>
+<html lang="en" data-color-mode="${isLight ? 'light' : 'dark'}" data-dark-theme="dark" data-light-theme="light" data-ctp-flavor="${flavor}" data-ctp-accent="${accent}">
+  <head>
+    <meta charset="UTF-8" />
+    <title>GitHub + Catppuccin File Explorer Icons (${flavor})</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, sans-serif;
+        background: var(--bgColor-default);
+        color: var(--fgColor-default);
+        font-size: 13.5px;
+      }
+      .AppHeader {
+        background: var(--header-bgColor);
+        color: var(--header-fgColor-default);
+        border-bottom: 1px solid var(--borderColor-default);
+        padding: 12px 24px;
+        display: flex; align-items: center; justify-content: space-between;
+      }
+      .repo-crumb { font-size: 16px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+      .repo-crumb a { color: var(--fgColor-accent); text-decoration: none; }
+      .badge-pill {
+        font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px;
+        border: 1px solid var(--borderColor-default); color: var(--fgColor-muted);
+      }
+      .gh-shell {
+        max-width: 1200px; margin: 20px auto; padding: 0 24px;
+        display: grid; grid-template-columns: 270px 1fr; gap: 20px; align-items: start;
+      }
+      .Box {
+        background: var(--bgColor-default);
+        border: 1px solid var(--borderColor-default);
+        border-radius: 8px; overflow: hidden;
+      }
+      .Box-header {
+        background: var(--bgColor-muted);
+        border-bottom: 1px solid var(--borderColor-default);
+        padding: 10px 16px; display: flex; align-items: center; justify-content: space-between;
+        font-weight: 600; font-size: 13px;
+      }
+      ul[aria-label="Files"] {
+        list-style: none; margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 2px;
+      }
+      .PRIVATE_TreeView-item-content {
+        display: flex; align-items: center; gap: 9px; padding: 6px 10px; border-radius: 6px;
+        font-size: 13px; color: var(--fgColor-default);
+      }
+      .PRIVATE_TreeView-item-content[${FILE_ICONS_OPEN_ATTR}="1"] {
+        background: var(--bgColor-muted); font-weight: 600;
+      }
+      .PRIVATE_TreeView-item-visual { display: inline-flex; align-items: center; width: 16px; height: 16px; flex-shrink: 0; }
+      .dir-table { width: 100%; border-collapse: collapse; }
+      .dir-row td {
+        padding: 9px 16px; border-bottom: 1px solid var(--borderColor-muted, var(--borderColor-default));
+        font-size: 13px; vertical-align: middle;
+      }
+      .dir-row:last-child td { border-bottom: none; }
+      .react-directory-filename-column { display: flex; align-items: center; gap: 10px; }
+      .react-directory-filename-column svg { width: 16px; height: 16px; flex-shrink: 0; }
+      .react-directory-filename-cell a {
+        color: var(--fgColor-default); text-decoration: none; font-weight: 500;
+      }
+      .muted { color: var(--fgColor-muted); }
+    </style>
+    <style id="ctp-ext-style" data-ctp-managed="1">${ghCss}</style>
+    <style id="ctp-file-icons-style" data-ctp-managed="1">${iconsCss}</style>
+  </head>
+  <body>
+    <header class="AppHeader">
+      <div class="repo-crumb">
+        <a href="#org">catppuccin</a> / <a href="#repo"><strong>catppuccin-userstyle</strong></a>
+        <span class="badge-pill">656 File Explorer Icons Active</span>
+      </div>
+      <span class="badge-pill">Mocha · Mauve · 7 Platforms</span>
+    </header>
+    <main class="gh-shell">
+      <aside class="Box">
+        <div class="Box-header"><span>Files</span><span class="muted">main</span></div>
+        <ul aria-label="Files">
+          ${sideTreeItems}
+        </ul>
+      </aside>
+      <section class="Box">
+        <div class="Box-header">
+          <span>catppuccin-bot · feat: integrate all 656 web-file-explorer-icons</span>
+          <span class="muted">10 entries · 0 DOM mutations</span>
+        </div>
+        <table class="dir-table">
+          <tbody>
+            ${tableRows}
+          </tbody>
+        </table>
+      </section>
+    </main>
+  </body>
+</html>`;
 }
 
 /**
@@ -1059,6 +1278,128 @@ function buildAdaptiveSampleHtml(flavor: 'latte' | 'mocha', accent: string): str
 </html>`;
 }
 
+function buildLinkNavFixtureHtml(
+  page: 'a' | 'b',
+  flavor: 'mocha' | 'latte',
+  accent: string,
+): string {
+  const settings = {
+    globalEnabled: true,
+    flavor,
+    autoSystemTheme: false,
+    lightFlavor: 'latte',
+    darkFlavor: 'mocha',
+    accent,
+    oledCrust: false,
+    customScrollbars: true,
+    customSelection: true,
+    adaptiveFallback: true,
+    adaptiveContrastBoost: true,
+    preserveMedia: true,
+    disabledAdapters: [],
+    siteRules: {},
+    version: 1,
+  };
+  const ghCss = instantiateStyleBundle(
+    loadDistBundle('github'),
+    flavor,
+    accent as AccentId,
+    'https://github.com/catppuccin/userstyle',
+    'github.com',
+  );
+  // Minimal inline curated CSS matching our 127.0.0.1 navigation test via customCss rule
+  // so `content.js` exercises the real curated/adaptive fast-cache + prepaint pipeline end-to-end!
+  const testSettings = {
+    ...settings,
+    siteRules: {
+      '127.0.0.1': {
+        hostname: '127.0.0.1',
+        enabled: true,
+        mode: 'adaptive',
+        customCss: '/* zero-flash-nav-marker */ .nav-card { border-color: var(--ctp-accent) !important; }',
+      },
+    },
+  };
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Zero-Flash Navigation Page ${page.toUpperCase()}</title>
+    <link rel="stylesheet" href="/prepaint/${flavor}.css" />
+    <script>
+      (function () {
+        window.__ctpStyleRpcCalls = 0;
+        var stored = { catppuccin_settings: ${JSON.stringify(testSettings)} };
+        window.chrome = {
+          runtime: {
+            id: 'zero-flash-nav-test',
+            sendMessage: function (msg, cb) {
+              var reply = { ok: true };
+              if (msg && msg.type === 'GET_STYLE_CSS') {
+                window.__ctpStyleRpcCalls += 1;
+                reply = { ok: true, css: ${JSON.stringify(ghCss.slice(0, 2000))}, renderMs: 0.4, bytes: 2000 };
+                setTimeout(function () { if (cb) cb(reply); }, 50);
+                return new Promise(function (r) { setTimeout(function () { r(reply); }, 50); });
+              }
+              if (cb) cb(reply);
+              return Promise.resolve(reply);
+            },
+            onMessage: { addListener: function () {}, removeListener: function () {} }
+          },
+          storage: {
+            local: {
+              get: function (_keys, cb) {
+                // Delay storage IPC by 35ms to simulate real async MV3 storage latency!
+                setTimeout(function () { if (cb) cb(stored); }, 35);
+                return new Promise(function (r) { setTimeout(function () { r(stored); }, 35); });
+              },
+              set: function (items, cb) {
+                Object.assign(stored, items);
+                if (cb) cb();
+                return Promise.resolve();
+              }
+            },
+            onChanged: { addListener: function () {}, removeListener: function () {} }
+          }
+        };
+      })();
+    </script>
+    <script src="/content.js"></script>
+    <script>
+      // Runs SYNCHRONOUSLY at document_start BEFORE <body> exists and BEFORE storage.local resolves (35ms)!
+      window.__ctpSyncBeforeBody = {
+        bodyExists: Boolean(document.body),
+        stylePresent: Boolean(document.getElementById('ctp-ext-style')),
+        styleBytes: (document.getElementById('ctp-ext-style') && document.getElementById('ctp-ext-style').textContent)
+          ? document.getElementById('ctp-ext-style').textContent.length
+          : 0,
+        hasMarker: Boolean(
+          document.getElementById('ctp-ext-style') &&
+          (document.getElementById('ctp-ext-style').textContent || '').includes('zero-flash-nav-marker')
+        ),
+        flavorAttr: document.documentElement.getAttribute('data-ctp-flavor'),
+        rootBg: getComputedStyle(document.documentElement).backgroundColor,
+      };
+    </script>
+    <style>
+      body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; padding: 32px; }
+      .nav-card { max-width: 720px; margin: 0 auto; background: #ffffff; border: 2px solid #d0d7de; border-radius: 12px; padding: 24px; }
+      a.nav-link { display: inline-block; margin-top: 16px; padding: 10px 18px; border-radius: 8px; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <main class="nav-card">
+      <h1>Zero-Flash Multi-Page Navigation — Page ${page.toUpperCase()}</h1>
+      <p>Verifies native MV3 prepaint CSS + 0.1ms synchronous fast-cache across real link clicks.</p>
+      <a class="nav-link" id="nav-next-link" href="/nav-page-${page === 'a' ? 'b' : 'a'}.html">
+        Navigate to Page ${page === 'a' ? 'B' : 'A'} →
+      </a>
+    </main>
+  </body>
+</html>`;
+}
+
 function startStaticServer(): Promise<{ server: http.Server; baseUrl: string }> {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
@@ -1082,11 +1423,28 @@ function startStaticServer(): Promise<{ server: http.Server; baseUrl: string }> 
         return;
       }
 
+      if (pathname === '/fixture-github-icons.html') {
+        const flavor = (reqUrl.searchParams.get('flavor') ?? 'mocha') as FlavorId;
+        const accent = (reqUrl.searchParams.get('accent') ?? (flavor === 'latte' ? 'blue' : 'mauve')) as AccentId;
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(buildGitHubFileIconsFixtureHtml(flavor, accent));
+        return;
+      }
+
       if (pathname === '/fixture-github.html') {
         const flavor = (reqUrl.searchParams.get('flavor') ?? 'mocha') as FlavorId;
         const accent = (reqUrl.searchParams.get('accent') ?? 'mauve') as AccentId;
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(buildGitHubFixtureHtml(flavor, accent));
+        return;
+      }
+
+      if (pathname === '/nav-page-a.html' || pathname === '/nav-page-b.html') {
+        const page = pathname === '/nav-page-a.html' ? 'a' : 'b';
+        const flavor = reqUrl.searchParams.get('flavor') === 'latte' ? 'latte' : 'mocha';
+        const accent = reqUrl.searchParams.get('accent') || (flavor === 'latte' ? 'blue' : 'mauve');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(buildLinkNavFixtureHtml(page, flavor, accent));
         return;
       }
 
@@ -1248,7 +1606,15 @@ async function wait(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-type CaptureKind = 'gmail' | 'youtube' | 'github' | 'adaptive' | 'popup' | 'options';
+type CaptureKind =
+  | 'gmail'
+  | 'youtube'
+  | 'github'
+  | 'github-icons'
+  | 'adaptive'
+  | 'popup'
+  | 'options'
+  | 'options-icons';
 
 interface CaptureSpec {
   readonly name: string;
@@ -1325,8 +1691,10 @@ async function runCapture(
         extra.gm3Bg = rootCs.getPropertyValue('--gm3-sys-color-background').trim();
         extra.gm3Primary = rootCs.getPropertyValue('--gm3-sys-color-primary').trim();
         extra.unreadBg = unread ? getComputedStyle(unread).backgroundColor : '';
+        extra.unreadShadow = unread ? getComputedStyle(unread).boxShadow : '';
         extra.readBg = read ? getComputedStyle(read).backgroundColor : '';
         extra.selectedBg = selected ? getComputedStyle(selected).backgroundColor : '';
+        extra.selectedShadow = selected ? getComputedStyle(selected).boxShadow : '';
         extra.sendBtnBg = sendBtn ? getComputedStyle(sendBtn).backgroundColor : '';
         extra.sendBtnColor = sendBtn ? getComputedStyle(sendBtn).color : '';
         extra.photoFilter = emailPhoto ? getComputedStyle(emailPhoto).filter : 'missing';
@@ -1342,6 +1710,22 @@ async function runCapture(
         extra.ghBg = rootCs.getPropertyValue('--bgColor-default').trim();
         extra.ghHeader = rootCs.getPropertyValue('--header-bgColor').trim();
         extra.ghKeyword = rootCs.getPropertyValue('--color-prettylights-syntax-keyword').trim();
+      } else if (${JSON.stringify(spec.kind)} === 'github-icons') {
+        const rows = Array.from(document.querySelectorAll('[data-catppuccin-file-explorer-icons]'));
+        const svgs = Array.from(document.querySelectorAll('.react-directory-filename-column svg'));
+        const bgImages = svgs.map((svg) => getComputedStyle(svg).backgroundImage);
+        const iconStyle = document.getElementById('ctp-file-icons-style')?.textContent ?? '';
+        extra.taggedRows = rows.length;
+        extra.svgDataUriCount = bgImages.filter((bg) => bg.includes('data:image/svg+xml')).length;
+        extra.hasRawVscodeVar = iconStyle.includes('var(--vscode-ctp-');
+      } else if (${JSON.stringify(spec.kind)} === 'options-icons') {
+        const imgs = Array.from(document.querySelectorAll('#icons-preview-grid img.icon-preview-img'));
+        const providers = Array.from(document.querySelectorAll('#icons-providers-grid input[type="checkbox"]'));
+        extra.enableBtnPresent = document.getElementById('enable-all-icons-btn') !== null;
+        extra.previewImgCount = imgs.length;
+        extra.previewLoadedCount = imgs.filter((img) => img.complete && img.naturalWidth > 0).length;
+        extra.providerSwitches = providers.length;
+        extra.providerChecked = providers.filter((p) => p.checked).length;
       } else if (${JSON.stringify(spec.kind)} === 'adaptive') {
         const diagReply = typeof window.__ctpGetDiagnostics === 'function'
           ? await window.__ctpGetDiagnostics()
@@ -1394,6 +1778,15 @@ async function runCapture(
       if (summary.extra.selectedBg === summary.extra.unreadBg || summary.extra.selectedBg === summary.extra.readBg) {
         throw new Error(`${spec.name}: selected row must visually differ from unread/read rows`);
       }
+      if (
+        /inset\s+[1-9]\d*px\s+0px\s+0px\s+0px|3px\s+0px\s+0px\s+0px\s+inset/i.test(
+          `${String(summary.extra.unreadShadow)} ${String(summary.extra.selectedShadow)}`,
+        )
+      ) {
+        throw new Error(
+          `${spec.name}: invented left side highlight bar detected on Gmail row: ${JSON.stringify({ unreadShadow: summary.extra.unreadShadow, selectedShadow: summary.extra.selectedShadow })}`,
+        );
+      }
       if (summary.extra.photoFilter !== 'none') {
         throw new Error(`${spec.name}: Gmail email photo filter altered: ${String(summary.extra.photoFilter)}`);
       }
@@ -1411,6 +1804,20 @@ async function runCapture(
     } else if (spec.kind === 'github') {
       if (summary.extra.ghBg !== '#1e1e2e' || summary.extra.ghHeader !== '#11111b') {
         throw new Error(`${spec.name}: GitHub Mocha tokens mismatch: ${JSON.stringify(summary.extra)}`);
+      }
+    } else if (spec.kind === 'github-icons') {
+      if (Number(summary.extra.taggedRows) < 20 || Number(summary.extra.svgDataUriCount) < 10) {
+        throw new Error(`${spec.name}: expected >=20 tagged rows and >=10 rendered SVG data-URI icons: ${JSON.stringify(summary.extra)}`);
+      }
+      if (summary.extra.hasRawVscodeVar) {
+        throw new Error(`${spec.name}: leaked unresolved var(--vscode-ctp-*) in icon stylesheet`);
+      }
+    } else if (spec.kind === 'options-icons') {
+      if (!summary.extra.enableBtnPresent || Number(summary.extra.providerSwitches) !== 7) {
+        throw new Error(`${spec.name}: missing Enable All Icons button or 7 platform switches: ${JSON.stringify(summary.extra)}`);
+      }
+      if (Number(summary.extra.previewImgCount) !== 10 || Number(summary.extra.previewLoadedCount) !== 10) {
+        throw new Error(`${spec.name}: expected 10/10 loaded SVG preview icons: ${JSON.stringify(summary.extra)}`);
       }
     } else if (spec.kind === 'adaptive') {
       if (!summary.extra.mediaSafe) {
@@ -1450,6 +1857,112 @@ async function runCapture(
     fs.writeFileSync(outputPath, Buffer.from(String(shot.data ?? ''), 'base64'));
 
     return `[PASS] ${spec.name} -> ${outputPath} (flavor=${summary.flavorAttr}, bodyBg=${summary.bodyBg}, extra=${JSON.stringify(summary.extra)})`;
+  } finally {
+    cdp.close();
+    await fetch(`http://127.0.0.1:${debugPort}/json/close/${target.id}`).catch(() => {});
+  }
+}
+
+async function runLinkNavigationZeroFlashCheck(
+  debugPort: number,
+  baseUrl: string,
+): Promise<string> {
+  const targetRes = await fetch(
+    `http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent('about:blank')}`,
+    { method: 'PUT' },
+  );
+  const target = (await targetRes.json()) as { id: string; webSocketDebuggerUrl: string };
+  const cdp = await CdpClient.connect(target.webSocketDebuggerUrl);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+
+  try {
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    cdp.on('Runtime.consoleAPICalled', (params) => {
+      if (params.type === 'error') {
+        const args = (params.args as Array<{ value?: unknown; description?: string }>) ?? [];
+        consoleErrors.push(args.map((a) => String(a.value ?? a.description ?? '')).join(' '));
+      }
+    });
+    cdp.on('Runtime.exceptionThrown', (params) => {
+      const details = params.exceptionDetails as { text?: string; exception?: { description?: string } };
+      pageErrors.push(details.exception?.description ?? details.text ?? 'Uncaught page exception');
+    });
+
+    // 1. Cold load Page A -> native prepaint/mocha.css paints Mocha base before <body>, then content.js populates fast-cache
+    const loadA = new Promise<void>((resolve) => {
+      cdp.on('Page.loadEventFired', () => resolve());
+    });
+    await cdp.send('Page.navigate', { url: `${baseUrl}/nav-page-a.html?flavor=mocha&accent=mauve` });
+    await Promise.race([loadA, wait(5000)]);
+    await wait(250);
+
+    const pageACheck = await cdp.evaluate<{
+      prepaintRootBg: string;
+      cachePresent: boolean;
+      finalBg: string;
+    }>(`(() => ({
+      prepaintRootBg: window.__ctpSyncBeforeBody?.rootBg ?? '',
+      cachePresent: Boolean(sessionStorage.getItem('__ctp_fast_cache_v1')),
+      finalBg: getComputedStyle(document.documentElement).backgroundColor,
+    }))()`);
+
+    if (pageACheck.prepaintRootBg !== 'rgb(30, 30, 46)') {
+      throw new Error(`Page A cold prepaint failed: expected rgb(30, 30, 46), got ${pageACheck.prepaintRootBg}`);
+    }
+    if (!pageACheck.cachePresent) {
+      throw new Error('Page A did not populate __ctp_fast_cache_v1 in sessionStorage');
+    }
+
+    // 2. Click real <a href="/nav-page-b.html"> link -> Page B MUST mount FULL CSS synchronously BEFORE <body> parses!
+    const loadB = new Promise<void>((resolve) => {
+      cdp.on('Page.loadEventFired', () => resolve());
+    });
+    await cdp.evaluate(`document.getElementById('nav-next-link').click()`);
+    await Promise.race([loadB, wait(5000)]);
+    await wait(250);
+
+    const pageBCheck = await cdp.evaluate<{
+      pathname: string;
+      syncBeforeBody: {
+        bodyExists: boolean;
+        stylePresent: boolean;
+        styleBytes: number;
+        hasMarker: boolean;
+        flavorAttr: string | null;
+        rootBg: string;
+      };
+      rpcCalls: number;
+      finalBg: string;
+    }>(`(() => ({
+      pathname: location.pathname,
+      syncBeforeBody: window.__ctpSyncBeforeBody,
+      rpcCalls: window.__ctpStyleRpcCalls,
+      finalBg: getComputedStyle(document.documentElement).backgroundColor,
+    }))()`);
+
+    if (consoleErrors.length > 0 || pageErrors.length > 0) {
+      throw new Error(`Zero-flash nav console/page errors: ${JSON.stringify({ consoleErrors, pageErrors })}`);
+    }
+    if (pageBCheck.pathname !== '/nav-page-b.html') {
+      throw new Error(`Expected navigation to /nav-page-b.html, got ${pageBCheck.pathname}`);
+    }
+    const sb = pageBCheck.syncBeforeBody;
+    if (
+      sb.bodyExists !== false ||
+      !sb.stylePresent ||
+      !sb.hasMarker ||
+      sb.flavorAttr !== 'mocha' ||
+      sb.rootBg !== 'rgb(30, 30, 46)'
+    ) {
+      throw new Error(`Page B synchronous pre-body mount failed: ${JSON.stringify(pageBCheck)}`);
+    }
+    if (pageBCheck.rpcCalls !== 0) {
+      throw new Error(`Expected 0 GET_STYLE_CSS RPC calls on warm navigation, got ${pageBCheck.rpcCalls}`);
+    }
+
+    return `[PASS] Zero-Flash Page A -> Link Click -> Page B (pre-body sync CSS=${sb.styleBytes}B, flavor=${sb.flavorAttr}, rootBg=${sb.rootBg}, styleRpcCalls=${pageBCheck.rpcCalls})`;
   } finally {
     cdp.close();
     await fetch(`http://127.0.0.1:${debugPort}/json/close/${target.id}`).catch(() => {});
@@ -1545,6 +2058,30 @@ async function main(): Promise<void> {
       expectedFlavor: 'mocha',
       expectedTextSnippet: '130',
     },
+    {
+      name: 'Options UI — File Explorer Icons Tab (Mocha + Enable All)',
+      kind: 'options-icons',
+      urlPath: '/ui/options/options.html?flavor=mocha&accent=mauve&tab=icons&icons=1',
+      outputFile: 'options-icons-mocha.png',
+      expectedFlavor: 'mocha',
+      expectedTextSnippet: 'Enable All Icons',
+    },
+    {
+      name: 'Options UI — File Explorer Icons Tab (Latte + Enable All)',
+      kind: 'options-icons',
+      urlPath: '/ui/options/options.html?flavor=latte&accent=blue&tab=icons&icons=1',
+      outputFile: 'options-icons-latte.png',
+      expectedFlavor: 'latte',
+      expectedTextSnippet: 'Enable All Icons',
+    },
+    {
+      name: 'GitHub File Explorer Icons — 656-Icon Engine (Mocha)',
+      kind: 'github-icons',
+      urlPath: '/fixture-github-icons.html?flavor=mocha&accent=mauve',
+      outputFile: 'github-file-explorer-icons-mocha.png',
+      expectedFlavor: 'mocha',
+      expectedTextSnippet: '656 File Explorer Icons Active',
+    },
   ];
 
   try {
@@ -1552,6 +2089,8 @@ async function main(): Promise<void> {
       const line = await runCapture(debugPort, baseUrl, outDir, spec);
       console.log(line);
     }
+    const navLine = await runLinkNavigationZeroFlashCheck(debugPort, baseUrl);
+    console.log(navLine);
   } finally {
     const exitPromise = new Promise<void>((resolve) => {
       if (proc.exitCode !== null) {
