@@ -39,6 +39,7 @@ import {
   buildFileIconsSettingsKey,
   buildPrepaintSettingsKey,
   clearPersistedSyncKeys,
+  clearTabDiagnosticsCacheForTab,
   computeTabTitle,
   injectContentIntoOpenTabs,
   persistSyncKeysToSession,
@@ -191,13 +192,17 @@ export function initBackground(): void {
     // SPA history pushState (`changeInfo.url` without `status: 'loading'`).
     if (changeInfo.status === 'loading') {
       clearFallbackCssForTab(backgroundState, tabId);
-    } else if (changeInfo.url && isThemeableUrl(changeInfo.url)) {
-      // Notify the content script of SPA pushState/replaceState URL changes so
-      // Firefox < 147 (lacking the Navigation API) immediately re-evaluates URL sections.
-      void sendTabMessage(tabId, {
-        type: 'URL_CHANGED',
-        url: changeInfo.url,
-      }).catch(() => {});
+      clearTabDiagnosticsCacheForTab(backgroundState, tabId);
+    } else if (changeInfo.url) {
+      clearTabDiagnosticsCacheForTab(backgroundState, tabId);
+      if (isThemeableUrl(changeInfo.url)) {
+        // Notify the content script of SPA pushState/replaceState URL changes so
+        // Firefox < 147 (lacking the Navigation API) immediately re-evaluates URL sections.
+        void sendTabMessage(tabId, {
+          type: 'URL_CHANGED',
+          url: changeInfo.url,
+        }).catch(() => {});
+      }
     }
     if (!changeInfo.url && changeInfo.status !== 'complete') {
       return;
@@ -210,6 +215,7 @@ export function initBackground(): void {
 
   tabsApi.onRemoved((tabId) => {
     backgroundState.lastTitleByTab.delete(tabId);
+    clearTabDiagnosticsCacheForTab(backgroundState, tabId);
     clearFallbackCssForTab(backgroundState, tabId);
   });
 

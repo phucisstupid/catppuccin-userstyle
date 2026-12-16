@@ -3545,4 +3545,174 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     expect(unsubSpy).toHaveBeenCalledTimes(1);
     expect(fakeWin[CONTENT_BOOTSTRAPPED_KEY]).toBeUndefined();
   });
+
+  it('guards ContentThemeController against stale-settings overwrites across start(), reapply(), and bfcache pageshow awaits via monotonic applyGeneration (Round 27 P1 #1)', async () => {
+    const mochaSettings: ExtensionSettings = { ...createDefaultSettings(), flavor: 'mocha' };
+    const latteSettings: ExtensionSettings = { ...createDefaultSettings(), flavor: 'latte' };
+    const frappeSettings: ExtensionSettings = { ...createDefaultSettings(), flavor: 'frappe' };
+    const macchiatoSettings: ExtensionSettings = { ...createDefaultSettings(), flavor: 'macchiato' };
+
+    const fetchStyleCssFn = async (params: { readonly flavor: string }) => ({
+      ok: true as const,
+      css: `/* ${params.flavor} */ body { background: var(--ctp-base); }`,
+      renderMs: 0.2,
+      bytes: 48,
+    });
+
+    // (a1) start() suspended on loadSettingsFn while storage.onChanged delivers Latte -> must NOT revert to Mocha!
+    resetDom();
+    let releaseInitialLoad: ((s: ExtensionSettings) => void) | null = null;
+    let pushSettings1: ((s: ExtensionSettings) => void) | null = null;
+    const ctrl1 = new ContentThemeController({
+      doc: document,
+      win: window,
+      url: 'https://github.com/catppuccin/userstyle',
+      hostname: 'github.com',
+      isTopFrame: true,
+      loadSettingsFn: () =>
+        new Promise<ExtensionSettings>((resolve) => {
+          releaseInitialLoad = resolve;
+        }),
+      subscribeSettingsFn: (cb) => {
+        pushSettings1 = cb;
+        return () => {};
+      },
+      onMessageFn: () => () => {},
+      fetchStyleCssFn,
+      disableFastCache: true,
+      disableObservers: true,
+      disableOrderGuard: true,
+    });
+
+    const start1Promise = ctrl1.start();
+    await Promise.resolve();
+    expect(releaseInitialLoad).not.toBeNull();
+    expect(pushSettings1).not.toBeNull();
+
+    // Newer Latte settings arrive while start() is still awaiting loadSettingsFn
+    (pushSettings1 as ((s: ExtensionSettings) => void) | null)?.(latteSettings);
+    await ctrl1.flushPendingApply();
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('latte');
+
+    // Stale Mocha loadSettingsFn finally resolves -> MUST NOT overwrite Latte!
+    (releaseInitialLoad as ((s: ExtensionSettings) => void) | null)?.(mochaSettings);
+    const diag1 = await start1Promise;
+    expect(diag1.flavor).toBe('latte');
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('latte');
+    ctrl1.destroy();
+
+    // (a2) start() suspended on primeTask (warmCacheTransport.read) while storage.onChanged delivers Latte!
+    resetDom();
+    let releaseWarmRead: ((entry: null) => void) | null = null;
+    let pushSettings2: ((s: ExtensionSettings) => void) | null = null;
+    const warmTransport: WarmCacheTransport = {
+      read: () =>
+        new Promise<null>((resolve) => {
+          releaseWarmRead = resolve;
+        }),
+      write: async () => true,
+      clear: async () => {},
+    };
+    const ctrl2 = new ContentThemeController({
+      doc: document,
+      win: window,
+      url: 'https://github.com/catppuccin/userstyle',
+      hostname: 'github.com',
+      isTopFrame: true,
+      loadSettingsFn: async () => mochaSettings,
+      subscribeSettingsFn: (cb) => {
+        pushSettings2 = cb;
+        return () => {};
+      },
+      onMessageFn: () => () => {},
+      fetchStyleCssFn,
+      warmCacheTransport: warmTransport,
+      disableObservers: true,
+      disableOrderGuard: true,
+    });
+
+    const start2Promise = ctrl2.start();
+    await vi.waitFor(() => {
+      expect(releaseWarmRead).not.toBeNull();
+      expect(pushSettings2).not.toBeNull();
+    });
+    // Newer Latte settings arrive while start() is awaiting primeTask!
+    (pushSettings2 as ((s: ExtensionSettings) => void) | null)?.(latteSettings);
+    await ctrl2.flushPendingApply();
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('latte');
+
+    (releaseWarmRead as ((entry: null) => void) | null)?.(null);
+    const diag2 = await start2Promise;
+    expect(diag2.flavor).toBe('latte');
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('latte');
+    ctrl2.destroy();
+
+    // (b) reapply() (no explicitSettings) & (c) handleBfcacheRestore() suspended on loadFrameSettings
+    resetDom();
+    let loadCount = 0;
+    let releaseDeferredLoad: ((s: ExtensionSettings) => void) | null = null;
+    let pushSettings3: ((s: ExtensionSettings) => void) | null = null;
+    const ctrl3 = new ContentThemeController({
+      doc: document,
+      win: window,
+      url: 'https://github.com/catppuccin/userstyle',
+      hostname: 'github.com',
+      isTopFrame: true,
+      loadSettingsFn: () => {
+        loadCount++;
+        if (loadCount === 1) {
+          return Promise.resolve(mochaSettings);
+        }
+        return new Promise<ExtensionSettings>((resolve) => {
+          releaseDeferredLoad = resolve;
+        });
+      },
+      subscribeSettingsFn: (cb) => {
+        pushSettings3 = cb;
+        return () => {};
+      },
+      onMessageFn: () => () => {},
+      fetchStyleCssFn,
+      disableFastCache: true,
+      disableObservers: false,
+      disableOrderGuard: true,
+    });
+
+    await ctrl3.start();
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('mocha');
+
+    // (b) Call reapply() without explicit settings -> hangs on loadSettingsFn (#2)
+    releaseDeferredLoad = null;
+    const reapplyPromise = ctrl3.reapply();
+    await vi.waitFor(() => {
+      expect(releaseDeferredLoad).not.toBeNull();
+    });
+    (pushSettings3 as ((s: ExtensionSettings) => void) | null)?.(frappeSettings);
+    await ctrl3.flushPendingApply();
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('frappe');
+
+    (releaseDeferredLoad as ((s: ExtensionSettings) => void) | null)?.(mochaSettings);
+    const reapplyDiag = await reapplyPromise;
+    expect(reapplyDiag.flavor).toBe('frappe');
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('frappe');
+
+    // (c) Fire bfcache pageshow (persisted: true) -> hangs on loadSettingsFn (#3)
+    releaseDeferredLoad = null;
+    const bfEvent = new Event('pageshow');
+    Object.defineProperty(bfEvent, 'persisted', { configurable: true, value: true });
+    window.dispatchEvent(bfEvent);
+    await vi.waitFor(() => {
+      expect(releaseDeferredLoad).not.toBeNull();
+    });
+    (pushSettings3 as ((s: ExtensionSettings) => void) | null)?.(macchiatoSettings);
+    await ctrl3.flushPendingApply();
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('macchiato');
+
+    (releaseDeferredLoad as ((s: ExtensionSettings) => void) | null)?.(mochaSettings);
+    await Promise.resolve();
+    await ctrl3.flushPendingApply();
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('macchiato');
+
+    ctrl3.destroy();
+  });
 });

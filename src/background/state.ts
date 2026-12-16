@@ -15,6 +15,7 @@ import {
 import type {
   CompiledStyleBundle,
   FileIconsPack,
+  PageDiagnostics,
   SiteAdapterMetadata,
   WarmCachePayload,
 } from '../shared/types';
@@ -36,6 +37,12 @@ export interface TrackedFallbackCss {
 export interface CachedRenderedCss {
   readonly css: string;
   readonly bytes: number;
+}
+
+export interface CachedTabDiagnostics {
+  readonly url: string;
+  readonly settingsKey: string;
+  readonly diagnostics: PageDiagnostics;
 }
 
 function generateWorkerSessionId(): string {
@@ -67,6 +74,7 @@ export interface BackgroundState {
   readonly warmCacheOriginEpochs: Map<string, number>;
   readonly warmCacheMemory: Map<string, WarmCachePayload>;
   readonly lastTitleByTab: Map<number, string>;
+  readonly tabDiagnosticsCache: Map<number, CachedTabDiagnostics>;
   lastSyncedPrepaintKey: string | null;
   lastSyncedFileIconsKey: string | null;
   lastSyncedCuratedFramesKey: string | null;
@@ -108,6 +116,7 @@ export function createBackgroundState(
     warmCacheOriginEpochs: new Map(),
     warmCacheMemory: new Map(),
     lastTitleByTab: new Map(),
+    tabDiagnosticsCache: new Map(),
     lastSyncedPrepaintKey: null,
     lastSyncedFileIconsKey: null,
     lastSyncedCuratedFramesKey: null,
@@ -140,6 +149,7 @@ export function resetFallbackAndSyncState(state: BackgroundState): void {
   state.fallbackCssByFrame.clear();
   state.cspFallbackQueue.clear();
   state.lastTitleByTab.clear();
+  state.tabDiagnosticsCache.clear();
   state.lastSyncedPrepaintKey = null;
   state.lastSyncedFileIconsKey = null;
   state.lastSyncedCuratedFramesKey = null;
@@ -152,6 +162,7 @@ export function resetFallbackAndSyncState(state: BackgroundState): void {
 
 export function resetTabTitleState(state: BackgroundState): void {
   state.lastTitleByTab.clear();
+  state.tabDiagnosticsCache.clear();
   state.lastSyncedPrepaintKey = null;
   state.lastSyncedFileIconsKey = null;
   state.lastSyncedCuratedFramesKey = null;

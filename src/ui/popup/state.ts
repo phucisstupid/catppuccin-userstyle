@@ -46,6 +46,8 @@ export interface PopupState {
   standaloneQuery: PreviewQueryOverrides;
 }
 
+export type ReapplyOutcome = 'applied' | 'non-themeable' | 'failed';
+
 export interface PopupStore {
   readonly state: PopupState;
   readonly inExtension: boolean;
@@ -62,7 +64,7 @@ export interface PopupStore {
     delayMs?: number,
   ): void;
   commitSiteToggle(nextEnabled: boolean): Promise<void>;
-  reapplyActiveTab(renderOnUpdate?: boolean): Promise<boolean>;
+  reapplyActiveTab(renderOnUpdate?: boolean): Promise<ReapplyOutcome>;
   handleSystemColorSchemeChange(nextPrefersDark: boolean): void;
 }
 
@@ -526,14 +528,16 @@ export function createPopupStore(
     );
   }
 
-  async function reapplyActiveTab(renderOnUpdate = true): Promise<boolean> {
+  async function reapplyActiveTab(
+    renderOnUpdate = true,
+  ): Promise<ReapplyOutcome> {
     if (!inExtension) {
       ++diagSeq;
       state.diagnostics = computeMockDiagnostics(state);
       if (renderOnUpdate) {
         render();
       }
-      return true;
+      return 'applied';
     }
 
     const myDiagSeq = ++diagSeq;
@@ -546,7 +550,7 @@ export function createPopupStore(
           render();
         }
       }
-      return true;
+      return res.diagnostics.nonThemeableDocument ? 'non-themeable' : 'applied';
     }
     if (myDiagSeq === diagSeq) {
       state.diagnostics = null;
@@ -555,7 +559,7 @@ export function createPopupStore(
         render();
       }
     }
-    return false;
+    return 'failed';
   }
 
   function handleSystemColorSchemeChange(nextPrefersDark: boolean): void {

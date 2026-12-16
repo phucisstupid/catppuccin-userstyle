@@ -274,6 +274,7 @@ export class ContentThemeController {
       return buildEmptyOffDiagnostics(this.getCurrentHostname(initialUrl));
     }
 
+    const genBefore = this.applyGeneration;
     let primeTask: Promise<FastThemeCacheEntry | null> | null = null;
     if (!this.started) {
       this.started = true;
@@ -306,6 +307,9 @@ export class ContentThemeController {
 
     const settings = await this.loadFrameSettings(initialSettingsPromise);
     if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
+    if (this.applyGeneration !== genBefore) {
+      return this.awaitPendingApply();
+    }
 
     if (primeTask && this.primedSignature === null) {
       const url = this.getCurrentUrl();
@@ -322,6 +326,9 @@ export class ContentThemeController {
       ) {
         await primeTask.catch(() => null);
         if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
+        if (this.applyGeneration !== genBefore) {
+          return this.awaitPendingApply();
+        }
       }
     }
 
@@ -421,8 +428,17 @@ export class ContentThemeController {
 
   public async reapply(explicitSettings?: ExtensionSettings): Promise<PageDiagnostics> {
     if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
-    const targetSettings = explicitSettings ?? (await this.loadFrameSettings(undefined, true));
-    if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
+    let targetSettings: ExtensionSettings;
+    if (explicitSettings !== undefined) {
+      targetSettings = explicitSettings;
+    } else {
+      const genBefore = this.applyGeneration;
+      targetSettings = await this.loadFrameSettings(undefined, true);
+      if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
+      if (this.applyGeneration !== genBefore) {
+        return this.awaitPendingApply();
+      }
+    }
     this.applySettings(targetSettings);
     return this.awaitPendingApply();
   }
@@ -631,9 +647,16 @@ export class ContentThemeController {
   private handleBfcacheRestore(): void {
     if (this.destroyed || !this.checkAliveOrDetach()) return;
     this.handleImmediateIntegrityCheck();
+    const genBefore = this.applyGeneration;
     void this.loadFrameSettings(undefined, true)
       .then((fresh) => {
-        if (!this.destroyed && this.checkAliveOrDetach()) this.applySettings(fresh);
+        if (
+          !this.destroyed &&
+          this.checkAliveOrDetach() &&
+          this.applyGeneration === genBefore
+        ) {
+          this.applySettings(fresh);
+        }
       })
       .catch(() => {
         // Never surface unhandled promise rejections inside host page contexts.

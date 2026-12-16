@@ -121,6 +121,7 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
   private destroyed = false;
   private prefersDark: boolean;
   private currentSettings: ExtensionSettings | null = null;
+  private syncGeneration = 0;
 
   private unsubSettings: (() => void) | null = null;
   private mediaWatcher: SystemColorSchemeWatcher | null = null;
@@ -162,6 +163,7 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
       return;
     }
 
+    const startGen = this.syncGeneration;
     if (!this.started) {
       this.started = true;
       this.unsubSettings = this.subscribeSettingsFn((nextSettings) => {
@@ -190,9 +192,44 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
     if (this.destroyed) {
       return;
     }
+    if (this.syncGeneration !== startGen) {
+      await this.engine.flushPending();
+      return;
+    }
 
     this.syncFromSettings(settings, this.prefersDark);
     await this.engine.flushPending();
+  }
+
+  /**
+   * Load settings asynchronously and apply them only if no newer
+   * `syncFromSettings()` or `teardown()` intervened while loading.
+   */
+  public async syncFromLoadedSettingsIfUnchanged(
+    loadFn: () => Promise<ExtensionSettings> = () => this.loadSettingsFn(),
+    prefersDark?: boolean,
+  ): Promise<boolean> {
+    if (!this.isRuntimeAlive()) {
+      this.detachAsOrphan();
+      return false;
+    }
+    if (this.destroyed || !isTopWindow(this.win)) {
+      return false;
+    }
+    const genBefore = this.syncGeneration;
+    const settings = await loadFn();
+    if (!this.isRuntimeAlive()) {
+      this.detachAsOrphan();
+      return false;
+    }
+    if (this.destroyed || this.syncGeneration !== genBefore) {
+      return false;
+    }
+    this.syncFromSettings(
+      settings,
+      prefersDark ?? getSystemPrefersDark(this.win),
+    );
+    return true;
   }
 
   public syncFromSettings(
@@ -207,6 +244,7 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
       return;
     }
 
+    this.syncGeneration++;
     this.currentSettings = settings;
     if (typeof prefersDark === 'boolean') {
       this.prefersDark = prefersDark;
@@ -301,6 +339,7 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
   }
 
   public teardown(): void {
+    this.syncGeneration++;
     this.engine.teardown();
   }
 
@@ -417,19 +456,11 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
           return;
         }
         this.engine.ensureIntact();
-        void this.loadSettingsFn(true)
-          .then((freshSettings) => {
-            if (!this.isRuntimeAlive()) {
-              this.detachAsOrphan();
-              return;
-            }
-            if (!this.destroyed) {
-              this.syncFromSettings(freshSettings, getSystemPrefersDark(this.win));
-            }
-          })
-          .catch(() => {
-            // Never surface unhandled promise rejections inside host page contexts.
-          });
+        void this.syncFromLoadedSettingsIfUnchanged(() =>
+          this.loadSettingsFn(true),
+        ).catch(() => {
+          // Never surface unhandled promise rejections inside host page contexts.
+        });
       };
       this.win.addEventListener('pageshow', this.pageshowHandler);
     }
@@ -552,14 +583,23 @@ if (isThemeableTopDocument() && isExtensionContext()) {
   const existing = getFileIconsRuntimeBridge(window);
   if (existing) {
     // Idempotent re-injection (e.g. via scripting.executeScript on open tab):
-    // trigger a fresh sync without duplicating observers or <style> elements.
-    void loadContentSettings()
-      .then((settings) => {
-        existing.syncFromSettings(settings, getSystemPrefersDark(window));
-      })
-      .catch(() => {
-        // Never surface unhandled promise rejections inside host page contexts.
-      });
+    // trigger a fresh sync without duplicating observers or <style> elements,
+    // aborting if a newer sync intervenes while settings are loading.
+    if (existing instanceof FileIconsRuntimeController) {
+      void existing
+        .syncFromLoadedSettingsIfUnchanged(() => loadContentSettings())
+        .catch(() => {
+          // Never surface unhandled promise rejections inside host page contexts.
+        });
+    } else {
+      void loadContentSettings()
+        .then((settings) => {
+          existing.syncFromSettings(settings, getSystemPrefersDark(window));
+        })
+        .catch(() => {
+          // Never surface unhandled promise rejections inside host page contexts.
+        });
+    }
   } else {
     const initialSettingsPromise = loadContentSettings();
     const runtime = mountFileIconsRuntime();

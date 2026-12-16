@@ -41,7 +41,7 @@ import {
   watchSystemColorScheme,
 } from '../shared/ui-theme';
 import { computeMockDiagnostics } from './preview-mock';
-import { createPopupStore } from './state';
+import { createPopupStore, type ReapplyOutcome } from './state';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -355,12 +355,14 @@ async function initPopup(): Promise<void> {
     // Footer Reapply availability
     const missingPermissions = inExtension && !state.hostPermissionsGranted;
     const restrictedHost = inExtension && hasSite && isRestrictedWebHost(state.hostname);
+    const pendingDiagnostics = inExtension && state.diagnosticsPending;
     const canReapply =
       hasSite &&
       !isNonThemeableDoc &&
       state.settings.globalEnabled &&
       !missingPermissions &&
-      !restrictedHost;
+      !restrictedHost &&
+      !pendingDiagnostics;
     reapplyBtn.disabled = !canReapply || reapplyInFlight;
     reapplyBtn.title = !hasSite
       ? 'Unavailable on browser pages'
@@ -372,7 +374,9 @@ async function initPopup(): Promise<void> {
             ? 'Grant site access first'
             : restrictedHost
               ? 'Browser policy prevents theming this page'
-              : 'Reapply theme to current tab';
+              : pendingDiagnostics
+                ? 'Checking page status…'
+                : 'Reapply theme to current tab';
 
     // Flavor 4-way segmented control
     autoSystemToggle.checked = state.settings.autoSystemTheme;
@@ -561,7 +565,9 @@ async function initPopup(): Promise<void> {
       !state.settings.globalEnabled ||
       state.diagnostics?.nonThemeableDocument ||
       (inExtension &&
-        (!state.hostPermissionsGranted || isRestrictedWebHost(state.hostname)))
+        (state.diagnosticsPending ||
+          !state.hostPermissionsGranted ||
+          isRestrictedWebHost(state.hostname)))
     ) {
       return;
     }
@@ -578,31 +584,45 @@ async function initPopup(): Promise<void> {
     }
 
     void (async () => {
-      let appliedOk = false;
+      let outcome: ReapplyOutcome = 'failed';
       try {
-        appliedOk = await store.reapplyActiveTab(false);
+        outcome = await store.reapplyActiveTab(false);
       } catch {
-        appliedOk = false;
+        outcome = 'failed';
       } finally {
         reapplyInFlight = false;
         reapplyBtn.classList.remove('is-spinning');
         render();
-        reapplyLabel.textContent = appliedOk ? 'Applied' : 'Failed';
-        if (reapplyStatus) {
-          reapplyStatus.textContent = appliedOk
-            ? 'Theme reapplied'
-            : 'Reapply failed';
-        }
-        reapplyTimer = window.setTimeout(
-          () => {
+        if (outcome === 'non-themeable') {
+          reapplyLabel.textContent = 'Reapply';
+          if (reapplyStatus) {
+            reapplyStatus.textContent = 'Document cannot be themed';
+          }
+          reapplyTimer = window.setTimeout(() => {
             reapplyTimer = undefined;
-            reapplyLabel.textContent = 'Reapply';
             if (reapplyStatus) {
               reapplyStatus.textContent = '';
             }
-          },
-          appliedOk ? 1000 : 1500,
-        );
+          }, 1500);
+        } else {
+          const appliedOk = outcome === 'applied';
+          reapplyLabel.textContent = appliedOk ? 'Applied' : 'Failed';
+          if (reapplyStatus) {
+            reapplyStatus.textContent = appliedOk
+              ? 'Theme reapplied'
+              : 'Reapply failed';
+          }
+          reapplyTimer = window.setTimeout(
+            () => {
+              reapplyTimer = undefined;
+              reapplyLabel.textContent = 'Reapply';
+              if (reapplyStatus) {
+                reapplyStatus.textContent = '';
+              }
+            },
+            appliedOk ? 1000 : 1500,
+          );
+        }
       }
     })();
   });

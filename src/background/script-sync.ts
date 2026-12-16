@@ -693,8 +693,23 @@ export function computeTabTitle(
 }
 
 /**
+ * Clear cached diagnostics-derived tooltip state for a tab (e.g. on navigation
+ * or tab closure).
+ */
+export function clearTabDiagnosticsCacheForTab(
+  state: BackgroundState,
+  tabId: number,
+): void {
+  state.tabDiagnosticsCache.delete(tabId);
+}
+
+/**
  * Update the toolbar hover tooltip for a specific tab, skipping unchanged titles
  * to avoid redundant `action.setTitle` IPC calls.
+ *
+ * Caches explicitly reported `diagnostics` per tab so subsequent `tabs.onActivated`
+ * and `tabs.onUpdated` (`status: 'complete'`) calls preserve resolved flavor,
+ * engine tags, and non-themeable document status while `tab.url` and settings match.
  */
 export async function updateTitleForTabInState(
   state: BackgroundState,
@@ -706,7 +721,35 @@ export async function updateTitleForTabInState(
     return;
   }
   const activeSettings = settings ?? (await loadSettings());
-  const title = computeTabTitle(activeSettings, tab.url, diagnostics);
+  const settingsKey = buildTitleSettingsKey(activeSettings);
+
+  let effectiveDiagnostics: PageDiagnostics | null | undefined = diagnostics;
+  if (diagnostics !== undefined) {
+    if (diagnostics !== null && typeof tab.url === 'string' && tab.url) {
+      state.tabDiagnosticsCache.set(tab.id, {
+        url: tab.url,
+        settingsKey,
+        diagnostics,
+      });
+    } else {
+      state.tabDiagnosticsCache.delete(tab.id);
+    }
+  } else {
+    const cached = state.tabDiagnosticsCache.get(tab.id);
+    if (cached) {
+      if (
+        cached.url === tab.url &&
+        (cached.settingsKey === settingsKey ||
+          cached.diagnostics.nonThemeableDocument === true)
+      ) {
+        effectiveDiagnostics = cached.diagnostics;
+      } else {
+        state.tabDiagnosticsCache.delete(tab.id);
+      }
+    }
+  }
+
+  const title = computeTabTitle(activeSettings, tab.url, effectiveDiagnostics);
 
   if (state.lastTitleByTab.get(tab.id) === title) {
     return;

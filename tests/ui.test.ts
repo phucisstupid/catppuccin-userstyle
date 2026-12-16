@@ -1540,9 +1540,21 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       document.dispatchEvent(new Event('DOMContentLoaded'));
       await flushUi();
 
-      // Initial GET_TAB_DIAGNOSTICS is still in flight; click Reapply to get fresher curated diagnostics!
+      // While initial GET_TAB_DIAGNOSTICS is still pending, #reapply-btn is disabled ('Checking page status…')
       const reapplyBtn = document.getElementById('reapply-btn') as HTMLButtonElement;
       const statusText = document.getElementById('site-status-text')!;
+      expect(reapplyBtn.disabled).toBe(true);
+      expect(reapplyBtn.title).toBe('Checking page status…');
+
+      // Resolve initial diagnostics so diagnosticsPending clears and #reapply-btn becomes enabled
+      mock.resolveDiagnosticsNow?.();
+      await flushUi();
+      expect(reapplyBtn.disabled).toBe(false);
+
+      // Now trigger a slow background refreshDiagnostics() (external settings change),
+      // then click Reapply to receive fresher curated diagnostics while the slower GET_TAB_DIAGNOSTICS is in flight!
+      mock.fireExternalSettingsChange({ ...createDefaultSettings(), accent: 'blue' });
+      await flushUi();
       reapplyBtn.click();
       await flushUi();
       expect(statusText.textContent).toMatch(/Built-in|GitHub/i);
@@ -2742,6 +2754,73 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       reapplyBtn.click();
       await flushUi();
       expect(mock.sentMessages.filter((m) => m.type === 'REAPPLY_THEME')).toHaveLength(0);
+    });
+
+    it('disables #reapply-btn while diagnosticsPending and keeps Reapply label + announces Document cannot be themed when REAPPLY_THEME returns nonThemeableDocument (Round 27 #3)', async () => {
+      // 1. While initial GET_TAB_DIAGNOSTICS is pending, #reapply-btn is disabled ('Checking page status…')
+      //    and rejects forced synthetic clicks with 0 REAPPLY_THEME IPC!
+      mountHtmlDocument(POPUP_HTML);
+      const pendingMock = installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 41, url: 'https://example.com/doc.pdf' },
+        diagnosticsDelayMs: 500,
+        diagnostics: {
+          hostname: 'example.com',
+          enabled: true,
+          activeEngine: 'adaptive',
+          adapterId: null,
+          adapterName: null,
+          flavor: 'mocha',
+          accent: 'mauve',
+          injectionMs: 1.0,
+          styleBytes: 1200,
+          adaptiveNodesStyled: 5,
+        },
+        reapplyDiagnostics: {
+          hostname: 'example.com',
+          enabled: false,
+          activeEngine: 'off',
+          adapterId: null,
+          adapterName: null,
+          flavor: 'mocha',
+          accent: 'mauve',
+          injectionMs: 0,
+          styleBytes: 0,
+          adaptiveNodesStyled: 0,
+          nonThemeableDocument: true,
+        },
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const reapplyBtn = document.getElementById('reapply-btn') as HTMLButtonElement;
+      const reapplyLabel = document.getElementById('reapply-label')!;
+      const reapplyStatus = document.getElementById('reapply-status')!;
+      const siteStatus = document.getElementById('site-status-text')!;
+      const modeRow = document.getElementById('site-mode-row') as HTMLElement;
+
+      expect(reapplyBtn.disabled).toBe(true);
+      expect(reapplyBtn.title).toBe('Checking page status…');
+      reapplyBtn.disabled = false;
+      reapplyBtn.click();
+      await flushUi();
+      expect(pendingMock.sentMessages.filter((m) => m.type === 'REAPPLY_THEME')).toHaveLength(0);
+
+      // 2. Once initial diagnostics settle, clicking Reapply when tab now replies nonThemeableDocument: true
+      //    MUST keep 'Reapply' label (never 'Applied'/'Failed'), announce 'Document cannot be themed',
+      //    render 'Not themeable', hide #site-mode-row, and disable #reapply-btn!
+      pendingMock.resolveDiagnosticsNow?.();
+      await flushUi();
+      expect(reapplyBtn.disabled).toBe(false);
+
+      reapplyBtn.click();
+      await flushUi();
+      expect(reapplyLabel.textContent).toBe('Reapply');
+      expect(reapplyStatus.textContent).toBe('Document cannot be themed');
+      expect(siteStatus.textContent).toBe('Not themeable');
+      expect(modeRow.hidden).toBe(true);
+      expect(reapplyBtn.disabled).toBe(true);
     });
   });
 });

@@ -1880,4 +1880,92 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     });
     expect(document.querySelectorAll(`[${FILE_ICONS_ATTR}]`)).toHaveLength(0);
   });
+
+  it('guards FileIconsRuntimeController.start() and syncFromLoadedSettingsIfUnchanged() against stale-settings overwrites via monotonic syncGeneration (Round 27 #2)', async () => {
+    resetDom();
+    document.body.innerHTML = `
+      <div id="repo-tree">
+        <div class="react-directory-filename-column">
+          <svg class="octicon-file"></svg>
+          <div class="react-directory-filename-cell"><a>index.ts</a></div>
+        </div>
+      </div>
+    `;
+
+    const mochaEnabled = createDefaultSettings();
+    const latteDisabled: ExtensionSettings = {
+      ...createDefaultSettings(),
+      flavor: 'latte',
+      fileExplorerIcons: {
+        ...createDefaultSettings().fileExplorerIcons,
+        enabled: false,
+      },
+    };
+    const latteEnabled: ExtensionSettings = {
+      ...createDefaultSettings(),
+      flavor: 'latte',
+    };
+
+    // 1. start() awaiting slow loadSettingsFn while newer syncFromSettings(latteDisabled) intervenes
+    let releaseStartLoad: ((s: ExtensionSettings) => void) | null = null;
+    const runtime = new FileIconsRuntimeController({
+      doc: document,
+      win: window,
+      hostname: 'github.com',
+      loadSettingsFn: () =>
+        new Promise<ExtensionSettings>((resolve) => {
+          releaseStartLoad = resolve;
+        }),
+      subscribeSettingsFn: () => () => {},
+      fetchFileIconsPackFn: async () => ({ ok: true, pack }),
+      disableObserver: true,
+      disableMediaWatcher: true,
+    });
+
+    try {
+      const startPromise = runtime.start();
+      await vi.waitFor(() => {
+        expect(releaseStartLoad).not.toBeNull();
+      });
+
+      // Intervening newer settings disable file icons while start() is suspended
+      runtime.syncFromSettings(latteDisabled, false);
+      expect(runtime.getActiveProvider()).toBeNull();
+
+      // Stale mochaEnabled resolves -> monotonic syncGeneration MUST skip it!
+      (releaseStartLoad as ((s: ExtensionSettings) => void) | null)?.(mochaEnabled);
+      await startPromise;
+      expect(runtime.getActiveProvider()).toBeNull();
+      expect(runtime.getStyledCount()).toBe(0);
+
+      // 2. syncFromLoadedSettingsIfUnchanged() aborts if syncFromSettings() intervenes mid-await
+      let releaseReinjectLoad: ((s: ExtensionSettings) => void) | null = null;
+      const reinjectPromise = runtime.syncFromLoadedSettingsIfUnchanged(
+        () =>
+          new Promise<ExtensionSettings>((resolve) => {
+            releaseReinjectLoad = resolve;
+          }),
+        false,
+      );
+      await vi.waitFor(() => {
+        expect(releaseReinjectLoad).not.toBeNull();
+      });
+
+      // Intervening sync keeps icons disabled
+      runtime.syncFromSettings(latteDisabled, false);
+      (releaseReinjectLoad as ((s: ExtensionSettings) => void) | null)?.(mochaEnabled);
+      expect(await reinjectPromise).toBe(false);
+      expect(runtime.getActiveProvider()).toBeNull();
+
+      // 3. When no newer sync intervenes, syncFromLoadedSettingsIfUnchanged() applies cleanly and returns true
+      const applied = await runtime.syncFromLoadedSettingsIfUnchanged(
+        async () => latteEnabled,
+        false,
+      );
+      expect(applied).toBe(true);
+      expect(runtime.getActiveProvider()).toBe('github');
+    } finally {
+      runtime.destroy();
+    }
+  });
 });

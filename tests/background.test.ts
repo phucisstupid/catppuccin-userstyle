@@ -28,8 +28,10 @@ import { handleRuntimeMessageInState } from '../src/background/message-router';
 import {
   SYNC_KEYS_SESSION_KEY,
   clearPersistedSyncKeys,
+  clearTabDiagnosticsCacheForTab,
   hydrateSyncKeysFromSession,
   syncSettingsSideEffects,
+  updateTitleForTabInState,
 } from '../src/background/script-sync';
 import { resetStyleCaches } from '../src/background/state';
 import { handleGetStyleCss } from '../src/background/style-cache';
@@ -4083,5 +4085,113 @@ describe('background runtime message routing', () => {
     expect(computeTabTitle(globalOffSettings, 'https://example.com/page', offExampleDiag)).toBe(
       'Catppuccin Web Theme — Disabled globally',
     );
+  });
+
+  it('caches diagnostics-derived toolbar tooltips across tabs.onActivated/onUpdated and clears cleanly on navigation or tab removal (Round 27 #4)', async () => {
+    const titleCalls: Array<{ tabId: number; title: string }> = [];
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: 'r27-title-cache-ext', lastError: undefined },
+      action: {
+        setTitle: async (details: { tabId?: number; title: string }) => {
+          if (typeof details.tabId === 'number') {
+            titleCalls.push({ tabId: details.tabId, title: details.title });
+          }
+        },
+        setBadgeText: async () => {},
+      },
+    };
+
+    try {
+      const bg = createBackgroundState();
+      const autoSettings: ExtensionSettings = {
+        ...createDefaultSettings(),
+        autoSystemTheme: true,
+        lightFlavor: 'latte',
+        darkFlavor: 'mocha',
+        accent: 'mauve',
+      };
+      const ghTab: BrowserTab = { id: 7, url: 'https://github.com/catppuccin/userstyle' };
+      const ghLatteDiag = {
+        hostname: 'github.com',
+        enabled: true,
+        activeEngine: 'curated' as const,
+        adapterId: 'github',
+        adapterName: 'GitHub',
+        flavor: 'latte' as const,
+        accent: 'mauve' as const,
+        injectionMs: 0.8,
+        styleBytes: 15000,
+        adaptiveNodesStyled: 0,
+      };
+
+      // 1. Explicit diagnostics from GET_TAB_DIAGNOSTICS / REAPPLY_THEME sets resolved Latte • GitHub title & caches it
+      await updateTitleForTabInState(bg, ghTab, autoSettings, ghLatteDiag);
+      expect(titleCalls[titleCalls.length - 1]).toEqual({
+        tabId: 7,
+        title: 'Catppuccin Latte (Mauve) • GitHub — github.com',
+      });
+
+      // 2. Subsequent tabs.onActivated / tabs.onUpdated (diagnostics omitted) preserves exact title with 0 redundant IPC!
+      const callsBeforeActivate = titleCalls.length;
+      await updateTitleForTabInState(bg, ghTab, autoSettings);
+      expect(titleCalls).toHaveLength(callsBeforeActivate);
+      expect(bg.lastTitleByTab.get(7)).toBe('Catppuccin Latte (Mauve) • GitHub — github.com');
+
+      // 3. Settings change (accent -> blue) invalidates non-nonThemeable cached diagnostics cleanly
+      const blueAutoSettings: ExtensionSettings = { ...autoSettings, accent: 'blue' };
+      await updateTitleForTabInState(bg, ghTab, blueAutoSettings);
+      expect(titleCalls[titleCalls.length - 1]).toEqual({
+        tabId: 7,
+        title: 'Catppuccin Auto (System) (Blue) — github.com',
+      });
+      expect(bg.tabDiagnosticsCache.has(7)).toBe(false);
+
+      // 4. nonThemeableDocument PDF tab preserves 'Inactive on example.com' across tabs.onActivated AND flavor changes
+      const pdfTab: BrowserTab = { id: 8, url: 'https://example.com/report.pdf' };
+      const pdfDiag = {
+        hostname: 'example.com',
+        enabled: false,
+        activeEngine: 'off' as const,
+        adapterId: null,
+        adapterName: null,
+        flavor: 'mocha' as const,
+        accent: 'mauve' as const,
+        injectionMs: 0,
+        styleBytes: 0,
+        adaptiveNodesStyled: 0,
+        nonThemeableDocument: true,
+      };
+      const mochaSettings = createDefaultSettings();
+      const latteSettings: ExtensionSettings = { ...mochaSettings, flavor: 'latte' };
+
+      await updateTitleForTabInState(bg, pdfTab, mochaSettings, pdfDiag);
+      expect(titleCalls[titleCalls.length - 1]).toEqual({
+        tabId: 8,
+        title: 'Catppuccin Web Theme — Inactive on example.com',
+      });
+
+      // Preserved across tabs.onActivated AND flavor change (mocha -> latte)
+      const callsBeforePdfChecks = titleCalls.length;
+      await updateTitleForTabInState(bg, pdfTab, mochaSettings);
+      await updateTitleForTabInState(bg, pdfTab, latteSettings);
+      expect(titleCalls).toHaveLength(callsBeforePdfChecks);
+      expect(bg.lastTitleByTab.get(8)).toBe('Catppuccin Web Theme — Inactive on example.com');
+
+      // 5. Navigation to HTML URL OR clearTabDiagnosticsCacheForTab clears cache -> active theme tooltip restores!
+      clearTabDiagnosticsCacheForTab(bg, 8);
+      expect(bg.tabDiagnosticsCache.has(8)).toBe(false);
+      await updateTitleForTabInState(
+        bg,
+        { id: 8, url: 'https://example.com/index.html' },
+        latteSettings,
+      );
+      expect(titleCalls[titleCalls.length - 1]).toEqual({
+        tabId: 8,
+        title: 'Catppuccin Latte (Mauve) — example.com',
+      });
+    } finally {
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
   });
 });
