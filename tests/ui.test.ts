@@ -2233,5 +2233,38 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       expect(document.documentElement.dataset.ctpFlavor).toBe('frappe');
       expect(document.documentElement.dataset.ctpAccent).toBe('teal');
     });
+
+    it('enforces WCAG 2.1 AA (>= 4.5:1) contrast on #host-permission-banner hint text over --ui-accent-soft across all 112 normal/OLED pairs in Options and Popup (Round 17 #2)', () => {
+      const blend = (
+        fg: readonly [number, number, number],
+        bg: readonly [number, number, number],
+        alpha: number,
+      ): readonly [number, number, number] => [
+        Math.round(fg[0] * alpha + bg[0] * (1 - alpha)),
+        Math.round(fg[1] * alpha + bg[1] * (1 - alpha)),
+        Math.round(fg[2] * alpha + bg[2] * (1 - alpha)),
+      ];
+
+      expect(OPTIONS_CSS).toMatch(/\.perm-banner\s+\.row-hint\s*\{[^}]*color:\s*var\(--ctp-text-primary\)/);
+      expect(POPUP_CSS).toMatch(/\.perm-banner-hint\s*\{[^}]*color:\s*var\(--ctp-text-primary\)/);
+
+      for (const oledCrust of [false, true] as const) {
+        for (const flavorId of FLAVOR_IDS) {
+          const palette = getFlavorPalette(flavorId, oledCrust);
+          const softAlpha = palette.dark ? 0.16 : 0.13;
+          const primaryTextRgb = palette.colors.text.rgb;
+          const baseRgb = palette.colors.base.rgb;
+
+          for (const accent of ACCENT_IDS) {
+            const bannerBg = blend(palette.colors[accent].rgb, baseRgb, softAlpha);
+            const ratio = contrastRatio(primaryTextRgb, bannerBg);
+            expect(
+              ratio,
+              `${flavorId}/${accent}${oledCrust ? ' (oled)' : ''} .perm-banner hint contrast (${ratio.toFixed(2)}:1)`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    });
   });
 });

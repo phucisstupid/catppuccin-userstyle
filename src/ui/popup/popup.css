@@ -161,7 +161,7 @@ body {
 
 .perm-banner-hint {
   font-size: 11.5px;
-  color: var(--ctp-text-secondary);
+  color: var(--ctp-text-primary);
   line-height: 1.35;
 }
 

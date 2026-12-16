@@ -187,6 +187,10 @@ body {
   display: none;
 }
 
+.perm-banner .row-hint {
+  color: var(--ctp-text-primary);
+}
+
 .view-panel {
   display: flex;
   flex-direction: column;

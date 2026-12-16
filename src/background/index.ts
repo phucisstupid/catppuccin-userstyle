@@ -95,38 +95,41 @@ export function initBackground(): void {
   runtimeApi.onStartup(() => {
     void (async () => {
       await actionApi.setBadgeText({ text: '' });
-      const settings = await loadSettings();
-      const prepaintKey = buildPrepaintSettingsKey(backgroundState, settings);
-      const fileIconsKey = buildFileIconsSettingsKey(settings);
-      const curatedFramesKey = buildCuratedFramesSettingsKey(settings);
-      const adaptiveKey = buildAdaptiveSettingsKey(backgroundState, settings);
-      await Promise.all([
-        seedWarmCacheSettingsKeyInState(backgroundState, settings),
-        syncPrepaintContentScriptInState(backgroundState, settings).then(
-          (ok) => {
-            backgroundState.lastSyncedPrepaintKey = ok ? prepaintKey : null;
-          },
-        ),
-        syncFileIconsContentScriptInState(backgroundState, settings).then(
-          (ok) => {
-            backgroundState.lastSyncedFileIconsKey = ok ? fileIconsKey : null;
-          },
-        ),
-        syncCuratedFramesContentScriptInState(backgroundState, settings).then(
-          (ok) => {
-            backgroundState.lastSyncedCuratedFramesKey = ok
-              ? curatedFramesKey
-              : null;
-          },
-        ),
-        syncAdaptiveContentScriptInState(backgroundState, settings).then(
-          (ok) => {
-            backgroundState.lastSyncedAdaptiveKey = ok ? adaptiveKey : null;
-          },
-        ),
-      ]);
-      backgroundState.syncKeysHydrated = true;
-      await persistSyncKeysToSession(backgroundState);
+      await backgroundState.sideEffectsQueue.enqueue(async () => {
+        const settings = await loadSettings();
+        backgroundState.hydrateSyncKeysPromise = null;
+        const prepaintKey = buildPrepaintSettingsKey(backgroundState, settings);
+        const fileIconsKey = buildFileIconsSettingsKey(settings);
+        const curatedFramesKey = buildCuratedFramesSettingsKey(settings);
+        const adaptiveKey = buildAdaptiveSettingsKey(backgroundState, settings);
+        await Promise.all([
+          seedWarmCacheSettingsKeyInState(backgroundState, settings),
+          syncPrepaintContentScriptInState(backgroundState, settings).then(
+            (ok) => {
+              backgroundState.lastSyncedPrepaintKey = ok ? prepaintKey : null;
+            },
+          ),
+          syncFileIconsContentScriptInState(backgroundState, settings).then(
+            (ok) => {
+              backgroundState.lastSyncedFileIconsKey = ok ? fileIconsKey : null;
+            },
+          ),
+          syncCuratedFramesContentScriptInState(backgroundState, settings).then(
+            (ok) => {
+              backgroundState.lastSyncedCuratedFramesKey = ok
+                ? curatedFramesKey
+                : null;
+            },
+          ),
+          syncAdaptiveContentScriptInState(backgroundState, settings).then(
+            (ok) => {
+              backgroundState.lastSyncedAdaptiveKey = ok ? adaptiveKey : null;
+            },
+          ),
+        ]);
+        backgroundState.syncKeysHydrated = true;
+        await persistSyncKeysToSession(backgroundState);
+      });
     })().catch(() => {});
   });
 

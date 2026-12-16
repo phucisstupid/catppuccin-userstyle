@@ -1106,28 +1106,44 @@ describe('background runtime message routing', () => {
 
       // onInstalled initializes defaults + syncs prepaint/file-icons + injects open tabs
       listeners.onInstalled?.({ reason: 'install' });
-      await new Promise((r) => setTimeout(r, 25));
-      expect(env.store[STORAGE_KEY]).toBeDefined();
-      expect(registerScriptsSpy).toHaveBeenCalled();
-      expect(executeScriptSpy).toHaveBeenCalled();
+      await vi.waitFor(
+        () => {
+          expect(env.store[STORAGE_KEY]).toBeDefined();
+          expect(registerScriptsSpy).toHaveBeenCalled();
+          expect(executeScriptSpy).toHaveBeenCalled();
+        },
+        { timeout: 2000, interval: 5 },
+      );
 
       // Firefox MV3 permissions.onAdded syncs dynamic scripts & activates already-open themeable tabs
       const execBeforePerm = executeScriptSpy.mock.calls.length;
       listeners.onPermissionsAdded?.({ origins: ['https://*/*'] });
-      await new Promise((r) => setTimeout(r, 25));
-      expect(executeScriptSpy.mock.calls.length).toBeGreaterThan(execBeforePerm);
+      await vi.waitFor(
+        () => {
+          expect(executeScriptSpy.mock.calls.length).toBeGreaterThan(execBeforePerm);
+        },
+        { timeout: 2000, interval: 5 },
+      );
 
       // onStartup re-syncs prepaint & file-icons
       const regBeforeStartup = registerScriptsSpy.mock.calls.length;
       listeners.onStartup?.();
-      await new Promise((r) => setTimeout(r, 25));
-      expect(registerScriptsSpy.mock.calls.length).toBeGreaterThan(regBeforeStartup);
+      await vi.waitFor(
+        () => {
+          expect(registerScriptsSpy.mock.calls.length).toBeGreaterThan(regBeforeStartup);
+        },
+        { timeout: 2000, interval: 5 },
+      );
 
       // commands.onCommand('toggle-site') disables github.com on tab 1
       listeners.onCommand?.('toggle-site', env.tabs[0]);
-      await new Promise((r) => setTimeout(r, 25));
-      const afterToggle = env.store[STORAGE_KEY] as ExtensionSettings;
-      expect(afterToggle.siteRules['github.com']?.enabled).toBe(false);
+      await vi.waitFor(
+        () => {
+          const afterToggle = env.store[STORAGE_KEY] as ExtensionSettings;
+          expect(afterToggle.siteRules['github.com']?.enabled).toBe(false);
+        },
+        { timeout: 2000, interval: 5 },
+      );
 
       // REAPPLY_THEME falls back to scripting.executeScript(['content.js']) when tab has no listener yet
       const execBeforeReapply = executeScriptSpy.mock.calls.length;
@@ -1141,7 +1157,7 @@ describe('background runtime message routing', () => {
       listeners.onActivated?.({ tabId: 1, windowId: 1 });
       listeners.onUpdated?.(1, { url: 'https://github.com/pulls' }, env.tabs[0]!);
       listeners.onRemoved?.(1);
-      await new Promise((r) => setTimeout(r, 15));
+      await backgroundState.sideEffectsQueue.enqueue(async () => {});
     } finally {
       backgroundState.initialized = prevInit;
     }
@@ -1757,8 +1773,12 @@ describe('background runtime message routing', () => {
       const p1 = handleInsertCssFallback(bg, { css: '.fifo-1{}' }, sender);
       const p2 = handleInsertCssFallback(bg, { css: '.fifo-2{}' }, sender);
       // Let p1 enter slow insertCSS('.fifo-1{}') — active CSS MUST remain applied until insert finishes!
-      await new Promise((r) => setTimeout(r, 10));
-      expect(ops).toEqual(['insert:start:.fifo-1{}']);
+      await vi.waitFor(
+        () => {
+          expect(ops).toEqual(['insert:start:.fifo-1{}']);
+        },
+        { timeout: 2000, interval: 5 },
+      );
       releaseFirstInsert();
       const [r1, r2] = await Promise.all([p1, p2]);
       expect(r1.ok).toBe(true);
@@ -1874,7 +1894,9 @@ describe('background runtime message routing', () => {
           const file = details.files?.[0] ?? 'unknown';
           execOrder.push(`start:${details.target.tabId}:${file}`);
           if (file === 'content.js') {
-            await new Promise((r) => setTimeout(r, 12));
+            await new Promise<void>((resolve) => {
+              releaseContentInject = resolve;
+            });
           }
           execOrder.push(`end:${details.target.tabId}:${file}`);
           return [];
@@ -1887,6 +1909,7 @@ describe('background runtime message routing', () => {
         },
       },
     };
+    let releaseContentInject: (() => void) | null = null;
 
     try {
       vi.resetModules();
@@ -1899,27 +1922,53 @@ describe('background runtime message routing', () => {
 
       // 1. onInstalled: strictly sequential content.js -> file-icons.js, exactly 1 file-icons.js per Git tab!
       execOrder.length = 0;
+      releaseContentInject = null;
       onInstalledListeners[onInstalledListeners.length - 1]!({ reason: 'install' });
-      await new Promise((r) => setTimeout(r, 40));
-      expect(execOrder).toEqual([
-        'start:42:content.js',
-        'end:42:content.js',
-        'start:42:file-icons.js',
-        'end:42:file-icons.js',
-      ]);
+      await vi.waitFor(
+        () => {
+          expect(releaseContentInject).not.toBeNull();
+          expect(execOrder).toEqual(['start:42:content.js']);
+        },
+        { timeout: 2000, interval: 5 },
+      );
+      (releaseContentInject as (() => void) | null)?.();
+      await vi.waitFor(
+        () => {
+          expect(execOrder).toEqual([
+            'start:42:content.js',
+            'end:42:content.js',
+            'start:42:file-icons.js',
+            'end:42:file-icons.js',
+          ]);
+        },
+        { timeout: 2000, interval: 5 },
+      );
 
       // 2. permissions.onAdded: strictly sequential content.js -> file-icons.js, exactly 1 file-icons.js per Git tab!
       execOrder.length = 0;
+      releaseContentInject = null;
       onPermsAddedListeners[onPermsAddedListeners.length - 1]!({
         origins: ['http://*/*', 'https://*/*'],
       });
-      await new Promise((r) => setTimeout(r, 40));
-      expect(execOrder).toEqual([
-        'start:42:content.js',
-        'end:42:content.js',
-        'start:42:file-icons.js',
-        'end:42:file-icons.js',
-      ]);
+      await vi.waitFor(
+        () => {
+          expect(releaseContentInject).not.toBeNull();
+          expect(execOrder).toEqual(['start:42:content.js']);
+        },
+        { timeout: 2000, interval: 5 },
+      );
+      (releaseContentInject as (() => void) | null)?.();
+      await vi.waitFor(
+        () => {
+          expect(execOrder).toEqual([
+            'start:42:content.js',
+            'end:42:content.js',
+            'start:42:file-icons.js',
+            'end:42:file-icons.js',
+          ]);
+        },
+        { timeout: 2000, interval: 5 },
+      );
 
       // 3. CSP fallback boundary strips remote @import on BOTH handleInsertCssFallback & handleRemoveCssFallback (P2 #3)
       const bg = freshBg.createBackgroundState();
@@ -2730,7 +2779,7 @@ describe('background runtime message routing', () => {
         { id: extId, url: 'https://site-0.example/', tab: { id: 1, url: 'https://site-0.example/' } },
       );
       expect(hit0.ok && 'entry' in hit0 && hit0.entry?.hostname).toBe('site-0.example');
-      await new Promise((r) => setTimeout(r, 15));
+      await bgWarm1.warmCacheQueue.enqueue(async () => {});
 
       const promotedIndex = sessionStore.get(WARM_CACHE_INDEX_KEY) as string[];
       expect(promotedIndex).toHaveLength(12);
@@ -2745,7 +2794,7 @@ describe('background runtime message routing', () => {
         { urlBucket: 'default', expectedExtVersion: '1.2.0' },
         { id: extId, url: 'https://site-0.example/', tab: { id: 1, url: 'https://site-0.example/' } },
       );
-      await new Promise((r) => setTimeout(r, 15));
+      await bgWarm1.warmCacheQueue.enqueue(async () => {});
       expect(sessionSetCount).toBe(setsBeforeMruHit);
 
       // Simulate Service Worker restart (fresh BackgroundState reading same storage.session),
@@ -3173,8 +3222,13 @@ describe('background runtime message routing', () => {
       resetSettingsCache();
       const latteSync = syncSettingsSideEffects(bg, latteSettings);
 
-      // Wait until Latte sync has entered the held updateContentScripts call
-      await new Promise((r) => setTimeout(r, 15));
+      // Wait deterministically until Latte sync has entered the held updateContentScripts call
+      await vi.waitFor(
+        () => {
+          expect(releaseFirstPrepaintUpdate).not.toBeNull();
+        },
+        { timeout: 2000, interval: 5 },
+      );
       storedSettings = mochaSettings;
       resetSettingsCache();
       const mochaSync = syncSettingsSideEffects(bg, mochaSettings);
@@ -3292,6 +3346,142 @@ describe('background runtime message routing', () => {
       );
       expect(globalOffSubframe).toEqual({ ok: true, entry: null });
     } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('serializes runtimeApi.onStartup strictly FIFO through backgroundState.sideEffectsQueue against concurrent UPDATE_SETTINGS (Round 17 #1)', async () => {
+    const extId = 'r17-startup-ext';
+    let storedSettings: ExtensionSettings = { ...createDefaultSettings(), flavor: 'mocha' };
+    const sessionStore = new Map<string, unknown>();
+    const registeredScripts = new Map<string, Record<string, unknown>>();
+    const prepaintCssLog: string[] = [];
+    const onStartupListeners: Array<() => void> = [];
+    let holdStartupPrepaint = true;
+    let releaseStartupPrepaint: (() => void) | null = null;
+
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: extId,
+        lastError: undefined,
+        getURL: (p: string) => `chrome-extension://${extId}/${p}`,
+        onInstalled: { addListener: () => {}, removeListener: () => {} },
+        onStartup: {
+          addListener: (fn: () => void) => {
+            onStartupListeners.push(fn);
+          },
+          removeListener: () => {},
+        },
+        onMessage: { addListener: () => {}, removeListener: () => {} },
+      },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: storedSettings }),
+          set: async (items: Record<string, unknown>) => {
+            if (STORAGE_KEY in items) {
+              storedSettings = items[STORAGE_KEY] as ExtensionSettings;
+            }
+          },
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://github.com/catppuccin/userstyle' }],
+        onActivated: { addListener: () => {}, removeListener: () => {} },
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+        onRemoved: { addListener: () => {}, removeListener: () => {} },
+      },
+      action: { setBadgeText: async () => {}, setTitle: async () => {} },
+      commands: { onCommand: { addListener: () => {}, removeListener: () => {} } },
+      permissions: { onAdded: { addListener: () => {}, removeListener: () => {} } },
+      scripting: {
+        getRegisteredContentScripts: async () => Array.from(registeredScripts.values()),
+        registerContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          const isPrepaint = scripts.some((s) => s.id === 'ctp-prepaint');
+          if (isPrepaint && holdStartupPrepaint) {
+            holdStartupPrepaint = false;
+            await new Promise<void>((resolve) => {
+              releaseStartupPrepaint = resolve;
+            });
+          }
+          for (const s of scripts) {
+            registeredScripts.set(String(s.id), s);
+            if (s.id === 'ctp-prepaint' && Array.isArray(s.css)) {
+              prepaintCssLog.push(String(s.css[0] ?? ''));
+            }
+          }
+        },
+        updateContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          for (const s of scripts) {
+            registeredScripts.set(String(s.id), s);
+            if (s.id === 'ctp-prepaint' && Array.isArray(s.css)) {
+              prepaintCssLog.push(String(s.css[0] ?? ''));
+            }
+          }
+        },
+        unregisterContentScripts: async (filter?: { ids?: string[] }) => {
+          for (const id of filter?.ids ?? []) registeredScripts.delete(id);
+        },
+      },
+    };
+
+    try {
+      vi.resetModules();
+      const freshBg = await import('../src/background/testing');
+      freshBg.clearFallbackCssCache();
+      freshBg.initBackground();
+      expect(onStartupListeners.length).toBeGreaterThan(0);
+
+      // Fire browser onStartup (pauses inside registerContentScripts for ctp-prepaint with Mocha)
+      onStartupListeners[onStartupListeners.length - 1]!();
+      await vi.waitFor(
+        () => {
+          expect(releaseStartupPrepaint).not.toBeNull();
+        },
+        { timeout: 2000, interval: 5 },
+      );
+
+      // Concurrently update settings to Latte while onStartup is still paused in sideEffectsQueue!
+      const updatePromise = freshBg.handleRuntimeMessage(
+        { type: 'UPDATE_SETTINGS', patch: { flavor: 'latte' } },
+        { id: extId, url: `chrome-extension://${extId}/ui/popup/popup.html` },
+      );
+
+      // Release onStartup -> FIFO queue finishes startup (Mocha), then runs Latte sync AFTER it!
+      (releaseStartupPrepaint as (() => void) | null)?.();
+      const updRes = await updatePromise;
+      expect(updRes.ok).toBe(true);
+      await freshBg.backgroundState.sideEffectsQueue.enqueue(async () => {});
+
+      expect(prepaintCssLog[prepaintCssLog.length - 1]).toContain('latte');
+      expect(freshBg.backgroundState.lastSyncedPrepaintKey).toContain('latte');
+      expect(freshBg.backgroundState.syncKeysHydrated).toBe(true);
+      expect(String(sessionStore.get(WARM_CACHE_SETTINGS_KEY) ?? '')).toContain('latte');
+    } finally {
+      vi.resetModules();
       resetSettingsCache();
       (globalThis as Record<string, unknown>).chrome = prevChrome;
     }
