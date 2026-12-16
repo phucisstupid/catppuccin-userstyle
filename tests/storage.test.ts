@@ -600,4 +600,77 @@ describe('async storage operations and subscriptions', () => {
     await expect(upsertSiteRule('chrome://extensions', { enabled: false })).rejects.toThrow();
     await expect(toggleSiteEnabled('about:blank')).rejects.toThrow();
   });
+
+  it('enforces RFC 1035 hostname validation, IDN punycode normalization, remote @import stripping, and loadSettings mutationEpoch guard', async () => {
+    // 1. RFC 1035 label syntax rejects consecutive dots, leading/trailing hyphens, >63-char labels
+    expect(normalizeHostname('a..b.com')).toBe('');
+    expect(normalizeHostname('foo-.bar.com')).toBe('');
+    expect(normalizeHostname('foo.-bar.com')).toBe('');
+    expect(normalizeHostname('github.com..')).toBe('');
+    expect(normalizeHostname(`${'a'.repeat(64)}.com`)).toBe('');
+    expect(normalizeHostname('münchen.de')).toBe('xn--mnchen-3ya.de');
+
+    // 2. sanitizeCustomCss strips remote @import rules (including comment-obfuscated / protocol-relative) while keeping local CSS
+    const imported = importSettingsJson(
+      JSON.stringify({
+        flavor: 'mocha',
+        siteRules: {
+          'example.com': {
+            enabled: true,
+            mode: 'auto',
+            customCss:
+              '@import url("https://evil.example/track.css");\n@import "http://cdn.example/a.css";\n@import /*sneaky*/ url(//remote.example/x.css?a=1);\nbody { color: var(--ctp-text); }',
+          },
+        },
+      }),
+    );
+    expect(imported.ok).toBe(true);
+    if (imported.ok) {
+      const cleaned = imported.settings.siteRules['example.com']?.customCss ?? '';
+      expect(cleaned).not.toMatch(/evil\.example|cdn\.example|remote\.example/i);
+      expect(cleaned).toContain('body { color: var(--ctp-text); }');
+    }
+
+    // 3. loadSettings() mutationEpoch guard prevents slow storage.local.get from clobbering newer saveSettings()
+    resetSettingsCache();
+    let resolveSlowGet!: (items: Record<string, unknown>) => void;
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    const localStore: Record<string, unknown> = {
+      [STORAGE_KEY]: { ...createDefaultSettings(), flavor: 'mocha' },
+    };
+    let getCount = 0;
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: 'epoch-test-ext' },
+      storage: {
+        local: {
+          get: () => {
+            getCount++;
+            if (getCount === 1) {
+              return new Promise<Record<string, unknown>>((resolve) => {
+                resolveSlowGet = resolve;
+              });
+            }
+            return Promise.resolve({ ...localStore });
+          },
+          set: (items: Record<string, unknown>) => {
+            Object.assign(localStore, items);
+            return Promise.resolve();
+          },
+          remove: () => Promise.resolve(),
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+    };
+    try {
+      const slowLoad = loadSettings(true);
+      await saveSettings({ ...createDefaultSettings(), flavor: 'latte' });
+      resolveSlowGet({ [STORAGE_KEY]: { ...createDefaultSettings(), flavor: 'mocha' } });
+      await slowLoad;
+      const latest = await loadSettings(false);
+      expect(latest.flavor).toBe('latte');
+    } finally {
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+      resetSettingsCache();
+    }
+  });
 });

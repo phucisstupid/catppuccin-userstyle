@@ -19,8 +19,7 @@ import path from 'node:path';
 
 const ROOT = process.cwd();
 const DIST_CHROME = path.join(ROOT, 'dist', 'chrome');
-const OUT_DIR =
-  '/Users/wow/.gemini/antigravity/brain/a21e1d09-6d1c-46bc-b50d-af41d86f172d';
+const OUT_DIR = process.env.OUT_DIR ?? path.join(ROOT, '.tmp', 'youtube-live-audit');
 const VIEWPORT_WIDTH = 1280;
 const VIEWPORT_HEIGHT = 800;
 

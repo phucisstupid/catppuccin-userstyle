@@ -58,6 +58,7 @@ interface PopupState {
   activeTabId: number | undefined;
   hostname: string;
   diagnostics: PageDiagnostics | null;
+  diagnosticsPending: boolean;
   standaloneQuery: PreviewQueryOverrides;
 }
 
@@ -90,8 +91,6 @@ const STANDALONE_PREVIEW_SITES: Readonly<Record<string, StandaloneSiteFixture>> 
   'open.spotify.com': {
     id: 'spotify-web',
     name: 'Spotify Web',
-    caveat:
-      'Core Encore tokens themed cleanly; upstream tracks top/bottom bar polish on Latte (#2169 / PR #2315).',
   },
   'mail.google.com': {
     id: 'gmail',
@@ -99,7 +98,11 @@ const STANDALONE_PREVIEW_SITES: Readonly<Record<string, StandaloneSiteFixture>> 
     caveat: 'Works best with Gmail set to its default light or dark theme.',
   },
   'reddit.com': { id: 'reddit', name: 'Reddit' },
-  'google.com': { id: 'google', name: 'Google Search' },
+  'google.com': {
+    id: 'google',
+    name: 'Google Search',
+    caveat: 'Core search and account menus themed cleanly; some obfuscated widgets tracked upstream (#2262).',
+  },
   'discord.com': { id: 'discord', name: 'Discord' },
   'gitlab.com': { id: 'gitlab', name: 'GitLab' },
   'chatgpt.com': { id: 'chatgpt', name: 'ChatGPT' },
@@ -282,6 +285,7 @@ async function initPopup(): Promise<void> {
     activeTabId: undefined,
     hostname: '',
     diagnostics: null,
+    diagnosticsPending: inExtension,
     standaloneQuery: {},
   };
 
@@ -297,10 +301,12 @@ async function initPopup(): Promise<void> {
   const siteToggle = byId<HTMLInputElement>('site-enabled-toggle');
   const siteToggleLabel = byId<HTMLLabelElement>('site-toggle-label');
   const siteModeRow = byId<HTMLDivElement>('site-mode-row');
+  const engineModeGroup = byId<HTMLDivElement>('engine-mode-group');
   const modeButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>('#engine-mode-group .pop-seg-btn'),
   );
 
+  const flavorAutoMeta = byId<HTMLSpanElement>('flavor-auto-meta');
   const flavorGrid = byId<HTMLDivElement>('flavor-grid');
   const autoSystemToggle = byId<HTMLInputElement>('auto-system-toggle');
   const accentNameEl = byId<HTMLSpanElement>('accent-name');
@@ -315,14 +321,17 @@ async function initPopup(): Promise<void> {
     FlavorId,
     { button: HTMLButtonElement; dot: HTMLSpanElement }
   >();
+  const flavorButtonList: HTMLButtonElement[] = [];
 
   for (const flavorId of FLAVOR_IDS) {
     const palette = PALETTES[flavorId];
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'pop-seg-btn';
+    btn.setAttribute('role', 'radio');
     btn.dataset.flavor = flavorId;
-    btn.setAttribute('aria-pressed', 'false');
+    btn.setAttribute('aria-checked', 'false');
+    btn.tabIndex = -1;
 
     const dot = document.createElement('span');
     dot.className = 'flavor-dot';
@@ -336,23 +345,29 @@ async function initPopup(): Promise<void> {
     btn.appendChild(label);
     flavorGrid.appendChild(btn);
     flavorButtons.set(flavorId, { button: btn, dot });
+    flavorButtonList.push(btn);
   }
 
   // Build 14 Accent Dots (7x2)
   const accentButtons = new Map<AccentId, HTMLButtonElement>();
+  const accentButtonList: HTMLButtonElement[] = [];
   for (const accentId of ACCENT_IDS) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'accent-dot';
+    btn.setAttribute('role', 'radio');
     btn.dataset.accent = accentId;
-    btn.setAttribute('aria-pressed', 'false');
+    btn.setAttribute('aria-checked', 'false');
+    btn.tabIndex = -1;
     btn.appendChild(createCheckmarkSvg());
     accentGrid.appendChild(btn);
     accentButtons.set(accentId, btn);
+    accentButtonList.push(btn);
   }
 
   let lastAccentPaletteFlavor: FlavorId | null = null;
   let lastRenderedSettingsJson = '';
+  let reapplyInFlight = false;
 
   function render(): void {
     const themeState = applySettingsTheme(state.settings, state.prefersDark);
@@ -385,8 +400,10 @@ async function initPopup(): Promise<void> {
       siteHostnameEl.classList.add('is-non-themeable');
       siteToggle.checked = false;
       siteToggle.disabled = true;
+      siteToggle.setAttribute('aria-label', 'Unavailable on browser pages');
       siteToggleLabel.title = 'Unavailable on browser pages';
       siteStatusText.textContent = 'Not themeable';
+      siteStatusText.title = '';
       siteIconsSep.hidden = true;
       siteIconsLink.hidden = true;
       siteCaveatNote.hidden = true;
@@ -401,20 +418,35 @@ async function initPopup(): Promise<void> {
 
       siteToggle.checked = siteActive;
       siteToggle.disabled = !state.settings.globalEnabled;
-      siteToggleLabel.title = siteActive
-        ? `Disable on ${state.hostname}`
-        : `Enable on ${state.hostname}`;
+      const siteToggleText = !state.settings.globalEnabled
+        ? `Catppuccin is paused globally`
+        : siteActive
+          ? `Disable theme on ${state.hostname}`
+          : `Enable theme on ${state.hostname}`;
+      siteToggle.setAttribute('aria-label', siteToggleText);
+      siteToggleLabel.title = siteToggleText;
 
       // Quiet single status line from enriched PageDiagnostics
       const activeCaveat = diagnostics?.adapterCaveat ?? null;
       const iconProvider = siteActive ? diagnostics?.fileIconsProvider ?? null : null;
       const iconCount = diagnostics?.fileIconsCount ?? 0;
+      const rawMode: EngineMode = ruleMatch ? ruleMatch.rule.mode : 'auto';
 
       if (!state.settings.globalEnabled) {
         siteStatusText.textContent = 'Paused globally';
         siteStatusText.title = '';
+      } else if (!siteRuleEnabled) {
+        siteStatusText.textContent = 'Disabled';
+        siteStatusText.title = '';
+      } else if (state.diagnosticsPending && !state.diagnostics) {
+        siteStatusText.textContent =
+          rawMode === 'curated'
+            ? 'Built-in theme'
+            : rawMode === 'adaptive'
+              ? 'Auto-theme'
+              : 'Checking…';
+        siteStatusText.title = '';
       } else if (
-        !siteRuleEnabled ||
         !diagnostics ||
         !diagnostics.enabled ||
         diagnostics.activeEngine === 'off'
@@ -453,7 +485,6 @@ async function initPopup(): Promise<void> {
 
       // Show 3-way mode selector only when site theming is active
       siteModeRow.hidden = !siteActive;
-      const rawMode: EngineMode = ruleMatch ? ruleMatch.rule.mode : 'auto';
       const activeMode: Exclude<EngineMode, 'off'> =
         rawMode === 'curated' || rawMode === 'adaptive' ? rawMode : 'auto';
 
@@ -461,19 +492,34 @@ async function initPopup(): Promise<void> {
         const btnMode = btn.dataset.mode as Exclude<EngineMode, 'off'>;
         const isSelected = btnMode === activeMode;
         btn.classList.toggle('is-active', isSelected);
-        btn.setAttribute('aria-pressed', String(isSelected));
+        btn.setAttribute('aria-checked', String(isSelected));
+        btn.tabIndex = isSelected ? 0 : -1;
       }
     }
 
+    // Footer Reapply availability
+    const canReapply = hasSite && state.settings.globalEnabled;
+    reapplyBtn.disabled = !canReapply || reapplyInFlight;
+    reapplyBtn.title = !hasSite
+      ? 'Unavailable on browser pages'
+      : !state.settings.globalEnabled
+        ? 'Catppuccin is paused globally'
+        : 'Reapply theme to current tab';
+
     // Flavor 4-way segmented control
     autoSystemToggle.checked = state.settings.autoSystemTheme;
+    flavorAutoMeta.hidden = !state.settings.autoSystemTheme;
     const resolvedFlavor = resolveUiFlavor(state.settings, state.prefersDark);
     for (const flavorId of FLAVOR_IDS) {
       const entry = flavorButtons.get(flavorId);
       if (!entry) continue;
       const isSelected = flavorId === resolvedFlavor;
       entry.button.classList.toggle('is-active', isSelected);
-      entry.button.setAttribute('aria-pressed', String(isSelected));
+      entry.button.setAttribute('aria-checked', String(isSelected));
+      entry.button.tabIndex = isSelected ? 0 : -1;
+      entry.button.title = state.settings.autoSystemTheme
+        ? `${PALETTES[flavorId].name} (click to switch off system matching)`
+        : PALETTES[flavorId].name;
     }
 
     // Accent 7x2 dots + plain accent name (only repaint swatch colors when flavor changed)
@@ -493,29 +539,37 @@ async function initPopup(): Promise<void> {
         btn.title = colorDef.name;
       }
       btn.classList.toggle('is-active', isSelected);
-      btn.setAttribute('aria-pressed', String(isSelected));
+      btn.setAttribute('aria-checked', String(isSelected));
+      btn.tabIndex = isSelected ? 0 : -1;
     }
   }
 
   async function refreshDiagnostics(): Promise<void> {
     if (!inExtension) {
+      state.diagnosticsPending = false;
       state.diagnostics = computeMockDiagnostics(state);
       render();
       return;
     }
     if (!state.hostname || state.activeTabId === undefined) {
+      state.diagnosticsPending = false;
       state.diagnostics = null;
       render();
       return;
     }
-    const res = await requestTabDiagnostics(state.activeTabId);
-    if (res.ok) {
-      state.diagnostics = res.diagnostics;
+    try {
+      const res = await requestTabDiagnostics(state.activeTabId);
+      if (res.ok) {
+        state.diagnostics = res.diagnostics;
+      }
+    } finally {
+      state.diagnosticsPending = false;
+      render();
     }
-    render();
   }
 
   async function commitPatch(patch: Partial<ExtensionSettings>): Promise<void> {
+    const prevSettings = cloneSettings(state.settings);
     state.settings = {
       ...state.settings,
       ...patch,
@@ -535,7 +589,34 @@ async function initPopup(): Promise<void> {
       state.settings = res.settings;
       lastRenderedSettingsJson = JSON.stringify(res.settings);
       await refreshDiagnostics();
+    } else {
+      state.settings = prevSettings;
+      lastRenderedSettingsJson = JSON.stringify(prevSettings);
+      render();
     }
+  }
+
+  function applyModeSelection(mode: Exclude<EngineMode, 'off'>): void {
+    if (!state.hostname) return;
+    const nextRules = { ...state.settings.siteRules };
+    const matched = findMatchingSiteRule(state.settings.siteRules, state.hostname);
+    const existing =
+      nextRules[state.hostname] ??
+      (matched
+        ? createDefaultSiteRule(state.hostname, {
+            enabled: matched.rule.enabled,
+            mode: matched.rule.mode,
+            flavor: matched.rule.flavor,
+            accent: matched.rule.accent,
+            customCss: matched.rule.customCss,
+          })
+        : createDefaultSiteRule(state.hostname));
+    nextRules[state.hostname] = {
+      ...existing,
+      mode,
+      enabled: true,
+    };
+    void commitPatch({ siteRules: nextRules });
   }
 
   // Event Wiring
@@ -549,8 +630,18 @@ async function initPopup(): Promise<void> {
 
     if (!inExtension) {
       const nextRules = { ...state.settings.siteRules };
+      const matched = findMatchingSiteRule(state.settings.siteRules, state.hostname);
       const existing =
-        nextRules[state.hostname] ?? createDefaultSiteRule(state.hostname);
+        nextRules[state.hostname] ??
+        (matched
+          ? createDefaultSiteRule(state.hostname, {
+              enabled: matched.rule.enabled,
+              mode: matched.rule.mode,
+              flavor: matched.rule.flavor,
+              accent: matched.rule.accent,
+              customCss: matched.rule.customCss,
+            })
+          : createDefaultSiteRule(state.hostname));
       nextRules[state.hostname] = {
         ...existing,
         enabled: nextEnabled,
@@ -560,6 +651,7 @@ async function initPopup(): Promise<void> {
       return;
     }
 
+    const prevSettings = cloneSettings(state.settings);
     void (async () => {
       const res = await requestToggleSite({
         hostname: state.hostname,
@@ -570,25 +662,39 @@ async function initPopup(): Promise<void> {
         state.settings = res.settings;
         lastRenderedSettingsJson = JSON.stringify(res.settings);
         await refreshDiagnostics();
+      } else {
+        state.settings = prevSettings;
+        lastRenderedSettingsJson = JSON.stringify(prevSettings);
+        render();
       }
     })();
   });
 
   for (const btn of modeButtons) {
     btn.addEventListener('click', () => {
-      if (!state.hostname) return;
-      const mode = btn.dataset.mode as Exclude<EngineMode, 'off'>;
-      const nextRules = { ...state.settings.siteRules };
-      const existing =
-        nextRules[state.hostname] ?? createDefaultSiteRule(state.hostname);
-      nextRules[state.hostname] = {
-        ...existing,
-        mode,
-        enabled: true,
-      };
-      void commitPatch({ siteRules: nextRules });
+      applyModeSelection(btn.dataset.mode as Exclude<EngineMode, 'off'>);
     });
   }
+
+  engineModeGroup.addEventListener('keydown', (e) => {
+    const idx = modeButtons.indexOf(e.target as HTMLButtonElement);
+    if (idx === -1) return;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIdx = (idx + 1) % modeButtons.length;
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIdx = (idx - 1 + modeButtons.length) % modeButtons.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = modeButtons.length - 1;
+    }
+    if (nextIdx === -1) return;
+    e.preventDefault();
+    const target = modeButtons[nextIdx]!;
+    target.focus();
+    applyModeSelection(target.dataset.mode as Exclude<EngineMode, 'off'>);
+  });
 
   autoSystemToggle.addEventListener('change', () => {
     void commitPatch({ autoSystemTheme: autoSystemToggle.checked });
@@ -600,11 +706,59 @@ async function initPopup(): Promise<void> {
     });
   }
 
+  flavorGrid.addEventListener('keydown', (e) => {
+    const idx = flavorButtonList.indexOf(e.target as HTMLButtonElement);
+    if (idx === -1) return;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIdx = (idx + 1) % flavorButtonList.length;
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIdx = (idx - 1 + flavorButtonList.length) % flavorButtonList.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = flavorButtonList.length - 1;
+    }
+    if (nextIdx === -1) return;
+    e.preventDefault();
+    const target = flavorButtonList[nextIdx]!;
+    const flavorId = target.dataset.flavor as FlavorId;
+    target.focus();
+    void commitPatch({ flavor: flavorId, autoSystemTheme: false });
+  });
+
   for (const [accentId, btn] of accentButtons) {
     btn.addEventListener('click', () => {
       void commitPatch({ accent: accentId });
     });
   }
+
+  accentGrid.addEventListener('keydown', (e) => {
+    const idx = accentButtonList.indexOf(e.target as HTMLButtonElement);
+    if (idx === -1) return;
+    const total = accentButtonList.length;
+    const cols = 7;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') {
+      nextIdx = (idx + 1) % total;
+    } else if (e.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + total) % total;
+    } else if (e.key === 'ArrowDown') {
+      nextIdx = (idx + cols) % total;
+    } else if (e.key === 'ArrowUp') {
+      nextIdx = (idx - cols + total) % total;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = total - 1;
+    }
+    if (nextIdx === -1) return;
+    e.preventDefault();
+    const target = accentButtonList[nextIdx]!;
+    const accentId = target.dataset.accent as AccentId;
+    target.focus();
+    void commitPatch({ accent: accentId });
+  });
 
   openOptionsBtn.addEventListener('click', () => {
     if (inExtension) {
@@ -621,7 +775,7 @@ async function initPopup(): Promise<void> {
   siteIconsLink.addEventListener('click', () => {
     if (inExtension) {
       const url = runtimeApi.getURL('ui/options/options.html#icons');
-      const opened = window.open(url, '_blank', 'noopener');
+      const opened = window.open(url, '_blank');
       if (!opened) {
         void runtimeApi.openOptionsPage();
       }
@@ -637,6 +791,11 @@ async function initPopup(): Promise<void> {
 
   let reapplyTimer: number | undefined;
   reapplyBtn.addEventListener('click', () => {
+    if (reapplyInFlight || !state.hostname || !state.settings.globalEnabled) {
+      return;
+    }
+    reapplyInFlight = true;
+    reapplyBtn.disabled = true;
     reapplyBtn.classList.add('is-spinning');
     reapplyLabel.textContent = 'Applying…';
     if (reapplyTimer !== undefined) {
@@ -644,23 +803,33 @@ async function initPopup(): Promise<void> {
     }
 
     void (async () => {
-      if (inExtension) {
-        const res = await requestReapplyTheme({ tabId: state.activeTabId });
-        if (res.ok && res.diagnostics !== undefined) {
-          state.diagnostics = res.diagnostics;
+      let appliedOk = true;
+      try {
+        if (inExtension) {
+          const res = await requestReapplyTheme({ tabId: state.activeTabId });
+          if (res.ok && res.diagnostics !== undefined) {
+            state.diagnostics = res.diagnostics;
+            state.diagnosticsPending = false;
+          } else {
+            appliedOk = res.ok;
+            await refreshDiagnostics();
+          }
         } else {
-          await refreshDiagnostics();
+          state.diagnostics = computeMockDiagnostics(state);
         }
-      } else {
-        state.diagnostics = computeMockDiagnostics(state);
+      } catch {
+        appliedOk = false;
+      } finally {
+        reapplyInFlight = false;
+        reapplyBtn.classList.remove('is-spinning');
+        render();
+        reapplyLabel.textContent = appliedOk ? 'Applied' : 'Reapply';
+        if (appliedOk) {
+          reapplyTimer = window.setTimeout(() => {
+            reapplyLabel.textContent = 'Reapply';
+          }, 1000);
+        }
       }
-
-      render();
-      reapplyBtn.classList.remove('is-spinning');
-      reapplyLabel.textContent = 'Applied';
-      reapplyTimer = window.setTimeout(() => {
-        reapplyLabel.textContent = 'Reapply';
-      }, 1000);
     })();
   });
 
@@ -686,10 +855,13 @@ async function initPopup(): Promise<void> {
 
     state.activeTabId = activeTab?.id;
     state.hostname = extractHostnameFromUrl(activeTab?.url);
+    state.diagnosticsPending = Boolean(
+      state.hostname && state.activeTabId !== undefined,
+    );
 
     render();
 
-    if (state.hostname && state.activeTabId !== undefined) {
+    if (state.diagnosticsPending) {
       await refreshDiagnostics();
     }
 

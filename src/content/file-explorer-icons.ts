@@ -1147,6 +1147,8 @@ export class FileExplorerIconsEngine {
   private pendingSyncPromise: Promise<void> | null = null;
 
   private observer: MutationObserver | null = null;
+  private observedBody: Element | null = null;
+  private rootBodyObserver: MutationObserver | null = null;
   private domReadyHandler: (() => void) | null = null;
   private scheduledScanHandle: { kind: 'raf' | 'timeout'; id: number } | null =
     null;
@@ -1255,14 +1257,20 @@ export class FileExplorerIconsEngine {
     if (!pack || !this.activeProvider) {
       return 0;
     }
+    this.attachObserver();
     return this.scanDocument(pack);
   }
 
   /**
-   * Re-assert `<style id="ctp-file-icons-style">` after SPA head swaps or hydration.
+   * Re-assert `<style id="ctp-file-icons-style">` and body MutationObserver attachment
+   * after SPA head or `<body>` swaps (e.g. GitHub Turbo navigations).
    */
   public ensureIntact(): void {
-    if (!this.activeProvider || !this.currentCss) {
+    if (!this.activeProvider) {
+      return;
+    }
+    this.attachObserver();
+    if (!this.currentCss) {
       return;
     }
     if (!this.usingCspFallback && (!this.styleEl || !this.styleEl.isConnected)) {
@@ -1885,13 +1893,20 @@ export class FileExplorerIconsEngine {
     if (this.disableObserver || typeof MutationObserver === 'undefined') {
       return;
     }
-    if (this.observer) {
-      return;
-    }
+    this.attachRootBodyWatcher();
+
     const target = this.doc.body ?? this.doc.documentElement;
     if (!target) {
       return;
     }
+    if (this.observer) {
+      if (this.observedBody === target && target.isConnected) {
+        return;
+      }
+      this.observer.disconnect();
+      this.observer = null;
+    }
+    this.observedBody = target;
 
     this.observer = new MutationObserver((records) => {
       if (!this.activeProvider) {
@@ -1991,11 +2006,47 @@ export class FileExplorerIconsEngine {
     });
   }
 
+  /**
+   * Lightweight direct-child-only watcher on `<html>` (zero subtree overhead) so
+   * GitHub Turbo `<body>` replacements immediately re-attach the body observer and
+   * rescan the new file tree.
+   */
+  private attachRootBodyWatcher(): void {
+    if (
+      this.disableObserver ||
+      this.rootBodyObserver ||
+      typeof MutationObserver === 'undefined'
+    ) {
+      return;
+    }
+    const root = this.doc.documentElement;
+    if (!root) {
+      return;
+    }
+    this.rootBodyObserver = new MutationObserver(() => {
+      if (!this.activeProvider) {
+        return;
+      }
+      const liveBody = this.doc.body;
+      if (liveBody && liveBody !== this.observedBody) {
+        this.attachObserver();
+        this.needsFullScan = true;
+        this.scheduleScan();
+      }
+    });
+    this.rootBodyObserver.observe(root, { childList: true });
+  }
+
   private disconnectObserver(): void {
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;
     }
+    if (this.rootBodyObserver) {
+      this.rootBodyObserver.disconnect();
+      this.rootBodyObserver = null;
+    }
+    this.observedBody = null;
   }
 
   private scheduleScan(): void {

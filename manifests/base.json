@@ -3,7 +3,7 @@
   "name": "Catppuccin Web Theme",
   "short_name": "Catppuccin",
   "version": "1.1.0",
-  "description": "Fast, zero-FOUC Catppuccin pastel themes (Latte, Frappé, Macchiato, Mocha) for the web with token-first site adapters and adaptive theming.",
+  "description": "Apply Catppuccin pastel themes (Latte, Frappé, Macchiato, Mocha) and Git file icons across websites automatically.",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

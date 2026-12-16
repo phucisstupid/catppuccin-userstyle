@@ -1178,4 +1178,162 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
       (window as unknown as Record<string, unknown>)[FILE_ICONS_RUNTIME_KEY],
     ).toBeUndefined();
   });
+
+  it('recovers FileExplorerIconsEngine MutationObserver after GitHub Turbo <body> swap, honors siteRule.mode="off", and survives CSP IPC rejection', async () => {
+    resetDom();
+    document.body.innerHTML = `<div id="profile-page">Profile view</div>`;
+    const pack = loadRealIconsPack();
+
+    const engine = new FileExplorerIconsEngine({
+      doc: document,
+      win: window,
+      fetchPackFn: async () => ({ ok: true, pack }),
+    });
+    engine.sync({
+      provider: 'github',
+      flavor: 'mocha',
+      specificFolders: true,
+      monochrome: false,
+    });
+    await engine.flushPending();
+    expect(engine.getStyledCount()).toBe(0);
+
+    // Simulate GitHub Turbo replacing <body> wholesale (Profile -> Repo page)
+    const newBody = document.createElement('body');
+    newBody.innerHTML = `
+      <div id="repo-tree">
+        <div class="react-directory-filename-column">
+          <svg class="octicon-file"></svg>
+          <div class="react-directory-filename-cell"><a>Cargo.toml</a></div>
+        </div>
+      </div>
+    `;
+    document.documentElement.replaceChild(newBody, document.body);
+    engine.ensureIntact();
+    engine.rescanSync();
+    expect(engine.getStyledCount()).toBe(1);
+
+    // Dynamic expansion on the NEW <body> must still be observed by the re-attached MutationObserver!
+    const extraRow = document.createElement('div');
+    extraRow.className = 'react-directory-filename-column';
+    extraRow.innerHTML =
+      '<svg class="octicon-file"></svg><div class="react-directory-filename-cell"><a>main.rs</a></div>';
+    document.getElementById('repo-tree')!.appendChild(extraRow);
+    await new Promise((r) => setTimeout(r, 35));
+    expect(engine.getStyledCount()).toBe(2);
+    engine.teardown();
+
+    // file-icons-entry.ts honors siteRule.mode === 'off'
+    resetDom();
+    document.body.innerHTML = `
+      <div class="react-directory-filename-column">
+        <svg class="octicon-file"></svg>
+        <div class="react-directory-filename-cell"><a>index.ts</a></div>
+      </div>
+    `;
+    const modeOffSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      siteRules: {
+        'github.com': {
+          hostname: 'github.com',
+          enabled: true,
+          mode: 'off',
+        },
+      },
+    };
+    const runtime = new FileIconsRuntimeController({
+      doc: document,
+      win: window,
+      hostname: 'github.com',
+      loadSettingsFn: async () => modeOffSettings,
+      subscribeSettingsFn: () => () => {},
+      fetchFileIconsPackFn: async () => ({ ok: true, pack }),
+      disableObserver: true,
+      disableMediaWatcher: true,
+    });
+    await runtime.start();
+    expect(runtime.getActiveProvider()).toBeNull();
+    expect(runtime.getStyledCount()).toBe(0);
+    runtime.destroy();
+
+    // standaloneFallbackQueue survives CSP IPC rejection without poisoning subsequent updates
+    resetDom();
+    document.body.innerHTML = `
+      <div class="react-directory-filename-column">
+        <svg class="octicon-file"></svg>
+        <div class="react-directory-filename-cell"><a>index.ts</a></div>
+      </div>
+    `;
+    const origCreateElement = document.createElement.bind(document);
+    const createSpy = vi
+      .spyOn(document, 'createElement')
+      .mockImplementation(((tagName: string, options?: ElementCreationOptions) => {
+        const el = origCreateElement(tagName, options);
+        if (tagName.toLowerCase() === 'style') {
+          Object.defineProperty(el, 'sheet', {
+            configurable: true,
+            get: () => null,
+          });
+        }
+        return el;
+      }) as typeof document.createElement);
+
+    const g = globalThis as unknown as {
+      chrome?: {
+        runtime?: {
+          id?: string;
+          sendMessage: (msg: unknown) => Promise<unknown>;
+        };
+      };
+    };
+    const prevChrome = g.chrome;
+    let insertAttempt = 0;
+    const sendMessageSpy = vi.fn(async (rawMsg: unknown) => {
+      const msg = rawMsg as { type?: string } | null | undefined;
+      if (msg?.type === 'INSERT_CSS_FALLBACK') {
+        insertAttempt++;
+        if (insertAttempt === 1) {
+          throw new Error('Simulated CSP IPC transport failure');
+        }
+        return { ok: true };
+      }
+      return { ok: true };
+    });
+    g.chrome = {
+      runtime: {
+        id: 'test-ext-id',
+        sendMessage: sendMessageSpy,
+      },
+    };
+
+    try {
+      const cspRuntime = new FileIconsRuntimeController({
+        doc: document,
+        win: window,
+        hostname: 'github.com',
+        loadSettingsFn: async () => createDefaultSettings(),
+        subscribeSettingsFn: () => () => {},
+        fetchFileIconsPackFn: async () => ({ ok: true, pack }),
+        disableObserver: true,
+        disableMediaWatcher: true,
+      });
+      await cspRuntime.start();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(cspRuntime.isUsingCspFallback()).toBe(true);
+      expect(insertAttempt).toBe(1);
+
+      // Subsequent flavor switch must still run through the queue (not poisoned by rejection #1)
+      cspRuntime.syncFromSettings({ ...createDefaultSettings(), flavor: 'latte' }, false);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(insertAttempt).toBeGreaterThanOrEqual(2);
+      cspRuntime.destroy();
+    } finally {
+      createSpy.mockRestore();
+      if (prevChrome === undefined) {
+        delete g.chrome;
+      } else {
+        g.chrome = prevChrome;
+      }
+    }
+  });
 });

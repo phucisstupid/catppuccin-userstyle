@@ -17,8 +17,8 @@ import path from 'node:path';
 
 const ROOT = process.cwd();
 const DIST_CHROME = path.join(ROOT, 'dist', 'chrome');
-const OUT_DIR =
-  '/Users/wow/.gemini/antigravity/brain/a21e1d09-6d1c-46bc-b50d-af41d86f172d';
+const OUT_DIR = process.env.OUT_DIR ?? path.join(ROOT, '.tmp', 'ui-screenshots');
+const ROUND2_QA_DIR = process.env.OUT_DIR ?? path.join(ROOT, '.tmp', 'round2-qa');
 const VIEWPORT_WIDTH = 1280;
 const VIEWPORT_HEIGHT = 800;
 
@@ -183,10 +183,20 @@ async function launchBrowser(binary: string): Promise<{
   return { proc, debugPort, userDataDir };
 }
 
+interface ShotJob {
+  urlPath: string;
+  filename: string;
+  vpW: number;
+  vpH: number;
+  afterLoadJs?: string;
+}
+
 async function main(): Promise<void> {
   const arg = process.argv[2] ?? 'before';
+  const isRound2Qa = arg === 'round2-qa';
   const isPopup = arg === 'popup-before' || arg === 'popup-after';
   const mode = arg === 'after' || arg === 'popup-after' ? 'after' : 'before';
+  const outDir = isRound2Qa ? ROUND2_QA_DIR : OUT_DIR;
 
   const vpW = isPopup ? 460 : VIEWPORT_WIDTH;
   const vpH = isPopup ? 640 : VIEWPORT_HEIGHT;
@@ -196,27 +206,71 @@ async function main(): Promise<void> {
     { flavor: 'latte', accent: 'blue' },
   ] as const;
 
-  const jobs: Array<{ urlPath: string; filename: string }> = isPopup
-    ? flavors.map(({ flavor, accent }) => ({
+  let jobs: ShotJob[];
+  if (isRound2Qa) {
+    jobs = [
+      ...flavors.map(({ flavor, accent }) => ({
         urlPath: `/ui/popup/popup.html?flavor=${flavor}&accent=${accent}&host=github.com`,
-        filename: `${mode}-popup-${flavor}.png`,
-      }))
-    : (mode === 'before'
-        ? (['appearance', 'sites', 'icons', 'adaptive', 'backup'] as const)
-        : (['theme', 'websites', 'icons', 'advanced'] as const)
-      ).flatMap((tab) =>
+        filename: `popup-${flavor}.png`,
+        vpW: 460,
+        vpH: 640,
+      })),
+      ...(['theme', 'websites', 'advanced'] as const).flatMap((tab) =>
         flavors.map(({ flavor, accent }) => ({
           urlPath: `/ui/options/options.html?flavor=${flavor}&accent=${accent}&tab=${tab}`,
-          filename: `${mode}-options-${tab}-${flavor}.png`,
+          filename: `options-${tab}-${flavor}.png`,
+          vpW: VIEWPORT_WIDTH,
+          vpH: VIEWPORT_HEIGHT,
         })),
-      );
+      ),
+      ...flavors.map(({ flavor, accent }) => ({
+        urlPath: `/ui/options/options.html?flavor=${flavor}&accent=${accent}&tab=icons`,
+        filename: `options-icons-on-${flavor}.png`,
+        vpW: VIEWPORT_WIDTH,
+        vpH: VIEWPORT_HEIGHT,
+      })),
+      ...flavors.map(({ flavor, accent }) => ({
+        urlPath: `/ui/options/options.html?flavor=${flavor}&accent=${accent}&tab=icons`,
+        filename: `options-icons-off-${flavor}.png`,
+        vpW: VIEWPORT_WIDTH,
+        vpH: VIEWPORT_HEIGHT,
+        afterLoadJs: `(() => {
+          const el = document.getElementById('opt-icons-enabled');
+          if (el && el.checked) {
+            el.click();
+          }
+          return document.getElementById('view-icons')?.classList.contains('is-icons-disabled') ?? false;
+        })()`,
+      })),
+    ];
+  } else if (isPopup) {
+    jobs = flavors.map(({ flavor, accent }) => ({
+      urlPath: `/ui/popup/popup.html?flavor=${flavor}&accent=${accent}&host=github.com`,
+      filename: `${mode}-popup-${flavor}.png`,
+      vpW,
+      vpH,
+    }));
+  } else {
+    jobs = (
+      mode === 'before'
+        ? (['appearance', 'sites', 'icons', 'adaptive', 'backup'] as const)
+        : (['theme', 'websites', 'icons', 'advanced'] as const)
+    ).flatMap((tab) =>
+      flavors.map(({ flavor, accent }) => ({
+        urlPath: `/ui/options/options.html?flavor=${flavor}&accent=${accent}&tab=${tab}`,
+        filename: `${mode}-options-${tab}-${flavor}.png`,
+        vpW,
+        vpH,
+      })),
+    );
+  }
 
   const binary = findChromiumBinary();
   const { server, baseUrl } = await startServer();
   const { proc, debugPort, userDataDir } = await launchBrowser(binary);
 
   try {
-    fs.mkdirSync(OUT_DIR, { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true });
     for (const job of jobs) {
       const target = (await (
         await fetch(`http://127.0.0.1:${debugPort}/json/new?about%3Ablank`, { method: 'PUT' })
@@ -228,8 +282,8 @@ async function main(): Promise<void> {
         await cdp.send('Page.enable');
         await cdp.send('Runtime.enable');
         await cdp.send('Emulation.setDeviceMetricsOverride', {
-          width: vpW,
-          height: vpH,
+          width: job.vpW,
+          height: job.vpH,
           deviceScaleFactor: 2,
           mobile: false,
         });
@@ -247,12 +301,24 @@ async function main(): Promise<void> {
         await Promise.race([loaded, wait(5000)]);
         await wait(350);
 
+        if (job.afterLoadJs) {
+          const evalRes = await cdp.send('Runtime.evaluate', {
+            expression: job.afterLoadJs,
+            returnByValue: true,
+          });
+          const val = (evalRes.result as { value?: unknown } | undefined)?.value;
+          if (val !== true) {
+            throw new Error(`${job.filename} afterLoadJs assertion failed: ${JSON.stringify(val)}`);
+          }
+          await wait(200);
+        }
+
         if (errors.length > 0) {
           throw new Error(`${job.filename} console/page errors: ${errors.join('; ')}`);
         }
 
         const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-        const outPath = path.join(OUT_DIR, job.filename);
+        const outPath = path.join(outDir, job.filename);
         fs.writeFileSync(outPath, Buffer.from(String(shot.data ?? ''), 'base64'));
         console.log(`[CAPTURED] ${outPath}`);
       } finally {

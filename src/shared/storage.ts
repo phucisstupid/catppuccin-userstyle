@@ -33,10 +33,16 @@ import type {
 
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const IPV4_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-const SAFE_HOSTNAME_REGEX = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
+// Strict RFC 1035 label syntax: 1..63 alnum chars per label, no leading/trailing
+// hyphens, no empty labels (`a..b.com`), compatible with MV3 match patterns.
+const SAFE_HOSTNAME_REGEX =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const NON_ASCII_REGEX = /[^\x00-\x7f]/;
 const OPAQUE_SCHEME_REGEX =
   /^(?:about|blob|chrome|chrome-extension|data|edge|file|ftp|javascript|mailto|moz-extension|opera|tel|urn|view-source|ws|wss):/;
 const NUMERIC_PORT_REGEX = /^\d{1,5}$/;
+const REMOTE_CSS_IMPORT_REGEX =
+  /@import(?:\s|\/\*[\s\S]*?\*\/)+(?:url\(\s*(?:(['"])\s*(?:https?:)?\/\/[^'"]*\1|(?:https?:)?\/\/[^)\s]*)\s*\)|(['"])\s*(?:https?:)?\/\/[^'"]*\2)[^;]*(?:;|$)/gi;
 
 // ---------------------------------------------------------------------------
 // Hostname Normalization & Matching
@@ -92,10 +98,24 @@ export function normalizeHostname(input: string): string {
       }
       host = host.slice(0, colonIdx);
     }
+
+    // Normalize bare internationalized (IDN) domain names to ASCII punycode
+    if (NON_ASCII_REGEX.test(host)) {
+      if (/[\s@\\]/.test(host)) {
+        return '';
+      }
+      try {
+        host = new URL(`http://${host}`).hostname.toLowerCase();
+      } catch {
+        return '';
+      }
+    }
   }
 
-  // Strip trailing FQDN dot(s)
-  host = host.replace(/\.+$/, '');
+  // Strip a single trailing FQDN root dot (reject double dots like `example.com..`)
+  if (host.endsWith('.') && !host.endsWith('..')) {
+    host = host.slice(0, -1);
+  }
 
   if (!host || FORBIDDEN_OBJECT_KEYS.has(host) || host.length > 253) {
     return '';
@@ -174,16 +194,18 @@ function readBoolean(value: unknown, fallback: boolean): boolean {
 }
 
 function sanitizeCustomCss(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') {
+  if (typeof raw !== 'string' || raw.length === 0) {
     return undefined;
   }
-  if (raw.length === 0) {
+  const stripped = raw.replace(REMOTE_CSS_IMPORT_REGEX, '');
+  const cleaned = stripped !== raw ? stripped.trim() : stripped;
+  if (cleaned.length === 0) {
     return undefined;
   }
   // Truncate safely if an imported file exceeds the 64 KiB cap
-  return raw.length > MAX_CUSTOM_CSS_BYTES
-    ? raw.slice(0, MAX_CUSTOM_CSS_BYTES)
-    : raw;
+  return cleaned.length > MAX_CUSTOM_CSS_BYTES
+    ? cleaned.slice(0, MAX_CUSTOM_CSS_BYTES)
+    : cleaned;
 }
 
 export function sanitizeSiteRule(
@@ -509,6 +531,7 @@ export function importSettingsJson(json: string): ImportSettingsResult {
 let cachedSettings: ExtensionSettings | null = null;
 let inflightLoad: Promise<ExtensionSettings> | null = null;
 let storageListenerAttached = false;
+let mutationEpoch = 0;
 const subscribers = new Set<(settings: ExtensionSettings) => void>();
 
 function notifySubscribers(next: ExtensionSettings): void {
@@ -529,6 +552,7 @@ function ensureStorageListener(): void {
     const entry = changes[STORAGE_KEY];
     if (!entry) return;
     const next = migrateSettings(entry.newValue);
+    mutationEpoch++;
     cachedSettings = next;
     notifySubscribers(next);
   });
@@ -551,19 +575,31 @@ export async function loadSettings(
     return cloneSettings(loaded);
   }
 
-  inflightLoad = (async () => {
+  const loadEpoch = mutationEpoch;
+  const loadPromise = (async () => {
     const rawMap = await storageLocal.get<Record<string, unknown>>(STORAGE_KEY);
+    // Guard against stale storage.local.get responses overwriting a newer saveSettings()
+    // or storage.onChanged mutation that arrived while the read was in flight.
+    if (mutationEpoch !== loadEpoch && cachedSettings) {
+      return cachedSettings;
+    }
     const rawSettings = rawMap[STORAGE_KEY];
     const migrated = migrateSettings(rawSettings);
-    cachedSettings = migrated;
-    return migrated;
+    if (mutationEpoch === loadEpoch) {
+      cachedSettings = migrated;
+    }
+    return cachedSettings ?? migrated;
   })();
 
+  inflightLoad = loadPromise;
+
   try {
-    const loaded = await inflightLoad;
+    const loaded = await loadPromise;
     return cloneSettings(loaded);
   } finally {
-    inflightLoad = null;
+    if (inflightLoad === loadPromise) {
+      inflightLoad = null;
+    }
   }
 }
 
@@ -575,6 +611,7 @@ export async function saveSettings(
 ): Promise<ExtensionSettings> {
   ensureStorageListener();
   const sanitized = migrateSettings(settings);
+  mutationEpoch++;
   cachedSettings = sanitized;
   await storageLocal.set({ [STORAGE_KEY]: sanitized });
   notifySubscribers(sanitized);
@@ -730,6 +767,7 @@ export function subscribeSettings(
  * Reset in-memory storage cache (intended for test isolation).
  */
 export function resetSettingsCache(): void {
+  mutationEpoch++;
   cachedSettings = null;
   inflightLoad = null;
 }

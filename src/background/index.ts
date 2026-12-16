@@ -30,6 +30,7 @@ import {
   computeFileIconsExcludeMatches,
   computeFileIconsMatchPatterns,
   computePrepaintExcludeMatches,
+  computePrepaintMatchPatterns,
   FILE_ICONS_SCRIPT_ID,
   PREPAINT_SCRIPT_ID,
   resolvePrepaintCssPath,
@@ -62,11 +63,23 @@ import type {
   SiteAdapterMetadata,
 } from '../shared/types';
 
-const ADAPTER_CACHE_KEY = 'catppuccin_adapters_cache';
 const MAX_STYLE_BUNDLE_CACHE = 24;
 const MAX_RENDERED_CSS_CACHE = 16;
-const SAFE_STYLE_ID_REGEX = /^[a-z0-9][a-z0-9-]{0,80}$/;
+const MAX_STYLE_ID_LENGTH = 80;
+// Allows lowercase alphanumeric segments separated by single `.` or `-`
+// (supporting dotted domain slugs like `chess.com`, `crates.io`, `go.dev`, `react.dev`)
+// while strictly blocking `..`, leading/trailing dots, slashes, and traversal.
+const SAFE_STYLE_ID_REGEX = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+const SELF_SAVE_ECHO_WINDOW_MS = 2_000;
 const TEXT_ENCODER = new TextEncoder();
+
+function isSafeStyleId(styleId: string): boolean {
+  return (
+    styleId.length > 0 &&
+    styleId.length <= MAX_STYLE_ID_LENGTH &&
+    SAFE_STYLE_ID_REGEX.test(styleId)
+  );
+}
 
 export type StyleBundleLoader = (
   styleId: string,
@@ -113,6 +126,8 @@ let lastSyncedPrepaintKey: string | null = null;
 let lastSyncedFileIconsKey: string | null = null;
 let lastSyncedTitleSettingsKey: string | null = null;
 let selfSettingsSaveDepth = 0;
+let lastSelfSavedSignature: string | null = null;
+let lastSelfSavedAt = 0;
 
 async function performPrepaintSync(settings: ExtensionSettings): Promise<void> {
   try {
@@ -121,14 +136,17 @@ async function performPrepaintSync(settings: ExtensionSettings): Promise<void> {
     // Ignore when no previous pre-paint registration exists.
   }
 
-  if (!settings.globalEnabled) {
+  const matches = computePrepaintMatchPatterns(settings, registeredAdapters);
+  if (matches.length === 0) {
     return;
   }
 
+  const excludeMatches = computePrepaintExcludeMatches(settings);
+  // Firefox MV3 rejects empty `excludeMatches: []`; omit the property when empty.
   const script: RegisteredContentScript = {
     id: PREPAINT_SCRIPT_ID,
-    matches: ['http://*/*', 'https://*/*'],
-    excludeMatches: computePrepaintExcludeMatches(settings),
+    matches,
+    ...(excludeMatches.length > 0 ? { excludeMatches } : {}),
     css: [resolvePrepaintCssPath(settings)],
     runAt: 'document_start',
     allFrames: false,
@@ -171,10 +189,12 @@ async function performFileIconsSync(
     return;
   }
 
+  const excludeMatches = computeFileIconsExcludeMatches(settings);
+  // Firefox MV3 rejects empty `excludeMatches: []`; omit the property when empty.
   const script: RegisteredContentScript = {
     id: FILE_ICONS_SCRIPT_ID,
     matches,
-    excludeMatches: computeFileIconsExcludeMatches(settings),
+    ...(excludeMatches.length > 0 ? { excludeMatches } : {}),
     js: ['file-icons.js'],
     runAt: 'document_end',
     allFrames: false,
@@ -259,6 +279,8 @@ export function clearFallbackCssCache(): void {
   lastSyncedPrepaintKey = null;
   lastSyncedFileIconsKey = null;
   lastSyncedTitleSettingsKey = null;
+  lastSelfSavedSignature = null;
+  lastSelfSavedAt = 0;
 }
 
 /**
@@ -269,6 +291,8 @@ export function clearTabTitleCache(): void {
   lastSyncedPrepaintKey = null;
   lastSyncedFileIconsKey = null;
   lastSyncedTitleSettingsKey = null;
+  lastSelfSavedSignature = null;
+  lastSelfSavedAt = 0;
 }
 
 /**
@@ -359,7 +383,7 @@ async function loadFileIconsPackCached(): Promise<FileIconsPack | null> {
 async function defaultLoadStyleBundle(
   styleId: string,
 ): Promise<CompiledStyleBundle | null> {
-  if (!SAFE_STYLE_ID_REGEX.test(styleId)) {
+  if (!isSafeStyleId(styleId)) {
     return null;
   }
   const url = runtimeApi.getURL(`styles/${styleId}.json`);
@@ -388,7 +412,7 @@ async function defaultLoadStyleBundle(
 async function loadStyleBundleCached(
   styleId: string,
 ): Promise<CompiledStyleBundle | null> {
-  if (!SAFE_STYLE_ID_REGEX.test(styleId)) {
+  if (!isSafeStyleId(styleId)) {
     return null;
   }
 
@@ -437,6 +461,7 @@ export function registerBackgroundAdapters(
 ): void {
   registeredAdapters = [...adapters];
   registeredAdaptersById = new Map(adapters.map((entry) => [entry.id, entry]));
+  lastSyncedPrepaintKey = null;
 }
 
 /**
@@ -596,7 +621,20 @@ function buildPrepaintSettingsKey(settings: ExtensionSettings): string {
   if (!settings.globalEnabled) {
     return 'off';
   }
-  return `${resolvePrepaintCssPath(settings)}|${computePrepaintExcludeMatches(settings).join(',')}`;
+  const matches = computePrepaintMatchPatterns(settings, registeredAdapters);
+  if (matches.length === 0) {
+    return 'off';
+  }
+  const disabledAdaptersKey = settings.adaptiveFallback
+    ? ''
+    : [...settings.disabledAdapters].sort().join(',');
+  return [
+    resolvePrepaintCssPath(settings),
+    settings.adaptiveFallback ? '1' : '0',
+    disabledAdaptersKey,
+    matches.join(','),
+    computePrepaintExcludeMatches(settings).join(','),
+  ].join('|');
 }
 
 function buildFileIconsSettingsKey(settings: ExtensionSettings): string {
@@ -690,6 +728,15 @@ async function syncSettingsSideEffects(
   }
 }
 
+function buildSettingsSignature(settings: ExtensionSettings): string {
+  return JSON.stringify(settings);
+}
+
+function recordSelfSavedSettings(settings: ExtensionSettings): void {
+  lastSelfSavedSignature = buildSettingsSignature(settings);
+  lastSelfSavedAt = Date.now();
+}
+
 async function withSelfSettingsSave<T>(fn: () => Promise<T>): Promise<T> {
   selfSettingsSaveDepth++;
   try {
@@ -759,41 +806,6 @@ async function resolveTargetTab(
   return tabsApi.getActiveTab();
 }
 
-async function resolveAdaptersList(): Promise<SiteAdapterMetadata[]> {
-  if (registeredAdapters.length > 0) {
-    return [...registeredAdapters];
-  }
-
-  // Try asking an active or open themeable tab's content script for live adapter metadata
-  const tabs = await tabsApi.query({});
-  const themeable = tabs.filter(
-    (t) => t.id !== undefined && isThemeableUrl(t.url),
-  );
-  // Check active tab first
-  themeable.sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
-
-  for (const tab of themeable) {
-    if (tab.id === undefined) continue;
-    const res = await sendTabMessage(tab.id, { type: 'GET_ADAPTERS' });
-    if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
-      registeredAdapters = [...res.adapters];
-      await storageLocal.set({ [ADAPTER_CACHE_KEY]: registeredAdapters });
-      return [...registeredAdapters];
-    }
-  }
-
-  // Fallback to cached metadata persisted during prior sessions
-  const cached = await storageLocal.get<Record<string, unknown>>(
-    ADAPTER_CACHE_KEY,
-  );
-  const list = cached[ADAPTER_CACHE_KEY];
-  if (Array.isArray(list)) {
-    return list as SiteAdapterMetadata[];
-  }
-
-  return [];
-}
-
 /**
  * Core message router handling all `ExtMessage` variants.
  */
@@ -811,6 +823,7 @@ export async function handleRuntimeMessage(
       const settings = await withSelfSettingsSave(() =>
         updateSettings(message.patch, Boolean(message.replace)),
       );
+      recordSelfSavedSettings(settings);
       const shouldInjectIcons =
         Boolean(message.replace) ||
         message.patch.fileExplorerIcons !== undefined ||
@@ -889,6 +902,7 @@ export async function handleRuntimeMessage(
       const toggled = await withSelfSettingsSave(() =>
         toggleSiteEnabled(hostname, message.enabled),
       );
+      recordSelfSavedSettings(toggled.settings);
       await syncSettingsSideEffects(
         toggled.settings,
         toggled.hostname,
@@ -905,8 +919,7 @@ export async function handleRuntimeMessage(
     }
 
     case 'GET_ADAPTERS': {
-      const adapters = await resolveAdaptersList();
-      return { ok: true, adapters };
+      return { ok: true, adapters: [...registeredAdapters] };
     }
 
     case 'EXPORT_SETTINGS': {
@@ -926,6 +939,7 @@ export async function handleRuntimeMessage(
       const saved = await withSelfSettingsSave(() =>
         saveSettings(result.settings),
       );
+      recordSelfSavedSettings(saved);
       await syncSettingsSideEffects(saved, undefined, false, true);
       return { ok: true, settings: saved };
     }
@@ -1140,11 +1154,12 @@ export function initBackground(): void {
       const settings = await withSelfSettingsSave(() =>
         ensureSettingsInitialized(),
       );
+      recordSelfSavedSettings(settings);
       await syncSettingsSideEffects(settings, undefined, true);
       if (details.reason === 'install' || details.reason === 'update') {
         await broadcastSettingsToTabs(settings);
       }
-    })();
+    })().catch(() => {});
   });
 
   runtimeApi.onStartup(() => {
@@ -1157,7 +1172,7 @@ export function initBackground(): void {
         syncPrepaintContentScript(settings),
         syncFileIconsContentScript(settings),
       ]);
-    })();
+    })().catch(() => {});
   });
 
   onRuntimeMessage((message, sender) => handleRuntimeMessage(message, sender));
@@ -1171,13 +1186,14 @@ export function initBackground(): void {
       const toggled = await withSelfSettingsSave(() =>
         toggleSiteEnabled(hostname),
       );
+      recordSelfSavedSettings(toggled.settings);
       await syncSettingsSideEffects(
         toggled.settings,
         toggled.hostname,
         false,
         toggled.enabled,
       );
-    })();
+    })().catch(() => {});
   });
 
   tabsApi.onActivated(({ tabId }) => {
@@ -1189,7 +1205,7 @@ export function initBackground(): void {
       if (tab) {
         await updateBadgeForTab(tab, settings);
       }
-    })();
+    })().catch(() => {});
   });
 
   tabsApi.onUpdated((tabId, changeInfo, tab) => {
@@ -1207,7 +1223,7 @@ export function initBackground(): void {
     void (async () => {
       const settings = await loadSettings();
       await updateBadgeForTab(tab, settings);
-    })();
+    })().catch(() => {});
   });
 
   tabsApi.onRemoved((tabId) => {
@@ -1224,7 +1240,16 @@ export function initBackground(): void {
     if (selfSettingsSaveDepth > 0) {
       return;
     }
-    void syncSettingsSideEffects(nextSettings, undefined, false, true);
+    const sig = buildSettingsSignature(nextSettings);
+    if (
+      sig === lastSelfSavedSignature &&
+      Date.now() - lastSelfSavedAt <= SELF_SAVE_ECHO_WINDOW_MS
+    ) {
+      return;
+    }
+    void syncSettingsSideEffects(nextSettings, undefined, false, true).catch(
+      () => {},
+    );
   });
 }
 

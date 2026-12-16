@@ -169,6 +169,10 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       ['firefox', FIREFOX_DIST],
     ] as const) {
       const m = readJson<ManifestShape>(path.join(distDir, 'manifest.json'));
+      expect(
+        m.description.length,
+        `[${browser}] Chrome Web Store requires manifest description <= 132 chars`,
+      ).toBeLessThanOrEqual(132);
 
       const contentJs = path.join(distDir, m.content_scripts![0]!.js![0]!);
       expect(fs.existsSync(contentJs), `[${browser}] Missing ${contentJs}`).toBe(true);
@@ -241,6 +245,14 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
         contentJsText,
         `[${browser}] content.js must not inline FileExplorerIconsEngine style id`,
       ).not.toContain('ctp-file-icons-style');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must not register bfcache-blocking beforeunload listeners`,
+      ).not.toContain('beforeunload');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must have __EXT_VERSION__ replaced at build time`,
+      ).not.toContain('__EXT_VERSION__');
 
       const popupJsText = fs.readFileSync(path.join(path.dirname(popupHtml), 'popup.js'), 'utf8');
       expect(popupJsText, `[${browser}] popup.js must not inline UI catalog descriptions`).not.toContain(

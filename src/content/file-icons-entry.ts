@@ -128,6 +128,8 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
   private unsubSettings: (() => void) | null = null;
   private mediaQuery: MediaQueryList | null = null;
   private mediaListener: ((event: MediaQueryListEvent) => void) | null = null;
+  private turboNavHandler: (() => void) | null = null;
+  private pageshowHandler: ((event: PageTransitionEvent) => void) | null = null;
 
   private lastStandaloneFallbackCss: string | null = null;
   private standaloneFallbackQueue: Promise<void> = Promise.resolve();
@@ -171,6 +173,7 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
       if (!this.disableMediaWatcher) {
         this.attachMediaWatcher();
       }
+      this.attachNavigationListeners();
     }
 
     let settings: ExtensionSettings;
@@ -220,7 +223,7 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
     );
     const matchedSiteRule = findMatchingSiteRule(settings.siteRules, hostname);
     const siteToggleEnabled = matchedSiteRule
-      ? matchedSiteRule.rule.enabled
+      ? matchedSiteRule.rule.enabled && matchedSiteRule.rule.mode !== 'off'
       : true;
     const provider =
       settings.globalEnabled && siteToggleEnabled
@@ -278,6 +281,7 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
     this.destroyed = true;
     this.started = false;
     this.teardown();
+    this.detachNavigationListeners();
     this.detachMediaWatcher();
     if (this.unsubSettings) {
       this.unsubSettings();
@@ -316,26 +320,75 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
     }
 
     const normalized = css.trim();
-    this.standaloneFallbackQueue = this.standaloneFallbackQueue.then(async () => {
-      const prev = this.lastStandaloneFallbackCss ?? undefined;
-      if (!normalized) {
-        if (prev) {
-          this.lastStandaloneFallbackCss = null;
-          await requestRemoveCssFallback({ previousCss: prev, origin: 'AUTHOR' });
+    this.standaloneFallbackQueue = this.standaloneFallbackQueue
+      .then(async () => {
+        const prev = this.lastStandaloneFallbackCss ?? undefined;
+        if (!normalized) {
+          if (prev) {
+            this.lastStandaloneFallbackCss = null;
+            await requestRemoveCssFallback({ previousCss: prev, origin: 'AUTHOR' });
+          }
+          return;
         }
-        return;
-      }
-      if (normalized === this.lastStandaloneFallbackCss) {
-        return;
-      }
-      const res = await requestInsertCssFallback(normalized, {
-        previousCss: prev,
-        origin: 'AUTHOR',
+        if (normalized === this.lastStandaloneFallbackCss) {
+          return;
+        }
+        const res = await requestInsertCssFallback(normalized, {
+          previousCss: prev,
+          origin: 'AUTHOR',
+        });
+        if (res.ok) {
+          this.lastStandaloneFallbackCss = normalized;
+        }
+      })
+      .catch(() => {
+        // Never poison the fallback queue or surface unhandled rejections on CSP IPC errors.
       });
-      if (res.ok) {
-        this.lastStandaloneFallbackCss = normalized;
-      }
-    });
+  }
+
+  private attachNavigationListeners(): void {
+    if (this.turboNavHandler === null) {
+      this.turboNavHandler = () => {
+        if (this.destroyed || this.engine.getActiveProvider() === null) {
+          return;
+        }
+        this.engine.ensureIntact();
+        this.engine.rescanSync();
+      };
+      this.doc.addEventListener('turbo:load', this.turboNavHandler);
+      this.doc.addEventListener('turbo:render', this.turboNavHandler);
+    }
+
+    if (this.pageshowHandler === null) {
+      this.pageshowHandler = (event) => {
+        if (this.destroyed || !event.persisted) {
+          return;
+        }
+        this.engine.ensureIntact();
+        void this.loadSettingsFn(true)
+          .then((freshSettings) => {
+            if (!this.destroyed) {
+              this.syncFromSettings(freshSettings, getPrefersDark(this.win));
+            }
+          })
+          .catch(() => {
+            // Never surface unhandled promise rejections inside host page contexts.
+          });
+      };
+      this.win.addEventListener('pageshow', this.pageshowHandler);
+    }
+  }
+
+  private detachNavigationListeners(): void {
+    if (this.turboNavHandler !== null) {
+      this.doc.removeEventListener('turbo:load', this.turboNavHandler);
+      this.doc.removeEventListener('turbo:render', this.turboNavHandler);
+      this.turboNavHandler = null;
+    }
+    if (this.pageshowHandler !== null) {
+      this.win.removeEventListener('pageshow', this.pageshowHandler);
+      this.pageshowHandler = null;
+    }
   }
 
   private attachMediaWatcher(): void {

@@ -157,15 +157,23 @@ function deepMerge(
   return result;
 }
 
-function buildManifest(target: BrowserTarget, outDir: string): void {
+function readExtensionVersion(): string {
   const pkg = readJson(path.join(ROOT, 'package.json'));
+  return typeof pkg.version === 'string' && pkg.version.trim()
+    ? pkg.version.trim()
+    : '0.0.0';
+}
+
+function buildManifest(
+  target: BrowserTarget,
+  outDir: string,
+  extVersion: string,
+): void {
   const base = readJson(path.join(MANIFESTS_DIR, 'base.json'));
   const overlay = readJson(path.join(MANIFESTS_DIR, `${target}.json`));
   const merged = deepMerge(base, overlay);
 
-  if (typeof pkg.version === 'string' && pkg.version.trim()) {
-    merged.version = pkg.version.trim();
-  }
+  merged.version = extVersion;
 
   fs.writeFileSync(
     path.join(outDir, 'manifest.json'),
@@ -370,7 +378,8 @@ async function buildTarget(
 
   logs.push(`\nBuilding ${target} MV3 -> ${path.relative(ROOT, outDir)}`);
 
-  buildManifest(target, outDir);
+  const extVersion = readExtensionVersion();
+  buildManifest(target, outDir, extVersion);
   copyIcons(outDir);
   emitPrepaintCss(outDir, logs);
   const missingAssets = [
@@ -413,6 +422,7 @@ async function buildTarget(
       define: {
         __TARGET_BROWSER__: JSON.stringify(target),
         __DEV__: JSON.stringify(options.isDev),
+        __EXT_VERSION__: JSON.stringify(extVersion),
       },
     });
 

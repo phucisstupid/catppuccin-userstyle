@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ADAPTER_METADATA, PRIMARY_SITE_COUNT } from '../src/adapters/metadata';
 import {
@@ -634,6 +636,83 @@ describe('background runtime message routing', () => {
       {},
     );
     expect(missingRes).toMatchObject({ ok: true, css: '', bytes: 0 });
+  });
+
+  it('loads all 21 dotted style IDs cleanly via GET_STYLE_CSS while strictly rejecting traversal/malformed IDs before loader', async () => {
+    const dottedIds = [
+      'alacritty.org',
+      'chess.com',
+      'crates.io',
+      'dev.to',
+      'docs.deno.com',
+      'docs.rs',
+      'ghostty.org',
+      'gleam.run',
+      'go.dev',
+      'ichi.moe',
+      'keybr.com',
+      'lobste.rs',
+      'neovim.io',
+      'paste.rs',
+      'pronouns.cc',
+      'pronouns.page',
+      'react.dev',
+      'rentry.co',
+      'status.cafe',
+      'web.dev',
+      'wiki.nixos.org',
+    ];
+
+    const stylesDir = path.join(process.cwd(), 'generated', 'styles');
+    const loader = vi.fn(async (id: string) => {
+      const file = path.join(stylesDir, `${id}.json`);
+      return fs.existsSync(file)
+        ? (JSON.parse(fs.readFileSync(file, 'utf8')) as CompiledStyleBundle)
+        : null;
+    });
+    setStyleBundleLoader(loader);
+
+    for (const id of dottedIds) {
+      const res = await handleRuntimeMessage(
+        {
+          type: 'GET_STYLE_CSS',
+          styleIds: [id],
+          url: `https://${id}/`,
+          flavor: 'mocha',
+          accent: 'mauve',
+        },
+        {},
+      );
+      expect(res.ok, `${id} ok`).toBe(true);
+      if (res.ok && 'css' in res) {
+        expect(res.css.length, `${id} rendered CSS non-empty`).toBeGreaterThan(50);
+      }
+    }
+    expect(loader).toHaveBeenCalledTimes(dottedIds.length);
+
+    // Path traversal / consecutive-dot / malformed IDs MUST be rejected BEFORE calling loader
+    loader.mockClear();
+    const badRes = await handleRuntimeMessage(
+      {
+        type: 'GET_STYLE_CSS',
+        styleIds: [
+          '../secret',
+          'a..b',
+          '.hidden',
+          'trailing.',
+          'a/b',
+          'foo--bar',
+          'a.-b',
+          'a'.repeat(85),
+        ],
+        url: 'https://example.com/',
+        flavor: 'mocha',
+        accent: 'mauve',
+      },
+      {},
+    );
+    expect(badRes).toMatchObject({ ok: true, css: '', bytes: 0 });
+    expect(loader).not.toHaveBeenCalled();
   });
 
   it('handles INSERT_CSS_FALLBACK and REMOVE_CSS_FALLBACK including MV3 SW wake previousCss fallback', async () => {

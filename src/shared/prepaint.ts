@@ -13,12 +13,15 @@ import type {
   ExtensionSettings,
   FileExplorerProviderId,
   FlavorId,
+  SiteAdapterMetadata,
 } from './types';
 
 export const PREPAINT_SCRIPT_ID = 'ctp-prepaint';
 export const FILE_ICONS_SCRIPT_ID = 'ctp-file-icons';
 
 const IPV4_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const REGEXP_LITERAL_HOST_REGEX =
+  /^\^?https?\??:(?:\\\/|\/){2}([a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)+)(?=$|[\\/?:(])/i;
 
 const FILE_ICONS_PROVIDER_HOSTS: Readonly<
   Record<FileExplorerProviderId, readonly string[]>
@@ -132,6 +135,76 @@ export function resolvePrepaintCssPath(settings: ExtensionSettings): string {
   return `prepaint/${settings.flavor}${useOled ? '-oled' : ''}.css`;
 }
 
+function addHostMatchPatterns(rawHost: string, patterns: Set<string>): void {
+  const host = normalizeHostname(rawHost);
+  if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
+    return;
+  }
+
+  patterns.add(`*://${host}/*`);
+
+  // Add wildcard subdomain match only for real multi-label domain names
+  // (avoiding invalid `*://*.127.0.0.1/*` or `*://*.localhost/*`).
+  if (host.includes('.') && !IPV4_REGEX.test(host)) {
+    patterns.add(`*://*.${host}/*`);
+  }
+}
+
+/**
+ * Compute valid Chrome & Firefox MV3 `matches` patterns for `ctp-prepaint`.
+ * - Returns `[]` when global theming is disabled.
+ * - Returns `['http://*\/*', 'https://*\/*']` when `adaptiveFallback` is enabled.
+ * - When `adaptiveFallback` is disabled, scopes pre-paint strictly to enabled
+ *   curated adapters and enabled per-site rules so unadapted sites never flash.
+ */
+export function computePrepaintMatchPatterns(
+  settings: ExtensionSettings,
+  adapters: readonly SiteAdapterMetadata[] = [],
+): string[] {
+  if (!settings.globalEnabled) {
+    return [];
+  }
+
+  if (settings.adaptiveFallback) {
+    return ['http://*/*', 'https://*/*'];
+  }
+
+  const patterns = new Set<string>();
+  const disabledSet = new Set(settings.disabledAdapters);
+
+  for (let i = 0; i < adapters.length; i++) {
+    const adapter = adapters[i]!;
+    if (disabledSet.has(adapter.id)) {
+      continue;
+    }
+    for (let j = 0; j < adapter.hosts.length; j++) {
+      addHostMatchPatterns(adapter.hosts[j]!, patterns);
+    }
+    if (adapter.matchRules) {
+      for (let j = 0; j < adapter.matchRules.length; j++) {
+        const rule = adapter.matchRules[j]!;
+        if (rule.type === 'domain' || rule.type === 'url-prefix' || rule.type === 'url') {
+          addHostMatchPatterns(rule.value, patterns);
+        } else if (rule.type === 'regexp') {
+          const match = rule.value.match(REGEXP_LITERAL_HOST_REGEX);
+          if (match?.[1]) {
+            addHostMatchPatterns(match[1].replace(/\\\./g, '.'), patterns);
+          }
+        }
+      }
+    }
+  }
+
+  for (const rule of Object.values(settings.siteRules)) {
+    if (!rule.enabled || rule.mode === 'off') {
+      continue;
+    }
+    addHostMatchPatterns(rule.hostname, patterns);
+  }
+
+  return Array.from(patterns).sort();
+}
+
 /**
  * Compute valid Chrome & Firefox MV3 `excludeMatches` patterns for every explicitly
  * disabled site rule (`enabled === false || mode === 'off'`).
@@ -148,18 +221,7 @@ export function computePrepaintExcludeMatches(
     if (rule.enabled && rule.mode !== 'off') {
       continue;
     }
-
-    const host = normalizeHostname(rule.hostname);
-    if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
-      continue;
-    }
-
-    patterns.add(`*://${host}/*`);
-
-    // Add wildcard subdomain exclusion only for real multi-label domain names
-    if (host.includes('.') && !IPV4_REGEX.test(host)) {
-      patterns.add(`*://*.${host}/*`);
-    }
+    addHostMatchPatterns(rule.hostname, patterns);
   }
 
   return Array.from(patterns).sort();

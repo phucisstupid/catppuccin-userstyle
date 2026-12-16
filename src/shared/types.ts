@@ -348,3 +348,8 @@ export type ExtResponseFor<T extends ExtMessageType> =
   | ExtErrorResponse;
 
 export type ExtResponse = ExtResponseFor<ExtMessageType>;
+
+declare global {
+  /** Build-time extension version injected by `scripts/build.ts` via esbuild `define`. */
+  const __EXT_VERSION__: string | undefined;
+}

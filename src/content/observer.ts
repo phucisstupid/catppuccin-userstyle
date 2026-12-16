@@ -20,6 +20,8 @@ export interface PageObserverCallbacks {
   readonly onHydrationCheck: () => void;
   /** Immediate (0ms, pre-paint) integrity & SPA recovery callback. */
   readonly onImmediateIntegrityCheck?: () => void;
+  /** Fired on `pageshow` when `event.persisted === true` (browser bfcache restore). */
+  readonly onBfcacheRestore?: () => void;
 }
 
 export interface PageObserverOptions {
@@ -78,6 +80,7 @@ export class PageEnvironmentObserver {
 
   private rootObserver: MutationObserver | null = null;
   private bodyObserver: MutationObserver | null = null;
+  private observedBody: Element | null = null;
   private bodyWaitObserver: MutationObserver | null = null;
   private hydrationTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -139,6 +142,7 @@ export class PageEnvironmentObserver {
       this.bodyWaitObserver.disconnect();
       this.bodyWaitObserver = null;
     }
+    this.observedBody = null;
   }
 
   // -------------------------------------------------------------------------
@@ -234,11 +238,17 @@ export class PageEnvironmentObserver {
 
   private attachNavigationListeners(): void {
     this.spaNavHandler = () => {
+      this.attachBodyGuard();
       this.triggerImmediateCheck();
     };
     this.pageshowHandler = (event) => {
       if (event.persisted) {
-        this.triggerImmediateCheck();
+        this.attachBodyGuard();
+        if (this.callbacks.onBfcacheRestore) {
+          this.callbacks.onBfcacheRestore();
+        } else {
+          this.triggerImmediateCheck();
+        }
       }
     };
 
@@ -293,23 +303,38 @@ export class PageEnvironmentObserver {
     }
     this.rootObserver = new MutationObserver((records) => {
       let ctpAttrMutated = false;
+      let bodySwapped = false;
+      let otherAttrMutated = false;
       for (let i = 0; i < records.length; i++) {
-        const attr = records[i]?.attributeName;
+        const rec = records[i];
+        if (!rec) continue;
+        if (rec.type === 'childList') {
+          if (this.doc.body && this.doc.body !== this.observedBody) {
+            bodySwapped = true;
+          }
+          continue;
+        }
+        const attr = rec.attributeName;
         if (attr && attr.startsWith('data-ctp-')) {
           ctpAttrMutated = true;
-          break;
+        } else {
+          otherAttrMutated = true;
         }
       }
-      if (ctpAttrMutated) {
+      if (bodySwapped) {
+        this.attachBodyGuard();
+        this.triggerImmediateCheck();
+      } else if (ctpAttrMutated) {
         // Restore wiped `data-ctp-*` root attributes immediately (0ms, before paint)
         this.triggerImmediateCheck();
-      } else {
+      } else if (otherAttrMutated) {
         this.scheduleHydrationCheck();
       }
     });
     this.rootObserver.observe(root, {
       attributes: true,
       attributeFilter: ROOT_WATCHED_ATTRS,
+      childList: true,
     });
   }
 
@@ -318,20 +343,27 @@ export class PageEnvironmentObserver {
       return;
     }
 
-    if (this.doc.body) {
+    const body = this.doc.body;
+    if (body) {
       if (this.bodyWaitObserver) {
         this.bodyWaitObserver.disconnect();
         this.bodyWaitObserver = null;
       }
-      if (!this.bodyObserver) {
-        this.bodyObserver = new MutationObserver(() => {
-          this.scheduleHydrationCheck();
-        });
-        this.bodyObserver.observe(this.doc.body, {
-          attributes: true,
-          attributeFilter: BODY_WATCHED_ATTRS,
-        });
+      if (this.bodyObserver) {
+        if (this.observedBody === body && body.isConnected) {
+          return;
+        }
+        this.bodyObserver.disconnect();
+        this.bodyObserver = null;
       }
+      this.observedBody = body;
+      this.bodyObserver = new MutationObserver(() => {
+        this.scheduleHydrationCheck();
+      });
+      this.bodyObserver.observe(body, {
+        attributes: true,
+        attributeFilter: BODY_WATCHED_ATTRS,
+      });
       return;
     }
 

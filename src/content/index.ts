@@ -26,7 +26,7 @@ import {
   hasCuratedMatchForUrl,
   type MatchedStyleIdsResult,
 } from '../adapters/matcher';
-import { isExtensionContext } from '../shared/browser-api';
+import { getExtensionVersion, isExtensionContext } from '../shared/browser-api';
 import { createDefaultSettings } from '../shared/defaults';
 import {
   onRuntimeMessage,
@@ -63,6 +63,7 @@ import {
 } from './base-css';
 import {
   buildFastCacheSignature,
+  computeAdaptiveCacheFlags,
   computeUrlBucket,
   hashCustomCss,
   readFastThemeCache,
@@ -105,6 +106,7 @@ export {
 export {
   buildFastCacheSignature,
   clearFastThemeCache,
+  computeAdaptiveCacheFlags,
   computeUrlBucket,
   FAST_CACHE_KEY,
   FAST_CACHE_MAX_BYTES,
@@ -485,6 +487,7 @@ export class ContentThemeController {
   private fastCacheWriteHandle: { kind: 'idle' | 'timeout'; id: number } | null =
     null;
   private unloadFlushHandler: (() => void) | null = null;
+  private visibilityFlushHandler: (() => void) | null = null;
 
   private unsubSettings: (() => void) | null = null;
   private unsubMessages: (() => void) | null = null;
@@ -546,6 +549,9 @@ export class ContentThemeController {
         onImmediateIntegrityCheck: () => {
           this.handleImmediateIntegrityCheck();
         },
+        onBfcacheRestore: () => {
+          this.handleBfcacheRestore();
+        },
       },
       { doc: this.doc, win: this.win },
     );
@@ -573,7 +579,13 @@ export class ContentThemeController {
     const startMs = nowMs();
     const url = this.getCurrentUrl();
     const hostname = this.getCurrentHostname(url);
-    const cached = readFastThemeCache(this.win, url, hostname);
+    const cached = readFastThemeCache(
+      this.win,
+      url,
+      hostname,
+      Date.now(),
+      getExtensionVersion(),
+    );
     if (!cached) {
       return null;
     }
@@ -745,6 +757,11 @@ export class ContentThemeController {
     const styleIds = activeEngine === 'curated' ? [...matched.styleIds] : [];
     const urlBucket = computeUrlBucket(url);
     const customCssHash = hashCustomCss(effectiveConfig.customCss);
+    const extVersion = getExtensionVersion();
+    const adaptiveFlags = computeAdaptiveCacheFlags(
+      effectiveConfig,
+      activeEngine,
+    );
     const expectedSignature = buildFastCacheSignature({
       enabled: activeEngine !== 'off',
       flavor: effectiveConfig.flavor,
@@ -754,6 +771,8 @@ export class ContentThemeController {
       styleIds,
       urlBucket,
       customCssHash,
+      extVersion,
+      adaptiveFlags,
     });
 
     // Consume synchronously primed fast-cache state once on reconciliation
@@ -1263,6 +1282,11 @@ export class ContentThemeController {
       return;
     }
 
+    const extVersion = getExtensionVersion();
+    const adaptiveFlags = computeAdaptiveCacheFlags(
+      params.config,
+      params.engine,
+    );
     const sig = buildFastCacheSignature({
       enabled: params.enabled,
       flavor: params.config.flavor,
@@ -1272,6 +1296,8 @@ export class ContentThemeController {
       styleIds: params.styleIds,
       urlBucket: params.urlBucket,
       customCssHash: params.customCssHash,
+      extVersion,
+      adaptiveFlags,
     });
     const cacheKey = `${params.hostname}|${sig}|${params.css.length}`;
     if (
@@ -1288,6 +1314,7 @@ export class ContentThemeController {
     );
     const entry: FastThemeCacheEntry = {
       v: 1,
+      extVersion,
       hostname: params.hostname,
       enabled: params.enabled,
       flavor: params.config.flavor,
@@ -1299,6 +1326,7 @@ export class ContentThemeController {
       styleIds: [...params.styleIds],
       urlBucket: params.urlBucket,
       customCssHash: params.customCssHash,
+      adaptiveFlags,
       css: params.css,
       savedAt: Date.now(),
     };
@@ -1314,7 +1342,7 @@ export class ContentThemeController {
 
     // Non-empty CSS payloads defer serialization + dual storage writes out of the
     // critical paint / hot-swap path, coalescing rapid theme changes and flushing
-    // synchronously on `pagehide`/`beforeunload` so fast navigations never miss cache.
+    // synchronously on `pagehide` / `visibilitychange` (bfcache-safe, no `beforeunload`).
     this.pendingFastCacheWrite = { entry, cacheKey };
     this.ensureUnloadFlushListeners();
     this.scheduleFastCacheWrite();
@@ -1373,28 +1401,46 @@ export class ContentThemeController {
 
   private ensureUnloadFlushListeners(): void {
     if (
-      this.unloadFlushHandler !== null ||
-      typeof this.win.addEventListener !== 'function'
+      this.unloadFlushHandler === null &&
+      typeof this.win.addEventListener === 'function'
     ) {
-      return;
+      this.unloadFlushHandler = () => {
+        this.flushFastCacheWrite();
+      };
+      this.win.addEventListener('pagehide', this.unloadFlushHandler);
     }
-    this.unloadFlushHandler = () => {
-      this.flushFastCacheWrite();
-    };
-    this.win.addEventListener('pagehide', this.unloadFlushHandler);
-    this.win.addEventListener('beforeunload', this.unloadFlushHandler);
+
+    if (
+      this.visibilityFlushHandler === null &&
+      typeof this.doc.addEventListener === 'function'
+    ) {
+      this.visibilityFlushHandler = () => {
+        if (this.doc.visibilityState === 'hidden') {
+          this.flushFastCacheWrite();
+        }
+      };
+      this.doc.addEventListener('visibilitychange', this.visibilityFlushHandler);
+    }
   }
 
   private detachUnloadFlushListeners(): void {
     if (
-      this.unloadFlushHandler === null ||
-      typeof this.win.removeEventListener !== 'function'
+      this.unloadFlushHandler !== null &&
+      typeof this.win.removeEventListener === 'function'
     ) {
-      return;
+      this.win.removeEventListener('pagehide', this.unloadFlushHandler);
+      this.unloadFlushHandler = null;
     }
-    this.win.removeEventListener('pagehide', this.unloadFlushHandler);
-    this.win.removeEventListener('beforeunload', this.unloadFlushHandler);
-    this.unloadFlushHandler = null;
+    if (
+      this.visibilityFlushHandler !== null &&
+      typeof this.doc.removeEventListener === 'function'
+    ) {
+      this.doc.removeEventListener(
+        'visibilitychange',
+        this.visibilityFlushHandler,
+      );
+      this.visibilityFlushHandler = null;
+    }
   }
 
   private matchCuratedStyles(
@@ -1672,6 +1718,9 @@ export class ContentThemeController {
 
     if (this.activeEngine !== 'off') {
       this.injector.ensureIntact();
+      if (this.activeEngine === 'adaptive') {
+        this.adaptive.ensureIntact();
+      }
     }
 
     const fileIconsBridge = this.getFileIconsBridge();
@@ -1679,6 +1728,22 @@ export class ContentThemeController {
       fileIconsBridge.ensureIntact?.();
       fileIconsBridge.rescanSync();
     }
+  }
+
+  private handleBfcacheRestore(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.handleImmediateIntegrityCheck();
+    void this.loadSettingsFn(true)
+      .then((freshSettings) => {
+        if (!this.destroyed) {
+          this.applySettings(freshSettings);
+        }
+      })
+      .catch(() => {
+        // Never surface unhandled promise rejections inside host page contexts.
+      });
   }
 
   private handleHydrationCheck(): void {
@@ -1704,16 +1769,16 @@ export class ContentThemeController {
 
     this.injector.ensureIntact();
 
-    if (
-      this.activeEngine === 'adaptive' &&
-      this.currentConfig &&
-      !this.adaptive.isActive()
-    ) {
-      const palette = getFlavorPalette(
-        this.currentConfig.flavor,
-        this.currentConfig.oledCrust,
-      );
-      this.adaptive.start(this.currentConfig, palette);
+    if (this.activeEngine === 'adaptive' && this.currentConfig) {
+      if (!this.adaptive.isActive()) {
+        const palette = getFlavorPalette(
+          this.currentConfig.flavor,
+          this.currentConfig.oledCrust,
+        );
+        this.adaptive.start(this.currentConfig, palette);
+      } else {
+        this.adaptive.ensureIntact();
+      }
     }
   }
 }

@@ -20,14 +20,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Resolve and validate release tag
@@ -101,6 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           CHECKSUMS="$(cat dist/SHA256SUMS.txt)"
+          ARCHIVE_SIZE="$(node -p "(require('node:fs').statSync('dist/catppuccin-chrome.zip').size / (1024 * 1024)).toFixed(2) + ' MiB'")"
           cat <<EOF > dist/RELEASE_NOTES.md
           ## Catppuccin Web Theme ${RELEASE_TAG}
 
@@ -113,10 +114,10 @@ jobs:
           - **656 Web File Explorer Icons (Enabled by Default)**: Flavor-synced Catppuccin file & folder icons from [\`catppuccin/web-file-explorer-icons\`](https://github.com/catppuccin/web-file-explorer-icons) dynamically injected only on enabled git hosts (GitHub, GitLab, Gitea, Codeberg/Forgejo, Bitbucket, Tangled, SourceHut, and self-hosted Git domains).
           - **Zero-Flash Navigation**: 4-layer zero-FOUC pipeline (native MV3 pre-paint CSS, 0.1 ms synchronous origin fast-cache, 0 ms microtask style-order guard & SPA hooks, and synchronous above-the-fold adaptive pass).
 
-          ### Performance & Bundle Improvements (v1.1.0)
-          - **52% Smaller Extension Archives (\`2.35 MiB → 1.12 MiB\`)**: Schema v2 unified 4-flavor style bundles with bundle-level \`shared\` SVG & rule-body pooling (\`-67.8%\` raw / \`-57.4%\` zipped, 100.000% byte-for-byte LESS & OLED fidelity), Schema v2 compact icon pack (\`-24.1%\` raw), minified UI HTML/CSS, and \`zip -9\`.
-          - **42% Leaner \`content.js\` (\`143.8 KiB → 83.5 KiB\`) & 61% Leaner \`popup.js\` (\`72.5 KiB → 28.0 KiB\`)**: Decoupled \`FileExplorerIconsEngine\` into a dynamic MV3 script (\`file-icons.js\`) loaded only on git hosts, extracted a zero-CSS/zero-description URL matcher, and lazy-loaded custom Discord & GitLab bundles.
-          - **Faster Runtime & Zero-Work Subframes**: Slot-level cached OLED deepening (\`3.3×–6.0×\` faster), cross-URL rendered-CSS LRU caching (\`24.7×\` faster warm \`GET_STYLE_CSS\`), \`0\`-IPC/observer early exit on non-matching iframes, \`13.9×\` faster incremental File Explorer Icon updates, \`26×–34×\` faster Options filtering, and deduplicated single-apply settings propagation.
+          ### Performance & Architecture
+          - **Compact Extension Archives (${ARCHIVE_SIZE})**: Schema v2 unified 4-flavor style bundles with bundle-level \`shared\` SVG & rule-body pooling (100.000% byte-for-byte LESS & OLED fidelity), Schema v2 compact icon pack, minified UI HTML/CSS, and \`zip -9\`.
+          - **Lean Content & Popup Scripts**: \`FileExplorerIconsEngine\` split into a dynamic MV3 script (\`file-icons.js\`) loaded only on enabled git hosts, lightweight zero-CSS/zero-description URL matcher, and lazy-loaded custom Discord & GitLab bundles.
+          - **Fast Runtime & Zero-Work Subframes**: Slot-level cached OLED deepening, cross-URL rendered-CSS LRU caching, zero-IPC/observer early exit on non-matching iframes, incremental File Explorer Icon updates, and deduplicated single-apply settings propagation.
 
           ### Downloads & Installation
           - **Chrome / Brave / Edge / Arc / Vivaldi (Chrome 109+)**: Download \`catppuccin-chrome.zip\`, extract it, open \`chrome://extensions\`, enable **Developer mode**, and click **Load unpacked** on the extracted folder.

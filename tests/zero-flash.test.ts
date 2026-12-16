@@ -13,6 +13,7 @@ import {
   FAST_CACHE_TTL_MS,
   buildFastCacheSignature,
   clearFastThemeCache,
+  computeAdaptiveCacheFlags,
   computeUrlBucket,
   hashCustomCss,
   readFastThemeCache,
@@ -30,11 +31,13 @@ import {
 } from '../src/content/index';
 import { createDefaultSettings, createDefaultSiteRule } from '../src/shared/defaults';
 import { getFlavorPalette } from '../src/shared/palette';
+import { ADAPTER_METADATA } from '../src/adapters/metadata';
 import {
   FILE_ICONS_SCRIPT_ID,
   PREPAINT_SCRIPT_ID,
   computeFileIconsMatchPatterns,
   computePrepaintExcludeMatches,
+  computePrepaintMatchPatterns,
   getPrepaintVariants,
   resolvePrepaintCssPath,
 } from '../src/shared/prepaint';
@@ -300,6 +303,55 @@ describe('MV3 Pre-Paint CSS & Dynamic Content Script Registration (#70)', () => 
     expect(events).toEqual([
       { op: 'unregister', payload: { ids: [FILE_ICONS_SCRIPT_ID] } },
     ]);
+  });
+
+  it('omits excludeMatches when empty (strict Firefox MV3) and scopes ctp-prepaint matches when adaptiveFallback is false', async () => {
+    const registered: Array<Record<string, unknown>> = [];
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: 'strict-firefox-mv3-ext' },
+      scripting: {
+        unregisterContentScripts: () => Promise.resolve(),
+        registerContentScripts: (scripts: Array<Record<string, unknown>>) => {
+          for (const s of scripts) {
+            // Strict Firefox MV3 invariant: excludeMatches: [] throws Type error
+            if ('excludeMatches' in s && Array.isArray(s.excludeMatches) && s.excludeMatches.length === 0) {
+              return Promise.reject(
+                new Error('Error processing excludeMatches: Array requires at least 1 items; you have 0'),
+              );
+            }
+            registered.push(s);
+          }
+          return Promise.resolve();
+        },
+      },
+    };
+
+    const defaults = createDefaultSettings(); // 0 disabled site rules -> excludeMatches would be []
+    await syncPrepaintContentScript(defaults);
+    await syncFileIconsContentScript(defaults);
+
+    expect(registered).toHaveLength(2);
+    expect('excludeMatches' in registered[0]!).toBe(false);
+    expect('excludeMatches' in registered[1]!).toBe(false);
+
+    // When adaptiveFallback is false, computePrepaintMatchPatterns must NOT emit http://*/* or https://*/*
+    const curatedOnlySettings: ExtensionSettings = {
+      ...defaults,
+      adaptiveFallback: false,
+      disabledAdapters: ['youtube'],
+      siteRules: {
+        'custom-app.internal': createDefaultSiteRule('custom-app.internal', {
+          enabled: true,
+          mode: 'adaptive',
+        }),
+      },
+    };
+    const scoped = computePrepaintMatchPatterns(curatedOnlySettings, ADAPTER_METADATA);
+    expect(scoped).not.toContain('http://*/*');
+    expect(scoped).not.toContain('https://*/*');
+    expect(scoped).toContain('*://github.com/*');
+    expect(scoped).toContain('*://custom-app.internal/*');
+    expect(scoped).not.toContain('*://youtube.com/*');
   });
 });
 
@@ -740,5 +792,87 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     } finally {
       (window as unknown as Record<string, unknown>).requestIdleCallback = origRic;
     }
+  });
+
+  it('invalidates fast-cache on extVersion & 4-bit adaptiveFlags changes, handles sandbox SecurityError, avoids beforeunload, and re-syncs on bfcache pageshow', async () => {
+    // 1. extVersion mismatch invalidates cached entry immediately
+    const baseSettings = createDefaultSettings();
+    const cfg = resolveEffectiveConfig(baseSettings, 'example.com', true);
+    const adaptiveFlags = computeAdaptiveCacheFlags(cfg, 'adaptive');
+    expect(adaptiveFlags).toBe(0b1111); // all 4 flags enabled by default
+    expect(computeAdaptiveCacheFlags(cfg, 'curated')).toBe(0);
+
+    writeFastThemeCache(window, {
+      v: 1,
+      extVersion: '1.0.0',
+      hostname: 'example.com',
+      enabled: true,
+      flavor: 'mocha',
+      accent: 'mauve',
+      oledCrust: false,
+      isDark: true,
+      baseBg: '#1e1e2e',
+      engine: 'adaptive',
+      styleIds: [],
+      urlBucket: 'default',
+      customCssHash: '',
+      adaptiveFlags,
+      css: 'html{background:#1e1e2e}',
+      savedAt: Date.now(),
+    });
+    expect(readFastThemeCache(window, 'https://example.com/', 'example.com', Date.now(), '1.0.0')).not.toBeNull();
+    expect(readFastThemeCache(window, 'https://example.com/', 'example.com', Date.now(), '1.2.0')).toBeNull();
+
+    // Toggling any of the 4 adaptive visual flags alters buildFastCacheSignature
+    const toggledCfg = resolveEffectiveConfig(
+      { ...baseSettings, customScrollbars: false },
+      'example.com',
+      true,
+    );
+    expect(computeAdaptiveCacheFlags(toggledCfg, 'adaptive')).not.toBe(adaptiveFlags);
+
+    // 2. Sandbox SecurityError on sessionStorage / localStorage getter must never throw
+    const restrictedWin = {} as Window;
+    Object.defineProperty(restrictedWin, 'sessionStorage', {
+      get() {
+        throw new DOMException('Blocked by sandbox', 'SecurityError');
+      },
+    });
+    Object.defineProperty(restrictedWin, 'localStorage', {
+      get() {
+        throw new DOMException('Blocked by sandbox', 'SecurityError');
+      },
+    });
+    expect(() => readFastThemeCache(restrictedWin, 'https://example.com/')).not.toThrow();
+    expect(readFastThemeCache(restrictedWin, 'https://example.com/')).toBeNull();
+
+    // 3. Zero beforeunload listeners registered + bfcache pageshow (persisted: true) re-fetches settings
+    const addEvtSpy = vi.spyOn(window, 'addEventListener');
+    let liveFlavor: 'mocha' | 'latte' = 'mocha';
+    const loadSpy = vi.fn(async () => ({ ...baseSettings, flavor: liveFlavor }));
+    const ctrl = createContentController({
+      doc: document,
+      win: window,
+      url: 'https://example.com/',
+      isTopFrame: true,
+      loadSettingsFn: loadSpy,
+      disableOrderGuard: true,
+    });
+    await ctrl.start();
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('mocha');
+    expect(addEvtSpy.mock.calls.some(([evt]) => evt === 'beforeunload')).toBe(false);
+
+    // Simulate settings changed while tab sat suspended in bfcache, then restored via pageshow(persisted=true)
+    liveFlavor = 'latte';
+    const pageShowEvt = new Event('pageshow') as PageTransitionEvent;
+    Object.defineProperty(pageShowEvt, 'persisted', { value: true });
+    window.dispatchEvent(pageShowEvt);
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(loadSpy).toHaveBeenCalledWith(true);
+    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('latte');
+
+    ctrl.destroy();
+    addEvtSpy.mockRestore();
   });
 });

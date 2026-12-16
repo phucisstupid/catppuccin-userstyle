@@ -34,8 +34,7 @@ import type {
 
 const ROOT = process.cwd();
 const DIST_CHROME = path.join(ROOT, 'dist', 'chrome');
-const DEFAULT_OUT_DIR =
-  '/Users/wow/.gemini/antigravity/brain/a21e1d09-6d1c-46bc-b50d-af41d86f172d';
+const DEFAULT_OUT_DIR = process.env.OUT_DIR ?? path.join(ROOT, '.tmp', 'visual-verify');
 
 const VIEWPORT_WIDTH = 1280;
 const VIEWPORT_HEIGHT = 800;

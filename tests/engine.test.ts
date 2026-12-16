@@ -897,4 +897,122 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     closestSpy.mockRestore();
     harmonizer.teardown();
   });
+
+  it('parses CSS Color 4 / Tailwind v4 colors (oklch, oklab, hsl/hsla, display-p3, srgb-linear) and recovers AdaptiveHarmonizer on Turbo <body> swap', async () => {
+    // 1. CSS Color 4 / Tailwind v4 parsing accuracy
+    const whiteOklch = parseCssColor('oklch(1 0 0)');
+    expect(whiteOklch).not.toBeNull();
+    expect(whiteOklch!.r).toBeGreaterThanOrEqual(254);
+    expect(whiteOklch!.g).toBeGreaterThanOrEqual(254);
+    expect(whiteOklch!.b).toBeGreaterThanOrEqual(254);
+
+    const gray50 = parseCssColor('oklch(0.985 0.002 247.8)');
+    expect(gray50).not.toBeNull();
+    expect(gray50!.r).toBeGreaterThan(240);
+
+    const zinc900 = parseCssColor('oklch(0.21 0.006 285.8 / 80%)');
+    expect(zinc900).not.toBeNull();
+    expect(zinc900!.r).toBeLessThan(40);
+    expect(zinc900!.a).toBeCloseTo(0.8, 2);
+
+    const oklabDark = parseCssColor('oklab(0.25 0 0)');
+    expect(oklabDark).not.toBeNull();
+    expect(oklabDark!.r).toBeLessThan(50);
+
+    const hslBlue = parseCssColor('hsl(220 90% 56% / 0.5)');
+    expect(hslBlue).not.toBeNull();
+    expect(hslBlue!.b).toBeGreaterThan(200);
+    expect(hslBlue!.a).toBeCloseTo(0.5, 2);
+
+    const hslaComma = parseCssColor('hsla(0, 100%, 50%, 0.75)');
+    expect(hslaComma).toEqual({ r: 255, g: 0, b: 0, a: 0.75 });
+
+    const p3White = parseCssColor('color(display-p3 1 1 1)');
+    expect(p3White).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+
+    const srgbLinear = parseCssColor('color(srgb-linear 0.5 0.5 0.5)');
+    expect(srgbLinear).not.toBeNull();
+    expect(srgbLinear!.r).toBeGreaterThan(180); // gamma-encoded ~188
+
+    // 2. End-to-end Tailwind v4 oklch harmonization + Turbo <body> swap recovery
+    resetDom();
+    document.body.innerHTML = `
+      <div id="tw-card">Tailwind v4 card</div>
+      <div id="tw-banner">Pastel notice</div>
+      <button id="tw-cta">Primary CTA</button>
+    `;
+
+    // happy-dom's CSSStyleDeclaration strips CSS Color 4 oklch() from inline styles,
+    // whereas real Chromium/Firefox return oklch() directly from getComputedStyle().
+    const origGetComputedStyle = window.getComputedStyle.bind(window);
+    const computedOverrides: Record<string, { bg: string; color: string }> = {
+      'tw-card': {
+        bg: 'oklch(0.985 0.002 247.8)',
+        color: 'oklch(0.21 0.006 285.8)',
+      },
+      'tw-banner': {
+        bg: 'oklch(0.93 0.03 255)',
+        color: 'oklch(0.25 0.05 255)',
+      },
+      'tw-cta': {
+        bg: 'oklch(0.55 0.22 260)',
+        color: 'oklch(1 0 0)',
+      },
+    };
+    const gcsSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation(((
+      el: Element,
+      pseudo?: string | null,
+    ) => {
+      const base = origGetComputedStyle(el, pseudo);
+      const ov = computedOverrides[el.id];
+      if (!ov) return base;
+      return new Proxy(base, {
+        get(target, prop) {
+          if (prop === 'backgroundColor') return ov.bg;
+          if (prop === 'color') return ov.color;
+          const v = Reflect.get(target, prop);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+    }) as typeof window.getComputedStyle);
+
+    try {
+      const cfg = resolveEffectiveConfig(createDefaultSettings(), 'tailwind.example', true);
+      const palette = getFlavorPalette('mocha');
+      const harmonizer = new AdaptiveHarmonizer({ doc: document, win: window });
+      harmonizer.start(cfg, palette);
+      harmonizer.flushSync(100);
+
+      expect(document.getElementById('tw-card')!.getAttribute(ATTR_BG)).toBeTruthy();
+      expect(document.getElementById('tw-banner')!.getAttribute(ATTR_TINT)).toBe('blue');
+      expect(document.getElementById('tw-cta')!.hasAttribute(ATTR_BG)).toBe(false);
+
+      // Simulate Turbo replacing <body> wholesale
+      const newBody = document.createElement('body');
+      const postSwapCard = document.createElement('div');
+      postSwapCard.id = 'post-swap-card';
+      postSwapCard.style.backgroundColor = 'rgb(255, 255, 255)';
+      postSwapCard.style.color = 'rgb(17, 24, 39)';
+      newBody.appendChild(postSwapCard);
+      document.documentElement.replaceChild(newBody, document.body);
+
+      harmonizer.ensureIntact();
+      harmonizer.flushSync(100);
+      expect(document.getElementById('post-swap-card')!.getAttribute(ATTR_BG)).toBeTruthy();
+
+      // Append a dynamic node to the NEW <body> to prove MutationObserver re-attached!
+      const dynamicAfterSwap = document.createElement('div');
+      dynamicAfterSwap.id = 'dynamic-after-swap';
+      dynamicAfterSwap.style.backgroundColor = 'rgb(248, 250, 252)';
+      dynamicAfterSwap.style.color = 'rgb(15, 23, 42)';
+      document.body.appendChild(dynamicAfterSwap);
+      await new Promise((r) => setTimeout(r, 25));
+      harmonizer.flushSync(100);
+      expect(document.getElementById('dynamic-after-swap')!.getAttribute(ATTR_BG)).toBeTruthy();
+
+      harmonizer.teardown();
+    } finally {
+      gcsSpy.mockRestore();
+    }
+  });
 });

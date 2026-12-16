@@ -338,27 +338,147 @@ function clampAlpha(n: number): number {
   return Math.max(0, Math.min(1, n));
 }
 
-function parseChannelValue(raw: string): number {
+function parseChannelValue(raw: string): number | null {
   const trimmed = raw.trim();
+  if (trimmed === 'none') return 0;
   if (trimmed.endsWith('%')) {
     const pct = parseFloat(trimmed.slice(0, -1));
-    return clampByte((pct / 100) * 255);
+    return Number.isFinite(pct) ? clampByte((pct / 100) * 255) : null;
   }
-  return clampByte(parseFloat(trimmed));
+  const n = parseFloat(trimmed);
+  return Number.isFinite(n) ? clampByte(n) : null;
 }
 
 function parseAlphaValue(raw: string | undefined): number {
   if (!raw) return 1;
   const trimmed = raw.trim();
+  if (trimmed === 'none') return 0;
   if (trimmed.endsWith('%')) {
-    return clampAlpha(parseFloat(trimmed.slice(0, -1)) / 100);
+    const pct = parseFloat(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? clampAlpha(pct / 100) : 1;
   }
-  return clampAlpha(parseFloat(trimmed));
+  const n = parseFloat(trimmed);
+  return Number.isFinite(n) ? clampAlpha(n) : 1;
+}
+
+function parseCssNumberOrPct(raw: string, pctBasis: number): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === 'none') return 0;
+  if (trimmed.endsWith('%')) {
+    const pct = parseFloat(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? (pct / 100) * pctBasis : null;
+  }
+  const n = parseFloat(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseCssAngleDeg(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === 'none') return 0;
+  let deg: number;
+  if (trimmed.endsWith('turn')) {
+    deg = parseFloat(trimmed.slice(0, -4)) * 360;
+  } else if (trimmed.endsWith('grad')) {
+    deg = parseFloat(trimmed.slice(0, -4)) * 0.9;
+  } else if (trimmed.endsWith('rad')) {
+    deg = parseFloat(trimmed.slice(0, -3)) * (180 / Math.PI);
+  } else if (trimmed.endsWith('deg')) {
+    deg = parseFloat(trimmed.slice(0, -3));
+  } else {
+    deg = parseFloat(trimmed);
+  }
+  return Number.isFinite(deg) ? deg : null;
+}
+
+function linearToSrgbByte(c: number): number {
+  if (!Number.isFinite(c) || c <= 0) return 0;
+  if (c >= 1) return 255;
+  const srgb =
+    c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return clampByte(srgb * 255);
+}
+
+function srgbTransferToLinear(c: number): number {
+  const sign = c < 0 ? -1 : 1;
+  const abs = Math.abs(c);
+  return abs <= 0.04045
+    ? c / 12.92
+    : sign * Math.pow((abs + 0.055) / 1.055, 2.4);
+}
+
+function oklabToSrgb(
+  L: number,
+  a: number,
+  b: number,
+  alpha: number,
+): ParsedRgba {
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+
+  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+
+  return {
+    r: linearToSrgbByte(lr),
+    g: linearToSrgbByte(lg),
+    b: linearToSrgbByte(lb),
+    a: alpha,
+  };
+}
+
+function hslToSrgb(
+  hDeg: number,
+  satPct: number,
+  lightPct: number,
+  alpha: number,
+): ParsedRgba {
+  const h = ((hDeg % 360) + 360) % 360;
+  const s = Math.max(0, Math.min(1, satPct / 100));
+  const l = Math.max(0, Math.min(1, lightPct / 100));
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = h / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (hp < 1) {
+    r1 = c;
+    g1 = x;
+  } else if (hp < 2) {
+    r1 = x;
+    g1 = c;
+  } else if (hp < 3) {
+    g1 = c;
+    b1 = x;
+  } else if (hp < 4) {
+    g1 = x;
+    b1 = c;
+  } else if (hp < 5) {
+    r1 = x;
+    b1 = c;
+  } else {
+    r1 = c;
+    b1 = x;
+  }
+  const m = l - c / 2;
+  return {
+    r: clampByte((r1 + m) * 255),
+    g: clampByte((g1 + m) * 255),
+    b: clampByte((b1 + m) * 255),
+    a: alpha,
+  };
 }
 
 /**
- * Parse a CSS color string (`rgb()`, `rgba()`, CSS Color 4 space/slash syntax,
- * `color(srgb ...)`, `#hex`, or common named colors) into `{ r, g, b, a }`.
+ * Parse a CSS color string (`rgb()`, `rgba()`, `hsl()`, `hsla()`, CSS Color 4
+ * `oklch()`, `oklab()`, `color(srgb|srgb-linear|display-p3 ...)`, `#hex`, or
+ * common named colors) into `{ r, g, b, a }`.
  */
 export function parseCssColor(raw: string | null | undefined): ParsedRgba | null {
   if (!raw) {
@@ -401,47 +521,141 @@ export function parseCssColor(raw: string | null | undefined): ParsedRgba | null
     return null;
   }
 
+  const open = s.indexOf('(');
+  const close = s.lastIndexOf(')');
+  if (open === -1 || close <= open) {
+    return null;
+  }
+  const fn = s.slice(0, open).trim();
+  const inner = s.slice(open + 1, close).trim();
+
   // rgb(...) / rgba(...) — comma or CSS Color 4 space/slash syntax
-  if (s.startsWith('rgb(') || s.startsWith('rgba(')) {
-    const open = s.indexOf('(');
-    const close = s.lastIndexOf(')');
-    if (open === -1 || close <= open) {
-      return null;
-    }
-    const inner = s.slice(open + 1, close).trim();
+  if (fn === 'rgb' || fn === 'rgba') {
+    let c0: string;
+    let c1: string;
+    let c2: string;
+    let alphaPart: string | undefined;
     if (inner.includes(',')) {
       const parts = inner.split(',');
       if (parts.length < 3 || parts.length > 4) return null;
-      return {
-        r: parseChannelValue(parts[0]!),
-        g: parseChannelValue(parts[1]!),
-        b: parseChannelValue(parts[2]!),
-        a: parseAlphaValue(parts[3]),
-      };
+      c0 = parts[0]!;
+      c1 = parts[1]!;
+      c2 = parts[2]!;
+      alphaPart = parts[3];
+    } else {
+      const [rgbPart, aPart] = inner.split('/');
+      const channels = (rgbPart ?? '').trim().split(/\s+/);
+      if (channels.length !== 3) return null;
+      c0 = channels[0]!;
+      c1 = channels[1]!;
+      c2 = channels[2]!;
+      alphaPart = aPart;
     }
-    const [rgbPart, alphaPart] = inner.split('/');
-    const channels = (rgbPart ?? '').trim().split(/\s+/);
-    if (channels.length !== 3) return null;
-    return {
-      r: parseChannelValue(channels[0]!),
-      g: parseChannelValue(channels[1]!),
-      b: parseChannelValue(channels[2]!),
-      a: parseAlphaValue(alphaPart),
-    };
+    const r = parseChannelValue(c0);
+    const g = parseChannelValue(c1);
+    const b = parseChannelValue(c2);
+    if (r === null || g === null || b === null) return null;
+    return { r, g, b, a: parseAlphaValue(alphaPart) };
   }
 
-  // color(srgb r g b [/ a])
-  if (s.startsWith('color(srgb ')) {
-    const close = s.lastIndexOf(')');
-    if (close === -1) return null;
-    const inner = s.slice('color(srgb '.length, close).trim();
-    const [rgbPart, alphaPart] = inner.split('/');
-    const channels = (rgbPart ?? '').trim().split(/\s+/);
+  // hsl(...) / hsla(...) — comma or CSS Color 4 space/slash syntax
+  if (fn === 'hsl' || fn === 'hsla') {
+    let c0: string;
+    let c1: string;
+    let c2: string;
+    let alphaPart: string | undefined;
+    if (inner.includes(',')) {
+      const parts = inner.split(',');
+      if (parts.length < 3 || parts.length > 4) return null;
+      c0 = parts[0]!;
+      c1 = parts[1]!;
+      c2 = parts[2]!;
+      alphaPart = parts[3];
+    } else {
+      const [hslPart, aPart] = inner.split('/');
+      const channels = (hslPart ?? '').trim().split(/\s+/);
+      if (channels.length !== 3) return null;
+      c0 = channels[0]!;
+      c1 = channels[1]!;
+      c2 = channels[2]!;
+      alphaPart = aPart;
+    }
+    const h = parseCssAngleDeg(c0);
+    const sat = parseCssNumberOrPct(c1, 100);
+    const light = parseCssNumberOrPct(c2, 100);
+    if (h === null || sat === null || light === null) return null;
+    return hslToSrgb(h, sat, light, parseAlphaValue(alphaPart));
+  }
+
+  // oklch(L C H [/ alpha]) — Tailwind v4 default color serialization
+  if (fn === 'oklch') {
+    const [chPart, alphaPart] = inner.split('/');
+    const channels = (chPart ?? '').trim().split(/\s+/);
     if (channels.length !== 3) return null;
-    const r = clampByte(parseFloat(channels[0]!) * 255);
-    const g = clampByte(parseFloat(channels[1]!) * 255);
-    const b = clampByte(parseFloat(channels[2]!) * 255);
-    return { r, g, b, a: parseAlphaValue(alphaPart) };
+    const L = parseCssNumberOrPct(channels[0]!, 1);
+    const C = parseCssNumberOrPct(channels[1]!, 0.4);
+    const H = parseCssAngleDeg(channels[2]!);
+    if (L === null || C === null || H === null) return null;
+    const rad = (H * Math.PI) / 180;
+    const a = C * Math.cos(rad);
+    const b = C * Math.sin(rad);
+    return oklabToSrgb(L, a, b, parseAlphaValue(alphaPart));
+  }
+
+  // oklab(L a b [/ alpha])
+  if (fn === 'oklab') {
+    const [chPart, alphaPart] = inner.split('/');
+    const channels = (chPart ?? '').trim().split(/\s+/);
+    if (channels.length !== 3) return null;
+    const L = parseCssNumberOrPct(channels[0]!, 1);
+    const a = parseCssNumberOrPct(channels[1]!, 0.4);
+    const b = parseCssNumberOrPct(channels[2]!, 0.4);
+    if (L === null || a === null || b === null) return null;
+    return oklabToSrgb(L, a, b, parseAlphaValue(alphaPart));
+  }
+
+  // color(srgb | srgb-linear | display-p3 r g b [/ alpha])
+  if (fn === 'color') {
+    const [chPart, alphaPart] = inner.split('/');
+    const tokens = (chPart ?? '').trim().split(/\s+/);
+    if (tokens.length !== 4) return null;
+    const space = tokens[0]!;
+    const c0 = parseCssNumberOrPct(tokens[1]!, 1);
+    const c1 = parseCssNumberOrPct(tokens[2]!, 1);
+    const c2 = parseCssNumberOrPct(tokens[3]!, 1);
+    if (c0 === null || c1 === null || c2 === null) return null;
+    const alpha = parseAlphaValue(alphaPart);
+
+    if (space === 'srgb') {
+      return {
+        r: clampByte(c0 * 255),
+        g: clampByte(c1 * 255),
+        b: clampByte(c2 * 255),
+        a: alpha,
+      };
+    }
+    if (space === 'srgb-linear') {
+      return {
+        r: linearToSrgbByte(c0),
+        g: linearToSrgbByte(c1),
+        b: linearToSrgbByte(c2),
+        a: alpha,
+      };
+    }
+    if (space === 'display-p3') {
+      const pr = srgbTransferToLinear(c0);
+      const pg = srgbTransferToLinear(c1);
+      const pb = srgbTransferToLinear(c2);
+      const lr = 1.2249401763 * pr - 0.2249401763 * pg;
+      const lg = -0.0420569547 * pr + 1.0420569547 * pg;
+      const lb = -0.0196375546 * pr - 0.0786360456 * pg + 1.0982736002 * pb;
+      return {
+        r: linearToSrgbByte(lr),
+        g: linearToSrgbByte(lg),
+        b: linearToSrgbByte(lb),
+        a: alpha,
+      };
+    }
   }
 
   return null;
@@ -956,6 +1170,7 @@ export class AdaptiveHarmonizer {
   private totalProcessed = 0;
 
   private observer: MutationObserver | null = null;
+  private observedBody: Element | null = null;
   private pendingMutations: Element[] = [];
   private mutationDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private scheduledHandle: { kind: 'idle' | 'timeout'; id: number } | null = null;
@@ -1104,6 +1319,25 @@ export class AdaptiveHarmonizer {
 
   public isActive(): boolean {
     return this.active;
+  }
+
+  /**
+   * Re-attach the DOM MutationObserver and harmonize a newly swapped `document.body`
+   * (e.g. after GitHub Turbo or SPA full-body replacement).
+   */
+  public ensureIntact(): void {
+    if (!this.active || !this.config || !this.palette) {
+      return;
+    }
+    const target = this.doc.body ?? this.doc.documentElement;
+    if (!target) {
+      return;
+    }
+    if (target !== this.observedBody || !this.observer) {
+      this.attachObserver();
+      this.enqueueSubtree(target, true);
+      this.runBudgetedSlice(this.sliceBudgetMs);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1548,8 +1782,13 @@ export class AdaptiveHarmonizer {
       return;
     }
     if (this.observer) {
+      if (this.observedBody === target && target.isConnected) {
+        return;
+      }
       this.observer.disconnect();
+      this.observer = null;
     }
+    this.observedBody = target;
 
     this.observer = new MutationObserver((records) => {
       if (!this.active) return;
@@ -1600,6 +1839,7 @@ export class AdaptiveHarmonizer {
       this.observer.disconnect();
       this.observer = null;
     }
+    this.observedBody = null;
     this.pendingMutations = [];
   }
 }

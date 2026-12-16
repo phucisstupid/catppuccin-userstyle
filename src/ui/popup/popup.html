@@ -27,9 +27,14 @@
         <label
           class="pop-switch"
           title="Enable Catppuccin"
-          aria-label="Enable Catppuccin"
         >
-          <input type="checkbox" id="global-enabled-toggle" checked />
+          <input
+            type="checkbox"
+            role="switch"
+            id="global-enabled-toggle"
+            aria-label="Enable Catppuccin"
+            checked
+          />
           <span class="pop-switch-track"></span>
         </label>
       </header>
@@ -42,7 +47,7 @@
             <div class="site-copy">
               <span class="site-hostname" id="site-hostname">github.com</span>
               <div class="site-meta" id="site-status-line">
-                <span id="site-status-text">Built-in theme</span>
+                <span class="site-status-text" id="site-status-text" aria-live="polite">Built-in theme</span>
                 <span class="site-meta-sep" id="site-icons-sep" hidden aria-hidden="true">·</span>
                 <button
                   type="button"
@@ -60,9 +65,14 @@
               class="pop-switch"
               id="site-toggle-label"
               title="Toggle theme on this website"
-              aria-label="Toggle theme on current website"
             >
-              <input type="checkbox" id="site-enabled-toggle" checked />
+              <input
+                type="checkbox"
+                role="switch"
+                id="site-enabled-toggle"
+                aria-label="Toggle theme on current website"
+                checked
+              />
               <span class="pop-switch-track"></span>
             </label>
           </div>
@@ -71,16 +81,37 @@
             <div
               class="pop-segmented mode-segmented"
               id="engine-mode-group"
-              role="group"
+              role="radiogroup"
               aria-label="Website theme behavior"
             >
-              <button type="button" class="pop-seg-btn is-active" data-mode="auto" aria-pressed="true">
+              <button
+                type="button"
+                class="pop-seg-btn is-active"
+                role="radio"
+                data-mode="auto"
+                aria-checked="true"
+                tabindex="0"
+              >
                 Auto
               </button>
-              <button type="button" class="pop-seg-btn" data-mode="curated" aria-pressed="false">
+              <button
+                type="button"
+                class="pop-seg-btn"
+                role="radio"
+                data-mode="curated"
+                aria-checked="false"
+                tabindex="-1"
+              >
                 Built-in
               </button>
-              <button type="button" class="pop-seg-btn" data-mode="adaptive" aria-pressed="false">
+              <button
+                type="button"
+                class="pop-seg-btn"
+                role="radio"
+                data-mode="adaptive"
+                aria-checked="false"
+                tabindex="-1"
+              >
                 Auto-theme
               </button>
             </div>
@@ -89,14 +120,17 @@
 
         <!-- Theme Group -->
         <section class="pop-section" aria-labelledby="theme-section-label">
-          <h2 class="pop-section-label" id="theme-section-label">Theme</h2>
+          <div class="pop-section-head">
+            <h2 class="pop-section-label" id="theme-section-label">Theme</h2>
+            <span class="pop-section-meta" id="flavor-auto-meta" hidden>Auto</span>
+          </div>
           <div class="pop-group">
             <!-- 4-Way Single-Row Flavor Segmented Control -->
             <div class="pop-row flavor-row">
               <div
                 class="pop-segmented flavor-segmented"
                 id="flavor-grid"
-                role="group"
+                role="radiogroup"
                 aria-label="Select Catppuccin flavor"
               ></div>
             </div>
@@ -107,7 +141,7 @@
                 Match system appearance
               </label>
               <label class="pop-switch">
-                <input type="checkbox" id="auto-system-toggle" />
+                <input type="checkbox" role="switch" id="auto-system-toggle" />
                 <span class="pop-switch-track"></span>
               </label>
             </div>
@@ -121,7 +155,7 @@
               <div
                 class="accent-grid"
                 id="accent-grid"
-                role="group"
+                role="radiogroup"
                 aria-labelledby="accent-heading"
               ></div>
             </div>
@@ -169,7 +203,7 @@
                 stroke-linejoin="round"
               />
             </svg>
-            <span id="reapply-label">Reapply</span>
+            <span id="reapply-label" aria-live="polite">Reapply</span>
           </button>
 
           <span class="footer-sep" aria-hidden="true">·</span>

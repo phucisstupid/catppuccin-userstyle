@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   ADAPTER_METADATA,
@@ -18,7 +20,12 @@ import {
   getPaletteCssVariables,
 } from '../src/shared/palette';
 import { resolveEffectiveConfig } from '../src/shared/storage';
-import type { AdapterRenderContext, FlavorId } from '../src/shared/types';
+import { instantiateStyleBundle } from '../src/shared/style-template';
+import type {
+  AdapterRenderContext,
+  CompiledStyleBundle,
+  FlavorId,
+} from '../src/shared/types';
 
 const EMITTED_CTP_VARS = new Set(
   Object.keys(getPaletteCssVariables('mocha', 'mauve')),
@@ -115,7 +122,10 @@ describe('130-entry curated catalog & custom adapter registry', () => {
     expect(upstreamEntries).toHaveLength(128);
     expect(customEntries.map((m) => m.id).sort()).toEqual(['discord', 'gitlab']);
     expect(overlayEntries.map((m) => m.id)).toEqual(['seventv-twitch']);
-    expect(caveatEntries).toHaveLength(6);
+    expect(caveatEntries.map((m) => m.id).sort()).toEqual(['google', 'linkedin', 'tuta']);
+    expect(getAdapterMetadataById('google-gemini')?.caveat).toBeUndefined();
+    expect(getAdapterMetadataById('listenbrainz')?.caveat).toBeUndefined();
+    expect(getAdapterMetadataById('spotify-web')?.caveat).toBeUndefined();
 
     // Every entry has unique id, light support, and lookup consistency
     expect(new Set(ADAPTER_METADATA.map((m) => m.id)).size).toBe(130);
@@ -325,5 +335,137 @@ describe('Polished custom adapters (Discord & GitLab) CSS safety & !important sp
     expect(min).toContain('calc(100% - 12px)');
     expect(min).toContain('"hello { world }"');
     assertBalancedCssSyntax(min, 'minifyCss');
+  });
+
+  it('verifies Round 2 site-fidelity upgrades: 9 upstream PRs, hardened Gmail newsletters, Discord Visual Refresh & GitLab Pajamas 17/18', () => {
+    const readCompiled = (id: string): CompiledStyleBundle =>
+      JSON.parse(
+        fs.readFileSync(
+          path.join(process.cwd(), 'generated', 'styles', `${id}.json`),
+          'utf8',
+        ),
+      ) as CompiledStyleBundle;
+
+    // 1. Discord 2025/2026 Visual Refresh tokens
+    const discordMocha = renderAdapterCss(
+      getCustomAdapterById('discord')!,
+      makeRenderContext('discord.com', 'mocha'),
+    );
+    for (const tok of [
+      '--bg-mod-normal',
+      '--background-code',
+      '--background-surface-low',
+      '--background-surface-lower',
+      '--chat-background',
+      '--text-feedback-positive',
+      '--text-feedback-warning',
+      '--text-feedback-critical',
+      '--text-feedback-info',
+      '--icon-primary',
+      '--icon-secondary',
+      '--icon-muted',
+    ]) {
+      expect(discordMocha, `discord missing ${tok}`).toContain(tok);
+    }
+
+    // 2. GitLab Pajamas 17/18 semantic tokens
+    const gitlabMocha = renderAdapterCss(
+      getCustomAdapterById('gitlab')!,
+      makeRenderContext('gitlab.com', 'mocha'),
+    );
+    for (const tok of [
+      '--gl-background-color-overlay',
+      '--gl-status-info-background-color',
+      '--gl-status-success-text-color',
+      '--gl-status-warning-icon-color',
+      '--gl-status-danger-background-color',
+      '--gl-status-neutral-text-color',
+    ]) {
+      expect(gitlabMocha, `gitlab missing ${tok}`).toContain(tok);
+    }
+
+    // 3. All 9 upstream PR fixes + hardened Gmail across Mocha & Latte
+    const checks: Array<{
+      id: string;
+      url: string;
+      flavor: FlavorId;
+      mustContain: readonly string[];
+    }> = [
+      {
+        id: 'twitter',
+        url: 'https://x.com/home',
+        flavor: 'mocha',
+        mustContain: ['[data-sonner-toast]'],
+      },
+      {
+        id: 'google-drive',
+        url: 'https://drive.google.com/drive/my-drive',
+        flavor: 'mocha',
+        mustContain: ['.a-WErN3d-OEtP0'],
+      },
+      {
+        id: 'ollama',
+        url: 'https://ollama.com/library',
+        flavor: 'mocha',
+        mustContain: ['--color-ink', '--color-paper'],
+      },
+      {
+        id: 'duckduckgo',
+        url: 'https://duckduckgo.com/?q=catppuccin',
+        flavor: 'mocha',
+        mustContain: ['--ds-'],
+      },
+      {
+        id: 'wikipedia',
+        url: 'https://en.wikipedia.org/wiki/Catppuccin',
+        flavor: 'mocha',
+        mustContain: ['.mw-mmv-pre-image'],
+      },
+      {
+        id: 'google-gemini',
+        url: 'https://gemini.google.com/app',
+        flavor: 'mocha',
+        mustContain: ['--lumi-sys-color--'],
+      },
+      {
+        id: 'listenbrainz',
+        url: 'https://listenbrainz.org/',
+        flavor: 'mocha',
+        mustContain: ['#1e1e2e'],
+      },
+      {
+        id: 'spotify-web',
+        url: 'https://open.spotify.com/',
+        flavor: 'latte',
+        mustContain: ['.encore-bright-accent-set', '#eff1f5'],
+      },
+      {
+        id: 'google',
+        url: 'https://ogs.google.com/u/0/widget/app',
+        flavor: 'mocha',
+        mustContain: ['.SSPGKf', '.EHzcec'],
+      },
+      {
+        id: 'gmail',
+        url: 'https://mail.google.com/mail/u/0/#inbox',
+        flavor: 'mocha',
+        mustContain: ['rgb(255,255,255)'],
+      },
+    ];
+
+    for (const c of checks) {
+      const host = new URL(c.url).hostname;
+      const css = instantiateStyleBundle(
+        readCompiled(c.id),
+        c.flavor,
+        c.flavor === 'latte' ? 'blue' : 'mauve',
+        c.url,
+        host,
+      );
+      expect(css.length, `${c.id} (${c.flavor}) non-empty`).toBeGreaterThan(500);
+      for (const needle of c.mustContain) {
+        expect(css, `${c.id} (${c.flavor}) missing "${needle}"`).toContain(needle);
+      }
+    }
   });
 });

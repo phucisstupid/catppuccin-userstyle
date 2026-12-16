@@ -24,7 +24,13 @@
           <span class="brand-name">Catppuccin</span>
         </div>
 
-        <nav class="sidebar-nav" role="tablist" aria-label="Settings views">
+        <nav
+          class="sidebar-nav"
+          id="sidebar-nav"
+          role="tablist"
+          aria-label="Settings views"
+          aria-orientation="vertical"
+        >
           <button
             type="button"
             class="nav-item is-active"
@@ -33,6 +39,7 @@
             data-tab="theme"
             aria-selected="true"
             aria-controls="view-theme"
+            tabindex="0"
           >
             <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
               <path
@@ -56,6 +63,7 @@
             data-tab="websites"
             aria-selected="false"
             aria-controls="view-websites"
+            tabindex="-1"
           >
             <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
               <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.35" />
@@ -73,6 +81,7 @@
             data-tab="icons"
             aria-selected="false"
             aria-controls="view-icons"
+            tabindex="-1"
           >
             <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
               <path
@@ -94,6 +103,7 @@
             data-tab="advanced"
             aria-selected="false"
             aria-controls="view-advanced"
+            tabindex="-1"
           >
             <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
               <line x1="2.5" y1="4.5" x2="13.5" y2="4.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
@@ -167,19 +177,20 @@
                     <label class="row-label" for="opt-global-enabled">Enable Catppuccin</label>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-global-enabled" checked />
+                    <input type="checkbox" role="switch" id="opt-global-enabled" checked />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
 
                 <div class="setting-row setting-row--flavor">
-                  <div class="row-copy">
+                  <div class="row-copy row-copy--inline">
                     <span class="row-label" id="flavor-label">Flavor</span>
+                    <span class="row-value" id="opt-flavor-auto" hidden>Auto</span>
                   </div>
                   <div
                     class="flavor-segmented"
                     id="opt-flavor-grid"
-                    role="group"
+                    role="radiogroup"
                     aria-labelledby="flavor-label"
                   ></div>
                 </div>
@@ -189,7 +200,7 @@
                     <label class="row-label" for="opt-auto-system">Match system appearance</label>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-auto-system" />
+                    <input type="checkbox" role="switch" id="opt-auto-system" />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -216,7 +227,7 @@
                   <div
                     class="accent-row"
                     id="opt-accent-grid"
-                    role="group"
+                    role="radiogroup"
                     aria-labelledby="accent-label"
                   ></div>
                 </div>
@@ -230,10 +241,10 @@
                 <div class="setting-row">
                   <div class="row-copy">
                     <label class="row-label" for="opt-oled-crust">Pure black background (OLED)</label>
-                    <span class="row-hint" id="oled-hint">Applies to dark flavors</span>
+                    <span class="row-hint" id="oled-hint" hidden>Applies to dark flavors</span>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-oled-crust" />
+                    <input type="checkbox" role="switch" id="opt-oled-crust" />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -243,7 +254,7 @@
                     <label class="row-label" for="opt-custom-scrollbars">Themed scrollbars</label>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-custom-scrollbars" checked />
+                    <input type="checkbox" role="switch" id="opt-custom-scrollbars" checked />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -253,7 +264,7 @@
                     <label class="row-label" for="opt-custom-selection">Themed text selection</label>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-custom-selection" checked />
+                    <input type="checkbox" role="switch" id="opt-custom-selection" checked />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -283,7 +294,7 @@
               </div>
 
               <!-- Collapsible Inline Rule Editor -->
-              <form class="setting-group rule-editor" id="rule-editor-form" hidden>
+              <form class="setting-group rule-editor" id="rule-editor-form" hidden novalidate>
                 <div class="rule-editor-header">
                   <span class="row-label" id="rule-editor-heading">Add website rule</span>
                   <button type="button" class="link-btn link-btn--muted" id="rule-cancel-btn">
@@ -300,9 +311,8 @@
                       id="rule-hostname"
                       placeholder="github.com"
                       autocomplete="off"
-                      required
                     />
-                    <span class="field-error" id="rule-hostname-error" hidden></span>
+                    <span class="field-error" id="rule-hostname-error" role="alert" hidden></span>
                   </div>
 
                   <div class="editor-field">
@@ -337,12 +347,13 @@
                     rows="3"
                     placeholder="/* Optional site-specific CSS using var(--ctp-accent) */"
                   ></textarea>
+                  <span class="field-error" id="rule-css-error" role="alert" hidden></span>
                 </div>
 
                 <div class="rule-editor-footer">
                   <label class="inline-switch-label">
                     <span class="opt-switch">
-                      <input type="checkbox" id="rule-enabled" checked />
+                      <input type="checkbox" role="switch" id="rule-enabled" checked />
                       <span class="opt-switch-track"></span>
                     </span>
                     <span>Enabled</span>
@@ -401,7 +412,7 @@
 
               <div class="setting-group websites-group">
                 <div class="websites-list" id="adapters-grid"></div>
-                <div class="empty-row" id="adapters-empty" hidden>
+                <div class="empty-row" id="adapters-empty" role="status" aria-live="polite" hidden>
                   <span>No matching websites.</span>
                   <button type="button" class="link-btn" id="clear-adapter-filter-btn">
                     Clear filter
@@ -439,9 +450,14 @@
                 <label
                   class="opt-switch"
                   title="Enable Catppuccin file explorer icons"
-                  aria-label="Enable Catppuccin file explorer icons"
                 >
-                  <input type="checkbox" id="opt-icons-enabled" checked />
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    id="opt-icons-enabled"
+                    aria-label="Enable Catppuccin file explorer icons"
+                    checked
+                  />
                   <span class="opt-switch-track"></span>
                 </label>
               </div>
@@ -475,7 +491,7 @@
                     <span class="row-hint">Distinct icons for src, .github, tests</span>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-icons-specific-folders" checked />
+                    <input type="checkbox" role="switch" id="opt-icons-specific-folders" checked />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -486,7 +502,7 @@
                     <span class="row-hint">Use a single text color for all icons</span>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-icons-monochrome" />
+                    <input type="checkbox" role="switch" id="opt-icons-monochrome" />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -497,7 +513,7 @@
                       <label class="row-label" for="icons-custom-domain-input">Self-hosted domains</label>
                       <span class="row-hint">Private GitHub, GitLab, Gitea, or Forgejo hosts</span>
                     </div>
-                    <form class="domain-add-form" id="icons-custom-domain-form">
+                    <form class="domain-add-form" id="icons-custom-domain-form" novalidate>
                       <input
                         type="text"
                         class="field-input field-input--sm mono domain-input"
@@ -510,7 +526,7 @@
                       </button>
                     </form>
                   </div>
-                  <span class="field-error" id="icons-custom-domain-error" hidden></span>
+                  <span class="field-error" id="icons-custom-domain-error" role="alert" hidden></span>
                   <div class="domain-chips" id="icons-custom-domains-list"></div>
                 </div>
               </div>
@@ -539,7 +555,7 @@
                     <span class="row-hint">Style websites without a built-in theme</span>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-adaptive-fallback" checked />
+                    <input type="checkbox" role="switch" id="opt-adaptive-fallback" checked />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -550,7 +566,7 @@
                     <span class="row-hint">Improve legibility on auto-themed sites</span>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-contrast-boost" checked />
+                    <input type="checkbox" role="switch" id="opt-contrast-boost" checked />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -561,7 +577,7 @@
                     <span class="row-hint">Never invert photos, video, or SVGs</span>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" id="opt-preserve-media" checked />
+                    <input type="checkbox" role="switch" id="opt-preserve-media" checked />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -592,14 +608,20 @@
                       <span class="row-label">Import settings</span>
                     </div>
                     <div class="row-actions">
-                      <label class="btn btn-secondary btn-sm file-btn" for="import-file-input">
+                      <button
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        id="import-file-btn"
+                      >
                         Upload file
-                      </label>
+                      </button>
                       <input
                         type="file"
                         id="import-file-input"
-                        class="sr-only"
                         accept=".json,application/json"
+                        hidden
+                        tabindex="-1"
+                        aria-hidden="true"
                       />
                       <button
                         type="button"
@@ -622,7 +644,13 @@
                       aria-label="Paste settings JSON"
                     ></textarea>
                     <div class="import-paste-actions">
-                      <span class="import-feedback" id="import-feedback" hidden></span>
+                      <span
+                        class="import-feedback"
+                        id="import-feedback"
+                        role="status"
+                        aria-live="polite"
+                        hidden
+                      ></span>
                       <button type="button" class="btn btn-primary btn-sm" id="import-apply-btn">
                         Import
                       </button>
@@ -649,11 +677,14 @@
 
             <!-- Quiet Colophon -->
             <footer class="colophon">
-              <span>Catppuccin Web Theme <span class="mono" id="colophon-version">v1.1.0</span></span>
-              <span class="colophon-sep" aria-hidden="true">·</span>
-              <span>Toggle site: <kbd class="colophon-kbd">Alt+Shift+C</kbd></span>
-              <span class="colophon-sep" aria-hidden="true">·</span>
-              <span>Themes from catppuccin/userstyles &amp; catppuccin/web-file-explorer-icons (MIT)</span>
+              <div class="colophon-row">
+                <span>Catppuccin Web Theme <span class="mono" id="colophon-version">v1.1.0</span></span>
+                <span class="colophon-sep" aria-hidden="true">·</span>
+                <span>Toggle site: <kbd class="colophon-kbd">Alt+Shift+C</kbd></span>
+              </div>
+              <div class="colophon-row">
+                <span>Themes from catppuccin/userstyles &amp; catppuccin/web-file-explorer-icons (MIT)</span>
+              </div>
             </footer>
           </section>
         </div>

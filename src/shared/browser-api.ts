@@ -498,6 +498,27 @@ export const runtimeApi = {
   },
 };
 
+/**
+ * Return the active extension version string for cache invalidation.
+ * Prefers the build-time esbuild `__EXT_VERSION__` constant (zero overhead at
+ * `document_start`), falling back to `runtime.getManifest().version` and `'0'`
+ * in non-extension test environments.
+ */
+export function getExtensionVersion(): string {
+  if (typeof __EXT_VERSION__ === 'string' && __EXT_VERSION__) {
+    return __EXT_VERSION__;
+  }
+  try {
+    const manifest = runtimeApi.getManifest();
+    if (typeof manifest.version === 'string' && manifest.version.trim()) {
+      return manifest.version.trim();
+    }
+  } catch {
+    // Non-extension environment or restricted runtime context.
+  }
+  return '0';
+}
+
 // ---------------------------------------------------------------------------
 // Tabs
 // ---------------------------------------------------------------------------

@@ -6,16 +6,23 @@
  *   (skipping `TextEncoder` allocation for all `< 150 KB` stylesheets).
  * - Deduplicates writes via per-window `lastWrittenSignature` so unchanged entries
  *   never trigger redundant `JSON.stringify` or `Storage.setItem` calls.
- * - Supports deferred idle writes (`scheduleFastThemeCacheWrite` via `requestIdleCallback`
- *   with `pagehide` / `beforeunload` synchronous flush) so `localStorage.setItem` of
- *   large CSS payloads never blocks first paint in Chromium/Firefox.
+ * - Supports deferred idle writes (`requestIdleCallback` with `pagehide` /
+ *   `visibilitychange` synchronous flush — bfcache safe, no `beforeunload`) so
+ *   `localStorage.setItem` of large CSS payloads never blocks first paint.
+ * - Includes extension version (`extVersion`) and 4-bit `adaptiveFlags` so
+ *   extension updates and adaptive option toggles invalidate warm caches cleanly.
  * - Strictly wrapped in `try/catch`, capped at `450_000` bytes, 7-day TTL, and
  *   keyed by hostname + `urlBucket` so multi-section styles never mismatch.
  */
 
 import { isAccentId, isFlavorId } from '../shared/palette';
 import { normalizeHostname } from '../shared/storage';
-import type { AccentId, ActiveEngine, FlavorId } from '../shared/types';
+import type {
+  AccentId,
+  ActiveEngine,
+  EffectiveSiteConfig,
+  FlavorId,
+} from '../shared/types';
 import { getCssByteSize } from './base-css';
 
 export const FAST_CACHE_KEY = '__ctp_fast_cache_v1';
@@ -29,6 +36,7 @@ const SAFE_ASCII_CHAR_LIMIT = Math.floor(FAST_CACHE_MAX_BYTES / 3);
 
 export interface FastThemeCacheEntry {
   readonly v: 1;
+  readonly extVersion?: string;
   readonly hostname: string;
   readonly enabled: boolean;
   readonly flavor: FlavorId;
@@ -40,6 +48,7 @@ export interface FastThemeCacheEntry {
   readonly styleIds: readonly string[];
   readonly urlBucket: string;
   readonly customCssHash: string;
+  readonly adaptiveFlags?: number;
   readonly css: string;
   readonly savedAt: number;
 }
@@ -53,6 +62,35 @@ export interface FastCacheSignatureFields {
   readonly styleIds: readonly string[];
   readonly urlBucket: string;
   readonly customCssHash: string;
+  readonly extVersion?: string;
+  readonly adaptiveFlags?: number;
+}
+
+/**
+ * Compute a compact 4-bit mask of adaptive visual settings so toggling
+ * `customScrollbars`, `customSelection`, `adaptiveContrastBoost`, or
+ * `preserveMedia` invalidates warm `adaptive` fast-cache entries immediately
+ * (always `0` for `curated`/`off`).
+ */
+export function computeAdaptiveCacheFlags(
+  config: Pick<
+    EffectiveSiteConfig,
+    | 'customScrollbars'
+    | 'customSelection'
+    | 'adaptiveContrastBoost'
+    | 'preserveMedia'
+  >,
+  engine: ActiveEngine,
+): number {
+  if (engine !== 'adaptive') {
+    return 0;
+  }
+  return (
+    (config.customScrollbars ? 1 : 0) |
+    (config.customSelection ? 2 : 0) |
+    (config.adaptiveContrastBoost ? 4 : 0) |
+    (config.preserveMedia ? 8 : 0)
+  );
 }
 
 /**
@@ -123,11 +161,17 @@ export function hashCustomCss(css: string | undefined): string {
 export function buildFastCacheSignature(
   fields: FastCacheSignatureFields,
 ): string {
-  return (
+  const base =
     `${fields.enabled ? 1 : 0}|${fields.flavor}|${fields.accent}|` +
     `${fields.oledCrust ? 1 : 0}|${fields.engine}|${fields.styleIds.join(',')}|` +
-    `${fields.urlBucket}|${fields.customCssHash}`
-  );
+    `${fields.urlBucket}|${fields.customCssHash}`;
+  const extVer =
+    fields.extVersion && fields.extVersion !== '0' ? fields.extVersion : '';
+  const flags = fields.adaptiveFlags ?? 0;
+  if (!extVer && flags === 0) {
+    return base;
+  }
+  return `${base}|${extVer}|${flags}`;
 }
 
 function isActiveEngine(value: unknown): value is ActiveEngine {
@@ -139,6 +183,7 @@ function parseEntry(
   expectedHost: string,
   expectedBucket: string,
   now: number,
+  expectedExtVersion?: string,
 ): FastThemeCacheEntry | null {
   if (!raw || raw.length > FAST_CACHE_MAX_BYTES + 4096) {
     return null;
@@ -178,6 +223,22 @@ function parseEntry(
     return null;
   }
 
+  const extVersion =
+    typeof obj.extVersion === 'string' && obj.extVersion.length > 0
+      ? obj.extVersion
+      : undefined;
+  if (
+    expectedExtVersion !== undefined &&
+    (extVersion ?? '0') !== expectedExtVersion
+  ) {
+    return null;
+  }
+
+  const adaptiveFlags =
+    typeof obj.adaptiveFlags === 'number' && Number.isFinite(obj.adaptiveFlags)
+      ? obj.adaptiveFlags
+      : 0;
+
   // Enforce hostname match (protects both synthetic test windows and subdomains)
   if (
     typeof obj.hostname === 'string' &&
@@ -206,6 +267,7 @@ function parseEntry(
 
   return {
     v: 1,
+    ...(extVersion !== undefined ? { extVersion } : {}),
     hostname: typeof obj.hostname === 'string' ? obj.hostname : expectedHost,
     enabled: obj.enabled,
     flavor: obj.flavor,
@@ -217,6 +279,7 @@ function parseEntry(
     styleIds,
     urlBucket: obj.urlBucket,
     customCssHash: obj.customCssHash,
+    ...(adaptiveFlags !== 0 ? { adaptiveFlags } : {}),
     css: obj.css,
     savedAt: obj.savedAt,
   };
@@ -276,6 +339,7 @@ export function readFastThemeCache(
   url: string,
   hostname?: string,
   now = Date.now(),
+  expectedExtVersion?: string,
 ): FastThemeCacheEntry | null {
   const expectedHost = normalizeHostname(hostname || url);
   const expectedBucket = computeUrlBucket(url);
@@ -288,6 +352,7 @@ export function readFastThemeCache(
         expectedHost,
         expectedBucket,
         now,
+        expectedExtVersion,
       );
       if (hit) {
         return hit;
@@ -305,6 +370,7 @@ export function readFastThemeCache(
         expectedHost,
         expectedBucket,
         now,
+        expectedExtVersion,
       );
       if (hit) {
         return hit;

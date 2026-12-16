@@ -65,7 +65,7 @@ export const UPSTREAM_MATCHER_ENTRIES: readonly CompactUpstreamMatcherEntry[] =
     ["devdocs",["devdocs.io"]],
     ["docs.deno.com",["docs.deno.com"]],
     ["docs.rs",["docs.rs","doc.rust-lang.org"]],
-    ["duckduckgo",["duckduckgo.com","duck.ai","start.duckduckgo.com"]],
+    ["duckduckgo",["duckduckgo.com","duck.ai"]],
     ["ecosia",["ecosia.org"]],
     ["elk",["elk.zone"]],
     ["formative",["app.formative.com","goformative.com"]],

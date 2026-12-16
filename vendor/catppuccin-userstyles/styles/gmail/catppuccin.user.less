@@ -1123,21 +1123,22 @@
 
       /* Explicit white HTML newsletter tables/cards stay legible on dark flavors */
       & when not(@flavor = latte) {
-        [bgcolor="#ffffff"],
-        [bgcolor="#FFFFFF"],
-        [bgcolor="#fff"],
-        [bgcolor="#FFF"],
-        [bgcolor="white"],
-        [style*="background-color:#fff"],
-        [style*="background-color: #fff"],
-        [style*="background-color:#FFF"],
-        [style*="background-color: #FFF"],
-        [style*="background-color: white"],
-        [style*="background-color:white"],
-        [style*="background-color: rgb(255, 255, 255)"],
-        [style*="background:#fff"],
-        [style*="background: #fff"],
-        [style*="background: white"] {
+        [bgcolor="#ffffff" i],
+        [bgcolor="#fff" i],
+        [bgcolor="white" i],
+        [style*="background-color:#fff" i],
+        [style*="background-color: #fff" i],
+        [style*="background-color: white" i],
+        [style*="background-color:white" i],
+        [style*="background-color: rgb(255, 255, 255)" i],
+        [style*="background-color:rgb(255,255,255)" i],
+        [style*="background-color: rgb(255,255,255)" i],
+        [style*="background:#fff" i],
+        [style*="background: #fff" i],
+        [style*="background: white" i],
+        [style*="background:white" i],
+        [style*="background: rgb(255, 255, 255)" i],
+        [style*="background:rgb(255,255,255)" i] {
           color: @newsletter-dark-ink;
         }
       }
