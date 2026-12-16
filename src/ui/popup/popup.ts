@@ -213,6 +213,7 @@ async function initPopup(): Promise<void> {
     const siteRuleEnabled = ruleMatch
       ? ruleMatch.rule.enabled && ruleMatch.rule.mode !== 'off'
       : true;
+    const isNonThemeableDoc = Boolean(diagnostics?.nonThemeableDocument);
     const siteActive = hasSite && state.settings.globalEnabled && siteRuleEnabled;
 
     if (!hasSite) {
@@ -252,7 +253,11 @@ async function initPopup(): Promise<void> {
       const iconCount = diagnostics?.fileIconsCount ?? 0;
       const rawMode: EngineMode = ruleMatch ? ruleMatch.rule.mode : 'auto';
 
-      if (!state.settings.globalEnabled) {
+      if (isNonThemeableDoc) {
+        siteStatusText.textContent = 'Not themeable';
+        siteStatusText.title =
+          'Browser media, PDF, and XML documents cannot be themed';
+      } else if (!state.settings.globalEnabled) {
         siteStatusText.textContent = 'Paused globally';
         siteStatusText.title = '';
       } else if (!siteRuleEnabled) {
@@ -333,8 +338,8 @@ async function initPopup(): Promise<void> {
         siteCaveatNote.hidden = true;
       }
 
-      // Show 3-way mode selector only when site theming is active
-      siteModeRow.hidden = !siteActive;
+      // Show 3-way mode selector only when site theming is active on a themeable document
+      siteModeRow.hidden = !siteActive || isNonThemeableDoc;
       const activeMode: Exclude<EngineMode, 'off'> =
         rawMode === 'curated' || rawMode === 'adaptive' ? rawMode : 'auto';
 
@@ -352,19 +357,22 @@ async function initPopup(): Promise<void> {
     const restrictedHost = inExtension && hasSite && isRestrictedWebHost(state.hostname);
     const canReapply =
       hasSite &&
+      !isNonThemeableDoc &&
       state.settings.globalEnabled &&
       !missingPermissions &&
       !restrictedHost;
     reapplyBtn.disabled = !canReapply || reapplyInFlight;
     reapplyBtn.title = !hasSite
       ? 'Unavailable on browser pages'
-      : !state.settings.globalEnabled
-        ? 'Catppuccin is paused globally'
-        : missingPermissions
-          ? 'Grant site access first'
-          : restrictedHost
-            ? 'Browser policy prevents theming this page'
-            : 'Reapply theme to current tab';
+      : isNonThemeableDoc
+        ? 'Unavailable on non-HTML documents'
+        : !state.settings.globalEnabled
+          ? 'Catppuccin is paused globally'
+          : missingPermissions
+            ? 'Grant site access first'
+            : restrictedHost
+              ? 'Browser policy prevents theming this page'
+              : 'Reapply theme to current tab';
 
     // Flavor 4-way segmented control
     autoSystemToggle.checked = state.settings.autoSystemTheme;
@@ -551,6 +559,7 @@ async function initPopup(): Promise<void> {
       reapplyInFlight ||
       !state.hostname ||
       !state.settings.globalEnabled ||
+      state.diagnostics?.nonThemeableDocument ||
       (inExtension &&
         (!state.hostPermissionsGranted || isRestrictedWebHost(state.hostname)))
     ) {

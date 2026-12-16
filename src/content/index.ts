@@ -47,6 +47,7 @@ import { CuratedStyleLoader, type StyleCssRequestParams } from './curated-loader
 import {
   buildEmptyOffDiagnostics,
   buildPageDiagnostics,
+  createNonThemeableDocumentDiagnostics,
   disarmPrepaintIfNonThemeableHtmlWrapper,
   isHtmlThemeableDocument,
   isTopFrame,
@@ -663,6 +664,74 @@ export function createContentController(options?: ContentControllerOptions): Con
   return new ContentThemeController(options);
 }
 
+export interface NonThemeableResponderOptions {
+  readonly onMessageFn?: (handler: ContentMessageHandler) => () => void;
+  readonly isRuntimeAlive?: RuntimeLivenessCheck;
+}
+
+/**
+ * Lightweight passive bootstrap for non-HTML HTTP(S) top-frame documents
+ * (direct images, video/audio, PDFs, XML/RSS/Atom feeds, standalone SVGs).
+ *
+ * Disarms native `prepaint/*.css` on browser-synthesized HTML wrappers (leaving
+ * XML/RSS/Atom/SVG roots untouched) and answers `GET_TAB_DIAGNOSTICS` /
+ * `REAPPLY_THEME` with `nonThemeableDocument: true` using zero observers, zero
+ * style nodes, and zero storage/warm-cache IPC.
+ */
+export function registerNonThemeableDocumentResponder(
+  doc: Document,
+  win: Window,
+  options: NonThemeableResponderOptions = {},
+): () => void {
+  if (win[CONTENT_BOOTSTRAPPED_KEY]) {
+    return () => {
+      // Already bootstrapped in this isolated world.
+    };
+  }
+  win[CONTENT_BOOTSTRAPPED_KEY] = true;
+  disarmPrepaintIfNonThemeableHtmlWrapper(doc);
+
+  const isRuntimeAlive = createRuntimeLivenessGuard(options.isRuntimeAlive);
+  const onMsg = options.onMessageFn ?? onContentRuntimeMessage;
+  let disposed = false;
+  let unsubscribe: (() => void) | null = null;
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    unsubscribe?.();
+    unsubscribe = null;
+  };
+
+  unsubscribe = onMsg((message) => {
+    if (disposed || !isRuntimeAlive()) {
+      dispose();
+      return undefined;
+    }
+    if (
+      message.type === 'GET_TAB_DIAGNOSTICS' ||
+      message.type === 'REAPPLY_THEME'
+    ) {
+      const rawHost =
+        typeof win.location?.hostname === 'string' && win.location.hostname
+          ? win.location.hostname
+          : typeof win.location?.href === 'string'
+            ? win.location.href
+            : '';
+      return {
+        ok: true,
+        diagnostics: createNonThemeableDocumentDiagnostics(rawHost),
+      };
+    }
+    return undefined;
+  });
+
+  return () => {
+    dispose();
+    delete win[CONTENT_BOOTSTRAPPED_KEY];
+  };
+}
+
 // Zero-FOUC Idempotent Top-Level Bootstrap (Guarded for Non-Browser Tests)
 if (
   typeof window !== 'undefined' &&
@@ -673,8 +742,8 @@ if (
 ) {
   const topFrame = isTopFrame(window);
   if (!isHtmlThemeableDocument(document)) {
-    if (topFrame) {
-      disarmPrepaintIfNonThemeableHtmlWrapper(document);
+    if (topFrame && !window[CONTENT_BOOTSTRAPPED_KEY]) {
+      registerNonThemeableDocumentResponder(document, window);
     }
   } else if (
     !window[CONTENT_BOOTSTRAPPED_KEY] &&

@@ -2703,5 +2703,45 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       window.dispatchEvent(pagehideEvt);
       expect(mock.getPermissionListenerCounts()).toEqual({ added: 0, removed: 0 });
     });
+
+    it('renders truthful Not themeable Popup UI, hides #site-mode-row, and disables #reapply-btn on nonThemeableDocument tabs (Round 26 #1)', async () => {
+      mountHtmlDocument(POPUP_HTML);
+      const mock = installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 31, url: 'https://example.com/report.pdf' },
+        diagnostics: {
+          hostname: 'example.com',
+          enabled: false,
+          activeEngine: 'off',
+          adapterId: null,
+          adapterName: null,
+          flavor: 'mocha',
+          accent: 'mauve',
+          injectionMs: 0,
+          styleBytes: 0,
+          adaptiveNodesStyled: 0,
+          nonThemeableDocument: true,
+        },
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const statusText = document.getElementById('site-status-text')!;
+      const modeRow = document.getElementById('site-mode-row') as HTMLElement;
+      const reapplyBtn = document.getElementById('reapply-btn') as HTMLButtonElement;
+
+      expect(statusText.textContent).toBe('Not themeable');
+      expect(statusText.title).toBe('Browser media, PDF, and XML documents cannot be themed');
+      expect(modeRow.hidden).toBe(true);
+      expect(reapplyBtn.disabled).toBe(true);
+      expect(reapplyBtn.title).toBe('Unavailable on non-HTML documents');
+
+      // Even a forced synthetic click MUST be rejected by the click-handler guard (0 REAPPLY_THEME IPC)
+      reapplyBtn.disabled = false;
+      reapplyBtn.click();
+      await flushUi();
+      expect(mock.sentMessages.filter((m) => m.type === 'REAPPLY_THEME')).toHaveLength(0);
+    });
   });
 });

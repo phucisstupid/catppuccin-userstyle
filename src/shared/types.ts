@@ -276,6 +276,7 @@ export interface PageDiagnostics {
   adaptiveNodesStyled: number;
   fileIconsCount?: number;
   fileIconsProvider?: FileExplorerProviderId | 'custom' | null;
+  readonly nonThemeableDocument?: boolean;
 }
 
 // ---------------------------------------------------------------------------

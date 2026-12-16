@@ -26,7 +26,12 @@ import {
 import {
   buildCuratedScrollbarsCss,
 } from '../src/content/curated-loader';
-import { disarmPrepaintIfNonThemeableHtmlWrapper } from '../src/content/diagnostics';
+import {
+  createNonThemeableDocumentDiagnostics,
+  disarmPrepaintIfNonThemeableHtmlWrapper,
+} from '../src/content/diagnostics';
+import { registerNonThemeableDocumentResponder } from '../src/content/index';
+import { CONTENT_BOOTSTRAPPED_KEY } from '../src/content/file-icons-bridge';
 import { WarmCacheWriter } from '../src/content/fast-cache';
 import {
   ADAPTIVE_READY_CALLBACK_KEY,
@@ -3404,5 +3409,140 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
       expect(disarmPrepaintIfNonThemeableHtmlWrapper(doc), `leave ${ct} unmutated`).toBe(false);
       expect(setAttrSpy).not.toHaveBeenCalled();
     }
+  });
+
+  it('registers passive nonThemeableDocument responder with early-documentElement DOMContentLoaded retry, idempotency, and zero-mutation XML/SVG handling (Round 26 #1)', () => {
+    // 1. createNonThemeableDocumentDiagnostics normalizes hostname and marks nonThemeableDocument: true
+    const diag = createNonThemeableDocumentDiagnostics('Example.COM');
+    expect(diag).toMatchObject({
+      hostname: 'example.com',
+      enabled: false,
+      activeEngine: 'off',
+      nonThemeableDocument: true,
+    });
+
+    // 2. Early documentElement === null on synthetic media/PDF wrapper attaches deduplicated one-shot DOMContentLoaded listener
+    const domReadyListeners: Array<() => void> = [];
+    const attrs = new Map<string, string>();
+    const addListenerSpy = vi.fn(
+      (evt: string, fn: EventListenerOrEventListenerObject, _opts?: AddEventListenerOptions) => {
+        if (evt === 'DOMContentLoaded' && typeof fn === 'function') {
+          domReadyListeners.push(fn as () => void);
+        }
+      },
+    );
+    const earlyPdfDoc: {
+      contentType: string;
+      documentElement: {
+        namespaceURI: string;
+        localName: string;
+        getAttribute: (name: string) => string | null;
+        setAttribute: (name: string, val: string) => void;
+      } | null;
+      addEventListener: typeof addListenerSpy;
+    } = {
+      contentType: 'application/pdf',
+      documentElement: null,
+      addEventListener: addListenerSpy,
+    };
+    expect(disarmPrepaintIfNonThemeableHtmlWrapper(earlyPdfDoc as unknown as Document)).toBe(false);
+    // Second call while still null MUST deduplicate via WeakSet (still 1 listener!)
+    expect(disarmPrepaintIfNonThemeableHtmlWrapper(earlyPdfDoc as unknown as Document)).toBe(false);
+    expect(domReadyListeners).toHaveLength(1);
+
+    // Once browser constructs <html> wrapper and fires DOMContentLoaded -> stamps data-ctp-disabled="1"!
+    earlyPdfDoc.documentElement = {
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      localName: 'html',
+      getAttribute: (name: string) => attrs.get(name) ?? null,
+      setAttribute: (name: string, val: string) => {
+        attrs.set(name, val);
+      },
+    };
+    domReadyListeners[0]!();
+    expect(attrs.get(ROOT_ATTR_DISABLED)).toBe('1');
+
+    // Early null XML/SVG document attaches 0 listeners and mutates nothing
+    const xmlListenerSpy = vi.fn();
+    const earlySvgDoc = {
+      contentType: 'image/svg+xml',
+      documentElement: null,
+      addEventListener: xmlListenerSpy,
+    } as unknown as Document;
+    expect(disarmPrepaintIfNonThemeableHtmlWrapper(earlySvgDoc)).toBe(false);
+    expect(xmlListenerSpy).not.toHaveBeenCalled();
+
+    // 3. registerNonThemeableDocumentResponder sets CONTENT_BOOTSTRAPPED_KEY, disarms HTML wrappers,
+    //    leaves SVG/XML untouched, responds cleanly to GET_TAB_DIAGNOSTICS & REAPPLY_THEME, and is idempotent!
+    const svgAttrs = new Map<string, string>();
+    const svgSetAttrSpy = vi.fn((k: string, v: string) => svgAttrs.set(k, v));
+    const svgDoc = {
+      contentType: 'image/svg+xml',
+      documentElement: {
+        namespaceURI: 'http://www.w3.org/2000/svg',
+        localName: 'svg',
+        getAttribute: (k: string) => svgAttrs.get(k) ?? null,
+        setAttribute: svgSetAttrSpy,
+      },
+      addEventListener: vi.fn(),
+    } as unknown as Document;
+    const fakeWin = {
+      location: { hostname: 'CDN.Example.ORG', href: 'https://CDN.Example.ORG/logo.svg' },
+    } as unknown as Window & { [CONTENT_BOOTSTRAPPED_KEY]?: boolean };
+
+    const registeredHandlers: Array<(msg: { type: string }) => unknown> = [];
+    const unsubSpy = vi.fn();
+    const onMessageSpy = vi.fn((handler: (msg: { type: string }) => unknown) => {
+      registeredHandlers.push(handler);
+      return unsubSpy;
+    });
+
+    const dispose1 = registerNonThemeableDocumentResponder(svgDoc, fakeWin, {
+      onMessageFn: onMessageSpy as unknown as NonNullable<
+        Parameters<typeof registerNonThemeableDocumentResponder>[2]
+      >['onMessageFn'],
+      isRuntimeAlive: () => true,
+    });
+    expect(fakeWin[CONTENT_BOOTSTRAPPED_KEY]).toBe(true);
+    expect(svgSetAttrSpy).not.toHaveBeenCalled();
+    expect(onMessageSpy).toHaveBeenCalledTimes(1);
+
+    // Repeat invocation is idempotent (does NOT register a second listener)
+    const dispose2 = registerNonThemeableDocumentResponder(svgDoc, fakeWin, {
+      onMessageFn: onMessageSpy as unknown as NonNullable<
+        Parameters<typeof registerNonThemeableDocumentResponder>[2]
+      >['onMessageFn'],
+      isRuntimeAlive: () => true,
+    });
+    expect(onMessageSpy).toHaveBeenCalledTimes(1);
+    dispose2();
+    expect(unsubSpy).not.toHaveBeenCalled();
+
+    // Responds passively to GET_TAB_DIAGNOSTICS and REAPPLY_THEME with nonThemeableDocument: true
+    expect(registeredHandlers).toHaveLength(1);
+    const responder = registeredHandlers[0]!;
+    expect(responder({ type: 'GET_TAB_DIAGNOSTICS' })).toEqual({
+      ok: true,
+      diagnostics: expect.objectContaining({
+        hostname: 'cdn.example.org',
+        enabled: false,
+        activeEngine: 'off',
+        nonThemeableDocument: true,
+      }),
+    });
+    expect(responder({ type: 'REAPPLY_THEME' })).toEqual({
+      ok: true,
+      diagnostics: expect.objectContaining({
+        hostname: 'cdn.example.org',
+        enabled: false,
+        activeEngine: 'off',
+        nonThemeableDocument: true,
+      }),
+    });
+    expect(responder({ type: 'URL_CHANGED' })).toBeUndefined();
+
+    dispose1();
+    expect(unsubSpy).toHaveBeenCalledTimes(1);
+    expect(fakeWin[CONTENT_BOOTSTRAPPED_KEY]).toBeUndefined();
   });
 });

@@ -137,6 +137,15 @@ export function buildEmptyOffDiagnostics(hostname: string): PageDiagnostics {
   };
 }
 
+export function createNonThemeableDocumentDiagnostics(
+  hostname: string,
+): PageDiagnostics {
+  return {
+    ...buildEmptyOffDiagnostics(normalizeHostname(hostname)),
+    nonThemeableDocument: true,
+  };
+}
+
 export function buildPageDiagnostics(params: {
   readonly hostname: string;
   readonly currentConfig: EffectiveSiteConfig | null;
@@ -223,6 +232,33 @@ const NON_THEMEABLE_CONTENT_TYPES: ReadonlySet<string> = new Set([
   'application/atom+xml',
 ]);
 
+const pendingPrepaintDisarmDocs = new WeakSet<Document>();
+
+function isXmlDocumentInstance(doc: Document): boolean {
+  if (typeof XMLDocument !== 'undefined' && doc instanceof XMLDocument) {
+    return true;
+  }
+  const viewXmlDoc = (
+    doc.defaultView as { XMLDocument?: typeof XMLDocument } | null
+  )?.XMLDocument;
+  return typeof viewXmlDoc === 'function' && doc instanceof viewXmlDoc;
+}
+
+function applyDisabledAttrIfHtmlWrapperRoot(doc: Document): boolean {
+  const root = doc.documentElement;
+  if (
+    !root ||
+    root.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
+    root.localName !== 'html'
+  ) {
+    return false;
+  }
+  if (root.getAttribute(ROOT_ATTR_DISABLED) !== '1') {
+    root.setAttribute(ROOT_ATTR_DISABLED, '1');
+  }
+  return true;
+}
+
 /**
  * Guard against non-HTML HTTP(S) documents (XML/RSS/Atom feeds, standalone SVGs,
  * media viewer documents, PDFs) so we never mutate non-HTML roots or falsely
@@ -232,11 +268,7 @@ const NON_THEMEABLE_CONTENT_TYPES: ReadonlySet<string> = new Set([
 export function isHtmlThemeableDocument(doc: Document): boolean {
   const ct =
     typeof doc.contentType === 'string' ? doc.contentType.toLowerCase() : '';
-  if (
-    typeof XMLDocument !== 'undefined' &&
-    doc instanceof XMLDocument &&
-    ct !== 'application/xhtml+xml'
-  ) {
+  if (isXmlDocumentInstance(doc) && ct !== 'application/xhtml+xml') {
     return false;
   }
   if (
@@ -264,28 +296,42 @@ export function isHtmlThemeableDocument(doc: Document): boolean {
  * Disarm native `prepaint/*.css` on browser-synthesized HTML wrapper documents
  * for standalone media/PDF viewers (`image/*`, `video/*`, `audio/*`,
  * `application/pdf`) while leaving XML/RSS/Atom/SVG roots 100% unmutated.
+ *
+ * When invoked at early `document_start` before a synthetic media/PDF wrapper
+ * constructs `<html>`, registers a one-shot `DOMContentLoaded` retry to disarm
+ * once the root mounts.
  */
 export function disarmPrepaintIfNonThemeableHtmlWrapper(
   doc: Document,
 ): boolean {
-  if (isHtmlThemeableDocument(doc)) {
+  if (isHtmlThemeableDocument(doc) || isXmlDocumentInstance(doc)) {
     return false;
   }
-  if (typeof XMLDocument !== 'undefined' && doc instanceof XMLDocument) {
+  const ct =
+    typeof doc.contentType === 'string' ? doc.contentType.toLowerCase() : '';
+  if (ct === 'application/xml' || ct === 'text/xml' || ct.endsWith('+xml')) {
     return false;
   }
-  const root = doc.documentElement;
-  if (
-    !root ||
-    root.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
-    root.localName !== 'html'
-  ) {
+  if (!doc.documentElement) {
+    if (
+      !pendingPrepaintDisarmDocs.has(doc) &&
+      typeof doc.addEventListener === 'function'
+    ) {
+      pendingPrepaintDisarmDocs.add(doc);
+      doc.addEventListener(
+        'DOMContentLoaded',
+        () => {
+          pendingPrepaintDisarmDocs.delete(doc);
+          if (!isHtmlThemeableDocument(doc) && !isXmlDocumentInstance(doc)) {
+            applyDisabledAttrIfHtmlWrapperRoot(doc);
+          }
+        },
+        { once: true },
+      );
+    }
     return false;
   }
-  if (root.getAttribute(ROOT_ATTR_DISABLED) !== '1') {
-    root.setAttribute(ROOT_ATTR_DISABLED, '1');
-  }
-  return true;
+  return applyDisabledAttrIfHtmlWrapperRoot(doc);
 }
 
 export function isThemeableBrowserDocument(
