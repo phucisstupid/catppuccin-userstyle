@@ -4011,4 +4011,77 @@ describe('background runtime message routing', () => {
       (globalThis as Record<string, unknown>).chrome = prevChrome;
     }
   });
+
+  it('keeps computeTabTitle() as Inactive (never Disabled) after receiving activeEngine=off diagnostics on enabled-but-unadapted tabs (Round 25 #2)', () => {
+    const offExampleDiag = {
+      hostname: 'example.com',
+      enabled: false,
+      activeEngine: 'off' as const,
+      adapterId: null,
+      adapterName: null,
+      flavor: 'mocha' as const,
+      accent: 'mauve' as const,
+      injectionMs: 0.2,
+      styleBytes: 0,
+      adaptiveNodesStyled: 0,
+    };
+
+    // 1. Site enabled + adaptiveFallback: false -> Inactive both before AND after diagnostics
+    const adaptiveOffSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: false,
+    };
+    expect(computeTabTitle(adaptiveOffSettings, 'https://example.com/page', null)).toBe(
+      'Catppuccin Web Theme — Inactive on example.com',
+    );
+    expect(computeTabTitle(adaptiveOffSettings, 'https://example.com/page', offExampleDiag)).toBe(
+      'Catppuccin Web Theme — Inactive on example.com',
+    );
+
+    // 2. Site enabled + mode: 'curated' on unadapted site -> Inactive both before AND after diagnostics
+    const curatedOnlySiteSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      siteRules: {
+        'example.com': createDefaultSiteRule('example.com', { enabled: true, mode: 'curated' }),
+      },
+    };
+    expect(computeTabTitle(curatedOnlySiteSettings, 'https://example.com/page', null)).toBe(
+      'Catppuccin Web Theme — Inactive on example.com',
+    );
+    expect(computeTabTitle(curatedOnlySiteSettings, 'https://example.com/page', offExampleDiag)).toBe(
+      'Catppuccin Web Theme — Inactive on example.com',
+    );
+
+    // 3. Disabled curated adapter + adaptiveFallback: false -> Inactive both before AND after diagnostics
+    const disabledGhSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: false,
+      disabledAdapters: ['github'],
+    };
+    const offGhDiag = { ...offExampleDiag, hostname: 'github.com' };
+    expect(computeTabTitle(disabledGhSettings, 'https://github.com/org/repo', null)).toBe(
+      'Catppuccin Web Theme — Inactive on github.com',
+    );
+    expect(computeTabTitle(disabledGhSettings, 'https://github.com/org/repo', offGhDiag)).toBe(
+      'Catppuccin Web Theme — Inactive on github.com',
+    );
+
+    // 4. Actually disabled site rule -> Disabled; globally paused -> Paused
+    const disabledSiteSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      siteRules: {
+        'example.com': createDefaultSiteRule('example.com', { enabled: false, mode: 'off' }),
+      },
+    };
+    expect(computeTabTitle(disabledSiteSettings, 'https://example.com/page', offExampleDiag)).toBe(
+      'Catppuccin Web Theme — Disabled on example.com',
+    );
+    const globalOffSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      globalEnabled: false,
+    };
+    expect(computeTabTitle(globalOffSettings, 'https://example.com/page', offExampleDiag)).toBe(
+      'Catppuccin Web Theme — Disabled globally',
+    );
+  });
 });

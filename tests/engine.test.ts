@@ -26,6 +26,7 @@ import {
 import {
   buildCuratedScrollbarsCss,
 } from '../src/content/curated-loader';
+import { disarmPrepaintIfNonThemeableHtmlWrapper } from '../src/content/diagnostics';
 import { WarmCacheWriter } from '../src/content/fast-cache';
 import {
   ADAPTIVE_READY_CALLBACK_KEY,
@@ -3352,6 +3353,56 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
       setTimeoutSpy.mockRestore();
       clearTimeoutSpy.mockRestore();
       nowSpy.mockRestore();
+    }
+  });
+
+  it('disarms prepaint/*.css via data-ctp-disabled="1" on browser-synthesized media/PDF HTML wrappers while leaving text/html and XML/RSS/Atom/SVG roots unmutated (Round 25 #1)', () => {
+    const makeTrackedDoc = (
+      contentType: string,
+      namespaceURI: string,
+      localName: string,
+    ): { doc: Document; attrs: Map<string, string>; setAttrSpy: ReturnType<typeof vi.fn> } => {
+      const attrs = new Map<string, string>();
+      const setAttrSpy = vi.fn((name: string, val: string) => {
+        attrs.set(name, val);
+      });
+      const root = {
+        namespaceURI,
+        localName,
+        getAttribute: (name: string) => attrs.get(name) ?? null,
+        setAttribute: setAttrSpy,
+      };
+      return {
+        doc: { contentType, documentElement: root } as unknown as Document,
+        attrs,
+        setAttrSpy,
+      };
+    };
+
+    // 1. Standalone browser media & PDF HTML wrappers -> MUST stamp data-ctp-disabled="1" and return true
+    for (const ct of ['image/png', 'video/mp4', 'audio/mpeg', 'application/pdf']) {
+      const { doc, attrs, setAttrSpy } = makeTrackedDoc(ct, 'http://www.w3.org/1999/xhtml', 'html');
+      expect(disarmPrepaintIfNonThemeableHtmlWrapper(doc), `disarm ${ct}`).toBe(true);
+      expect(attrs.get(ROOT_ATTR_DISABLED)).toBe('1');
+      expect(setAttrSpy).toHaveBeenCalledTimes(1);
+    }
+
+    // 2. Normal text/html -> returns false, zero mutation
+    const normalHtml = makeTrackedDoc('text/html', 'http://www.w3.org/1999/xhtml', 'html');
+    expect(disarmPrepaintIfNonThemeableHtmlWrapper(normalHtml.doc)).toBe(false);
+    expect(normalHtml.setAttrSpy).not.toHaveBeenCalled();
+
+    // 3. XML / RSS / Atom / SVG roots -> returns false, 100% unmutated!
+    const xmlCases: ReadonlyArray<readonly [string, string, string]> = [
+      ['image/svg+xml', 'http://www.w3.org/2000/svg', 'svg'],
+      ['application/atom+xml', 'http://www.w3.org/2005/Atom', 'feed'],
+      ['application/rss+xml', '', 'rss'],
+      ['application/xml', '', 'root'],
+    ];
+    for (const [ct, ns, localName] of xmlCases) {
+      const { doc, setAttrSpy } = makeTrackedDoc(ct, ns, localName);
+      expect(disarmPrepaintIfNonThemeableHtmlWrapper(doc), `leave ${ct} unmutated`).toBe(false);
+      expect(setAttrSpy).not.toHaveBeenCalled();
     }
   });
 });

@@ -139,6 +139,7 @@ interface RawPermissionsApi {
     cb?: (granted: boolean) => void,
   ): Promise<boolean> | void;
   onAdded?: RawEvent<(permissions: PermissionsDetails) => void>;
+  onRemoved?: RawEvent<(permissions: PermissionsDetails) => void>;
 }
 
 interface RawEvent<T extends (...args: never[]) => unknown> {
@@ -575,6 +576,22 @@ export function onPermissionsAdded(
   listener: (permissions: PermissionsDetails) => void,
 ): () => void {
   const event = getRawApi()?.permissions?.onAdded;
+  if (!event) {
+    return () => {};
+  }
+  event.addListener(listener);
+  return () => {
+    event.removeListener(listener);
+  };
+}
+
+/**
+ * Subscribe to runtime permission revocations (e.g. Firefox MV3 `about:addons`).
+ */
+export function onPermissionsRemoved(
+  listener: (permissions: PermissionsDetails) => void,
+): () => void {
+  const event = getRawApi()?.permissions?.onRemoved;
   if (!event) {
     return () => {};
   }

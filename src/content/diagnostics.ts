@@ -19,6 +19,7 @@ import type {
   PageDiagnostics,
 } from '../shared/types';
 import type { FileIconsRuntimeBridge } from './file-icons-bridge';
+import { ROOT_ATTR_DISABLED } from './injector';
 
 export interface EngineResolution {
   readonly activeEngine: ActiveEngine;
@@ -255,6 +256,34 @@ export function isHtmlThemeableDocument(doc: Document): boolean {
     ns !== 'http://www.w3.org/1999/xhtml'
   ) {
     return false;
+  }
+  return true;
+}
+
+/**
+ * Disarm native `prepaint/*.css` on browser-synthesized HTML wrapper documents
+ * for standalone media/PDF viewers (`image/*`, `video/*`, `audio/*`,
+ * `application/pdf`) while leaving XML/RSS/Atom/SVG roots 100% unmutated.
+ */
+export function disarmPrepaintIfNonThemeableHtmlWrapper(
+  doc: Document,
+): boolean {
+  if (isHtmlThemeableDocument(doc)) {
+    return false;
+  }
+  if (typeof XMLDocument !== 'undefined' && doc instanceof XMLDocument) {
+    return false;
+  }
+  const root = doc.documentElement;
+  if (
+    !root ||
+    root.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
+    root.localName !== 'html'
+  ) {
+    return false;
+  }
+  if (root.getAttribute(ROOT_ATTR_DISABLED) !== '1') {
+    root.setAttribute(ROOT_ATTR_DISABLED, '1');
   }
   return true;
 }

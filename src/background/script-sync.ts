@@ -651,19 +651,18 @@ export function computeTabTitle(
   }
 
   const effective = resolveEffectiveConfig(settings, hostname, true);
-  const effectiveEnabled = diagnostics ? diagnostics.enabled : effective.enabled;
-  if (!effectiveEnabled) {
+  if (!effective.enabled) {
     return `Catppuccin Web Theme — Disabled on ${hostname}`;
   }
 
-  if (
-    !diagnostics &&
-    (effective.mode === 'curated' ||
-      (effective.mode === 'auto' && !effective.adaptiveFallback)) &&
-    url &&
-    findMatchingStyleIdsForUrl(url, effective.disabledAdapters).styleIds
-      .length === 0
-  ) {
+  const isInactiveOnSite = diagnostics
+    ? !diagnostics.enabled || diagnostics.activeEngine === 'off'
+    : (effective.mode === 'curated' ||
+        (effective.mode === 'auto' && !effective.adaptiveFallback)) &&
+      Boolean(url) &&
+      findMatchingStyleIdsForUrl(url!, effective.disabledAdapters).styleIds
+        .length === 0;
+  if (isInactiveOnSite) {
     return `Catppuccin Web Theme — Inactive on ${hostname}`;
   }
 

@@ -47,7 +47,8 @@ import { CuratedStyleLoader, type StyleCssRequestParams } from './curated-loader
 import {
   buildEmptyOffDiagnostics,
   buildPageDiagnostics,
-  isThemeableBrowserDocument,
+  disarmPrepaintIfNonThemeableHtmlWrapper,
+  isHtmlThemeableDocument,
   isTopFrame,
   nowMs,
   resolveControllerHostname,
@@ -663,9 +664,22 @@ export function createContentController(options?: ContentControllerOptions): Con
 }
 
 // Zero-FOUC Idempotent Top-Level Bootstrap (Guarded for Non-Browser Tests)
-if (isThemeableBrowserDocument() && isExtensionContext()) {
+if (
+  typeof window !== 'undefined' &&
+  typeof document !== 'undefined' &&
+  typeof location !== 'undefined' &&
+  (location.protocol === 'http:' || location.protocol === 'https:') &&
+  isExtensionContext()
+) {
   const topFrame = isTopFrame(window);
-  if (!window[CONTENT_BOOTSTRAPPED_KEY] && shouldBootstrapFrame(location.href, topFrame)) {
+  if (!isHtmlThemeableDocument(document)) {
+    if (topFrame) {
+      disarmPrepaintIfNonThemeableHtmlWrapper(document);
+    }
+  } else if (
+    !window[CONTENT_BOOTSTRAPPED_KEY] &&
+    shouldBootstrapFrame(location.href, topFrame)
+  ) {
     window[CONTENT_BOOTSTRAPPED_KEY] = true;
     const controller = createContentController({ isTopFrame: topFrame });
     if (topFrame) {

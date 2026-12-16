@@ -12,6 +12,8 @@
 import {
   hasHostPermissions,
   isExtensionContext,
+  onPermissionsAdded,
+  onPermissionsRemoved,
   requestHostPermissions,
   storageLocal,
 } from '../../shared/browser-api';
@@ -43,10 +45,9 @@ async function initOptions(): Promise<void> {
   const optionsRoot =
     document.getElementById('options-root') ??
     document.querySelector<HTMLElement>('.settings-shell');
-  const store = createOptionsStore(
-    inExtension,
-    () => (optionsRoot ? optionsRoot.isConnected : document.body.isConnected),
-  );
+  const isMounted = (): boolean =>
+    optionsRoot ? optionsRoot.isConnected : document.body.isConnected;
+  const store = createOptionsStore(inExtension, isMounted);
   const { state } = store;
 
   // Navigation & host-permission banner
@@ -153,7 +154,40 @@ async function initOptions(): Promise<void> {
     }
   });
 
-  // Firefox MV3 optional host-permissions banner
+  // Firefox MV3 optional host-permissions banner (live-synced across Popup & about:addons)
+  let permSyncSeq = 0;
+
+  async function refreshHostPermissionBanner(): Promise<void> {
+    if (!inExtension || !permissionBanner || !isMounted()) {
+      return;
+    }
+    const seq = ++permSyncSeq;
+    const granted = await hasHostPermissions();
+    if (seq !== permSyncSeq || !isMounted()) {
+      return;
+    }
+    permissionBanner.hidden = granted;
+  }
+
+  let unsubscribePermAdded: (() => void) | null = null;
+  let unsubscribePermRemoved: (() => void) | null = null;
+
+  function unsubscribePermissionListeners(): void {
+    unsubscribePermAdded?.();
+    unsubscribePermAdded = null;
+    unsubscribePermRemoved?.();
+    unsubscribePermRemoved = null;
+  }
+
+  if (inExtension && permissionBanner) {
+    unsubscribePermAdded = onPermissionsAdded(() => {
+      void refreshHostPermissionBanner();
+    });
+    unsubscribePermRemoved = onPermissionsRemoved(() => {
+      void refreshHostPermissionBanner();
+    });
+  }
+
   if (permissionBanner && grantPermissionBtn) {
     grantPermissionBtn.addEventListener('click', () => {
       // Invoke requestHostPermissions() synchronously in the user gesture handler.
@@ -161,6 +195,7 @@ async function initOptions(): Promise<void> {
       grantPermissionBtn.disabled = true;
       void requestPromise
         .then(async (granted) => {
+          ++permSyncSeq;
           permissionBanner.hidden = granted;
           if (granted) {
             const reapplyRes = await requestReapplyTheme();
@@ -180,13 +215,19 @@ async function initOptions(): Promise<void> {
     });
   }
 
-  // Flush any pending debounced keyboard-navigation commit before tab/page closes
-  window.addEventListener('pagehide', () => {
+  // Flush any pending debounced keyboard-navigation commit before tab/page closes,
+  // clean up runtime permission listeners on unload, and refresh permissions on focus.
+  window.addEventListener('pagehide', (event) => {
     store.flushPendingPatch();
+    if (!(event as PageTransitionEvent).persisted) {
+      unsubscribePermissionListeners();
+    }
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       store.flushPendingPatch();
+    } else if (document.visibilityState === 'visible') {
+      void refreshHostPermissionBanner();
     }
   });
 
@@ -227,6 +268,7 @@ async function initOptions(): Promise<void> {
       });
 
     try {
+      const initPermSeq = ++permSyncSeq;
       const [settingsRes, permissionsGranted] = await Promise.all([
         requestSettings(),
         hasHostPermissions(),
@@ -238,7 +280,7 @@ async function initOptions(): Promise<void> {
         ? settingsRes.settings
         : await loadSettings();
 
-      if (permissionBanner) {
+      if (permissionBanner && initPermSeq === permSyncSeq) {
         permissionBanner.hidden = permissionsGranted;
       }
 

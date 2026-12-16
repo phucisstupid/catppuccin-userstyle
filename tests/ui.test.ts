@@ -99,6 +99,10 @@ interface MockChromeHandle {
   pendingUpdates: PendingUpdate[];
   getCurrentSettings: () => ExtensionSettings;
   fireExternalSettingsChange: (next: ExtensionSettings) => void;
+  setHostPermissionsGranted: (granted: boolean) => void;
+  firePermissionsAdded: () => void;
+  firePermissionsRemoved: () => void;
+  getPermissionListenerCounts: () => { added: number; removed: number };
   resolveSettingsNow?: () => void;
   resolveDiagnosticsNow?: () => void;
   resolveReapplyNow?: () => void;
@@ -124,6 +128,8 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
   const storageChangeListeners: Array<
     (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, area: string) => void
   > = [];
+  const permissionsAddedListeners = new Set<(perms: { origins?: string[] }) => void>();
+  const permissionsRemovedListeners = new Set<(perms: { origins?: string[] }) => void>();
   const openOptionsPageSpy = vi.fn(async () => {});
   const permissionsRequestSpy = vi.fn(async () => {
     const granted = cfg.grantHostPermissionsResult ?? true;
@@ -144,6 +150,23 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
         fn({ catppuccin_settings: { oldValue, newValue: cloneSettings(currentSettings) } }, 'local');
       }
     },
+    setHostPermissionsGranted: (granted: boolean) => {
+      hostPermsGranted = granted;
+    },
+    firePermissionsAdded: () => {
+      for (const fn of permissionsAddedListeners) {
+        fn({ origins: ['http://*/*', 'https://*/*'] });
+      }
+    },
+    firePermissionsRemoved: () => {
+      for (const fn of permissionsRemovedListeners) {
+        fn({ origins: ['http://*/*', 'https://*/*'] });
+      }
+    },
+    getPermissionListenerCounts: () => ({
+      added: permissionsAddedListeners.size,
+      removed: permissionsRemovedListeners.size,
+    }),
   };
 
   const mockChrome = {
@@ -370,6 +393,22 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
     permissions: {
       contains: vi.fn(async () => hostPermsGranted),
       request: permissionsRequestSpy,
+      onAdded: {
+        addListener: vi.fn((fn: (perms: { origins?: string[] }) => void) => {
+          permissionsAddedListeners.add(fn);
+        }),
+        removeListener: vi.fn((fn: (perms: { origins?: string[] }) => void) => {
+          permissionsAddedListeners.delete(fn);
+        }),
+      },
+      onRemoved: {
+        addListener: vi.fn((fn: (perms: { origins?: string[] }) => void) => {
+          permissionsRemovedListeners.add(fn);
+        }),
+        removeListener: vi.fn((fn: (perms: { origins?: string[] }) => void) => {
+          permissionsRemovedListeners.delete(fn);
+        }),
+      },
     },
     ...(cfg.commandShortcut !== undefined
       ? {
@@ -2620,6 +2659,49 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       expect(toggle3.checked).toBe(false);
       expect(status3.textContent).toBe('Disabled');
       expect(status3.title).toBe('');
+    });
+
+    it('synchronizes Options #host-permission-banner live on external permissions.onAdded/onRemoved and visibilitychange, and unsubscribes on pagehide (Round 25 #3)', async () => {
+      mountHtmlDocument(OPTIONS_HTML);
+      const mock = installMockChrome({
+        settings: createDefaultSettings(),
+        hasHostPermissions: false,
+      });
+      await import('../src/ui/options/options');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const banner = document.getElementById('host-permission-banner') as HTMLElement;
+      expect(banner.hidden).toBe(false);
+      expect(mock.getPermissionListenerCounts()).toEqual({ added: 1, removed: 1 });
+
+      // 1. External grant via Popup or about:addons -> permissions.onAdded hides banner
+      mock.setHostPermissionsGranted(true);
+      mock.firePermissionsAdded();
+      await flushUi();
+      expect(banner.hidden).toBe(true);
+
+      // 2. External revocation via about:addons -> permissions.onRemoved re-shows banner
+      mock.setHostPermissionsGranted(false);
+      mock.firePermissionsRemoved();
+      await flushUi();
+      expect(banner.hidden).toBe(false);
+
+      // 3. Tab returns to visible after external grant -> visibilitychange re-syncs banner hidden
+      mock.setHostPermissionsGranted(true);
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushUi();
+      expect(banner.hidden).toBe(true);
+
+      // 4. Non-persisted pagehide unsubscribes both permission listeners cleanly
+      const pagehideEvt = new Event('pagehide');
+      Object.defineProperty(pagehideEvt, 'persisted', { configurable: true, value: false });
+      window.dispatchEvent(pagehideEvt);
+      expect(mock.getPermissionListenerCounts()).toEqual({ added: 0, removed: 0 });
     });
   });
 });
