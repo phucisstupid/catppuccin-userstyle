@@ -638,6 +638,20 @@ export class AdaptiveHarmonizer {
    */
   private rescanDocumentInPlace(): void {
     this.cancelScheduledSlice();
+    if (this.mutationDebounceTimer !== null) {
+      this.win.clearTimeout(this.mutationDebounceTimer);
+      this.mutationDebounceTimer = null;
+    }
+    // Preserve pending class/style resamples waiting out cooldown or queued in
+    // deferredCandidates/pendingMutations/walkEls/queue (keeping `dirtyStyleResample`
+    // intact also preserves ancestor-deduplicated descendants!) so the upcoming
+    // in-place body rescan strips and freshly samples them instead of reusing
+    // pre-mutation `originalSamples`.
+    for (const el of this.throttledResamples.keys()) {
+      if (el.isConnected) {
+        this.dirtyStyleResample.add(el);
+      }
+    }
     this.cancelThrottledResamples();
     if (this.shadowRoots.size > 0) {
       this.pruneDisconnectedShadowRoots();
@@ -647,11 +661,13 @@ export class AdaptiveHarmonizer {
       if (c.strippedInPhase2 && c.alreadyTagged) {
         this.nodesStyled = Math.max(0, this.nodesStyled - 1);
       }
+      if (c.needsResample && c.el.isConnected) {
+        this.dirtyStyleResample.add(c.el);
+      }
     }
     this.scanGeneration++;
     this.deferredHidden = new WeakSet<Element>();
     this.hiddenContainers = new WeakSet<Element>();
-    this.dirtyStyleResample = new WeakSet<Element>();
     this.lastResampleAt = new WeakMap<Element, number>();
     this.resolvedBgCache = new WeakMap<Element, RgbTuple>();
     this.walkEls = [];

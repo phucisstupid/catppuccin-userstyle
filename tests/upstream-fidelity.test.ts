@@ -44,6 +44,7 @@ interface LessFileLoadResult {
 interface LessFileManagerInstance {
   supports(filename: string): boolean;
   supportsSync(): boolean;
+  loadFileSync(filename: string): LessFileLoadResult;
   loadFile(filename: string): Promise<LessFileLoadResult>;
 }
 
@@ -56,6 +57,7 @@ interface LessModule {
       filename?: string;
       globalVars?: Record<string, string | number>;
       compress?: boolean;
+      syncImport?: boolean;
     },
   ): Promise<{ css: string }>;
 }
@@ -75,17 +77,35 @@ const require = createRequire(import.meta.url);
 const less = require('less') as LessModule;
 const usercssMeta = require('usercss-meta') as UsercssMetaModule;
 
+const libFileSyncCache = new Map<string, string>();
+const externalCssCache = new Map<string, string>();
+const upstreamSourceCache = new Map<
+  string,
+  {
+    readonly lessPath: string;
+    readonly lessRaw: string;
+    readonly defaultVars: Record<string, string | number>;
+  }
+>();
+
 class TestLocalLibFileManager extends less.FileManager {
   override supports(filename: string): boolean {
     return filename.startsWith(LIB_URL_PREFIX);
   }
   override supportsSync(): boolean {
-    return false;
+    return true;
+  }
+  override loadFileSync(filename: string): LessFileLoadResult {
+    const localPath = path.join(VENDOR_LIB_DIR, filename.slice(LIB_URL_PREFIX.length));
+    let contents = libFileSyncCache.get(localPath);
+    if (contents === undefined) {
+      contents = fs.readFileSync(localPath, 'utf8');
+      libFileSyncCache.set(localPath, contents);
+    }
+    return { contents, filename: localPath };
   }
   override async loadFile(filename: string): Promise<LessFileLoadResult> {
-    const localPath = path.join(VENDOR_LIB_DIR, filename.slice(LIB_URL_PREFIX.length));
-    const contents = await fs.promises.readFile(localPath, 'utf8');
-    return { contents, filename: localPath };
+    return this.loadFileSync(filename);
   }
 }
 
@@ -261,11 +281,16 @@ function unwrapAndNormalizeLessCss(
     const inlined = sec.css.replace(
       /@import\s+(?:url\(\s*)?(["'])(https?:\/\/[^"']+)\1\s*\)?\s*;/gi,
       (_m, _q, url: string) => {
-        const localRel = externalIndex[url];
-        if (!localRel) throw new Error(`Missing vendored external CSS for ${url}`);
-        return minifyExternalCss(
-          fs.readFileSync(path.join(VENDOR_EXT_DIR, localRel), 'utf8'),
-        );
+        let cached = externalCssCache.get(url);
+        if (cached === undefined) {
+          const localRel = externalIndex[url];
+          if (!localRel) throw new Error(`Missing vendored external CSS for ${url}`);
+          cached = minifyExternalCss(
+            fs.readFileSync(path.join(VENDOR_EXT_DIR, localRel), 'utf8'),
+          );
+          externalCssCache.set(url, cached);
+        }
+        return cached;
       },
     );
 
@@ -317,6 +342,26 @@ function unwrapAndNormalizeLessCss(
   });
 }
 
+function getUpstreamSource(slug: string): {
+  readonly lessPath: string;
+  readonly lessRaw: string;
+  readonly defaultVars: Record<string, string | number>;
+} {
+  let cached = upstreamSourceCache.get(slug);
+  if (cached === undefined) {
+    const lessPath = path.join(VENDOR_STYLES_DIR, slug, 'catppuccin.user.less');
+    const lessRaw = fs.readFileSync(lessPath, 'utf8').replaceAll('\r\n', '\n');
+    const { metadata } = usercssMeta.parse(lessRaw, { allowErrors: true });
+    const defaultVars: Record<string, string | number> = {};
+    for (const [k, v] of Object.entries(metadata.vars ?? {})) {
+      defaultVars[k] = v.default;
+    }
+    cached = { lessPath, lessRaw, defaultVars };
+    upstreamSourceCache.set(slug, cached);
+  }
+  return cached;
+}
+
 async function compileFreshUpstream(
   slug: string,
   flavor: FlavorId,
@@ -324,13 +369,7 @@ async function compileFreshUpstream(
   url: string,
   hostname: string,
 ): Promise<string> {
-  const lessPath = path.join(VENDOR_STYLES_DIR, slug, 'catppuccin.user.less');
-  const lessRaw = fs.readFileSync(lessPath, 'utf8').replaceAll('\r\n', '\n');
-  const { metadata } = usercssMeta.parse(lessRaw, { allowErrors: true });
-  const defaultVars: Record<string, string | number> = {};
-  for (const [k, v] of Object.entries(metadata.vars ?? {})) {
-    defaultVars[k] = v.default;
-  }
+  const { lessPath, lessRaw, defaultVars } = getUpstreamSource(slug);
 
   const out = await less.render(lessRaw, {
     filename: lessPath,
@@ -341,6 +380,7 @@ async function compileFreshUpstream(
       accentColor: accent,
     },
     compress: true,
+    syncImport: true,
   });
 
   const sections = unwrapAndNormalizeLessCss(out.css);
@@ -752,8 +792,9 @@ describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () 
     },
   ];
 
-  it('matches fresh less.render() 100.000% byte-for-byte on youtube (PR #2341 + 2026 v2_0 Fix), github, reddit, wikipedia, chatgpt, twitter, twitch, seventv-twitch, google, and gmail (GM3 Fix)', async () => {
-    for (const target of KEY_STYLES) {
+  it.each(KEY_STYLES.map((target) => [target.bundleId, target] as const))(
+    'matches fresh less.render() 100.000% byte-for-byte on %s',
+    async (_bundleId, target) => {
       const bundle = readBundle(target.bundleId);
       const hostname = new URL(target.url).hostname;
 
@@ -784,8 +825,9 @@ describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () 
           ).toBe(expected);
         }
       }
-    }
-  }, 60_000);
+    },
+    30_000,
+  );
 
   it('audits ALL 130/130 compiled bundles x 4 flavors for 0 third-party external URLs (removing giscus.catppuccin.com from github.json, Round 13 P1 #1)', () => {
     const bundleFiles = fs
@@ -849,6 +891,44 @@ describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () 
         'https://evil.test/x.png',
       ]);
       expect(() => auditBundleExternalUrls('github', 'mocha', css)).toThrow(
+        /Disallowed third-party external URL/,
+      );
+    }
+  });
+
+  it('catches CSS Syntax Level 3 unquoted <url-token>/<bad-url-token> and <bad-string-token> newline URL smuggling in extractExternalCssUrls() and auditBundleExternalUrls() (Round 19 #1 & #3)', () => {
+    const cases: ReadonlyArray<{ readonly label: string; readonly css: string; readonly expectedUrl: string }> = [
+      {
+        label: 'unquoted url( /* ) comment-smuggling vector',
+        css: '.a { x: url( /* ); } .b { background: url("https://evil.test/c.png"); } /* */);',
+        expectedUrl: 'https://evil.test/c.png',
+      },
+      {
+        label: 'unquoted url(a"b) bad-url quote-smuggling vector',
+        css: '.a { x: url(a"b); } .b { background: url("https://evil.test/q.png"); } .c { content: "z"; }',
+        expectedUrl: 'https://evil.test/q.png',
+      },
+      {
+        label: '<bad-string-token> unescaped LF termination',
+        css: '.a { content: "unclosed\n; } .b { background: url("https://evil.test/x.png"); } .c { content: "end"; }',
+        expectedUrl: 'https://evil.test/x.png',
+      },
+      {
+        label: '<bad-string-token> unescaped CR termination',
+        css: '.a { content: "unclosed\r; } .b { background: url("https://evil.test/r.png"); } .c { content: "end"; }',
+        expectedUrl: 'https://evil.test/r.png',
+      },
+      {
+        label: '<bad-string-token> unescaped FF termination',
+        css: '.a { content: "unclosed\f; } .b { background: url("https://evil.test/f.png"); } .c { content: "end"; }',
+        expectedUrl: 'https://evil.test/f.png',
+      },
+    ];
+
+    for (const c of cases) {
+      const extracted = extractExternalCssUrls(c.css);
+      expect(extracted.map((e) => e.url), c.label).toEqual([c.expectedUrl]);
+      expect(() => auditBundleExternalUrls('github', 'mocha', c.css), c.label).toThrow(
         /Disallowed third-party external URL/,
       );
     }

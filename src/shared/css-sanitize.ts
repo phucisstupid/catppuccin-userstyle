@@ -36,7 +36,7 @@ const REMOTE_IMPORT_SCHEME_REGEX = /^(?:https?:|[/\\]{2}|data:|blob:)/i;
 // `data:`, `#fragment`, and relative local URLs.
 const REMOTE_URL_SCHEME_REGEX = /^(?:https?:|[/\\]{2})/i;
 
-function decodeCssEscapes(raw: string): string {
+export function decodeCssEscapes(raw: string): string {
   if (!raw.includes('\\')) {
     return raw;
   }
@@ -89,7 +89,109 @@ export function advanceCssEscape(input: string, backslashIdx: number): number {
   return i;
 }
 
-function readQuotedString(
+function isCssWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+function isCssIdentChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x5f || // _
+    code === 0x2d || // -
+    code >= 0x80
+  );
+}
+
+function isCssIdentStartChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    code === 0x5f || // _
+    code === 0x2d || // -
+    code >= 0x80
+  );
+}
+
+function isValidCssEscapeAt(input: string, backslashIdx: number): boolean {
+  if (input[backslashIdx] !== '\\') {
+    return false;
+  }
+  const next = input[backslashIdx + 1];
+  return next !== undefined && next !== '\n' && next !== '\r' && next !== '\f';
+}
+
+function consumeCssIdent(input: string, startIdx: number): number {
+  const len = input.length;
+  let i = startIdx;
+  while (i < len) {
+    const c = input[i]!;
+    if (c === '\\') {
+      if (!isValidCssEscapeAt(input, i)) {
+        break;
+      }
+      i = advanceCssEscape(input, i);
+      continue;
+    }
+    if (isCssIdentChar(c)) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function consumeCssNumericToken(input: string, startIdx: number): number {
+  const len = input.length;
+  let i = startIdx;
+  while (i < len && input[i]! >= '0' && input[i]! <= '9') {
+    i++;
+  }
+  if (
+    i + 1 < len &&
+    input[i] === '.' &&
+    input[i + 1]! >= '0' &&
+    input[i + 1]! <= '9'
+  ) {
+    i += 2;
+    while (i < len && input[i]! >= '0' && input[i]! <= '9') {
+      i++;
+    }
+  }
+  if (i < len && (input[i] === 'e' || input[i] === 'E')) {
+    let expIdx = i + 1;
+    if (expIdx < len && (input[expIdx] === '+' || input[expIdx] === '-')) {
+      expIdx++;
+    }
+    if (expIdx < len && input[expIdx]! >= '0' && input[expIdx]! <= '9') {
+      i = expIdx + 1;
+      while (i < len && input[i]! >= '0' && input[i]! <= '9') {
+        i++;
+      }
+    }
+  }
+  // Consume any trailing dimension unit (e.g. `1px`, `1url(`) so a dimension
+  // token ending in `url` before `(` is never mistaken for a `<url-token>`.
+  if (
+    i < len &&
+    (isCssIdentStartChar(input[i]!) || isValidCssEscapeAt(input, i))
+  ) {
+    return consumeCssIdent(input, i);
+  }
+  return i;
+}
+
+/**
+ * Consume a quoted CSS `<string-token>` starting at `startIdx` (`"` or `'`).
+ * Terminates on matching unescaped quote or unescaped newline (`\n`, `\r`, `\f`)
+ * per CSS Syntax Level 3 §4.3.5 (`<bad-string-token>`), while advancing
+ * backslash escapes and escaped-newline continuations via `advanceCssEscape()`.
+ */
+export function readQuotedString(
   input: string,
   startIdx: number,
 ): { readonly value: string; readonly endIdx: number } {
@@ -120,7 +222,25 @@ export function normalizeDecodedCssUrl(raw: string): string {
     .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
 }
 
-function skipCssWsAndComments(input: string, startIdx: number): number {
+/**
+ * Advance past CSS Syntax Level 3 §4.2 whitespace ONLY (`[ \t\n\r\f]`),
+ * NEVER skipping CSS block comments. Required immediately after `url(` per
+ * CSS Syntax Level 3 §4.3.4 so unquoted `<url-token>` / `<bad-url-token>`
+ * arguments are never misparsed as comments.
+ */
+export function skipCssWhitespaceOnly(input: string, startIdx: number): number {
+  const len = input.length;
+  let i = startIdx;
+  while (i < len && isCssWhitespace(input[i]!)) {
+    i++;
+  }
+  return i;
+}
+
+/**
+ * Advance past CSS Syntax Level 3 whitespace (`[ \t\n\r\f]`) and block comments.
+ */
+export function skipCssWsAndComments(input: string, startIdx: number): number {
   const len = input.length;
   let i = startIdx;
   while (i < len) {
@@ -130,13 +250,70 @@ function skipCssWsAndComments(input: string, startIdx: number): number {
       i = end === -1 ? len : end + 2;
       continue;
     }
-    if (/\s/.test(ch)) {
+    if (isCssWhitespace(ch)) {
       i++;
       continue;
     }
     break;
   }
   return i;
+}
+
+/**
+ * Consume an unquoted CSS `<url-token>` or `<bad-url-token>` body starting at
+ * `startIdx` (after `url(` and any CSS-only whitespace) per CSS Syntax Level 3
+ * §4.3.6 / §4.3.14: scans strictly to the first unescaped `)` (or EOF),
+ * advancing full CSS escapes via `advanceCssEscape()` while NEVER treating
+ * block-comment delimiters or quotes as comments or strings.
+ *
+ * Returns `raw` (slice before `)`) and `endIdx` (index immediately after `)`,
+ * or `input.length` if unclosed).
+ */
+export function consumeUnquotedUrlToken(
+  input: string,
+  startIdx: number,
+): { readonly raw: string; readonly endIdx: number } {
+  const len = input.length;
+  let i = startIdx;
+  while (i < len) {
+    const ch = input[i]!;
+    if (ch === '\\') {
+      i = advanceCssEscape(input, i);
+      continue;
+    }
+    if (ch === ')') {
+      return { raw: input.slice(startIdx, i), endIdx: i + 1 };
+    }
+    i++;
+  }
+  return { raw: input.slice(startIdx, len), endIdx: len };
+}
+
+/**
+ * Starting at an ident-start char or backslash, consume a CSS identifier.
+ * If immediately followed by `(` and the decoded ident is `url` whose first
+ * non-CSS-whitespace char is NOT `"` or `'`, consume the entire unquoted
+ * `<url-token>` / `<bad-url-token>` through its closing `)` (or EOF).
+ * Always advances strictly past `startIdx`.
+ */
+function consumeIdentOrUnquotedUrl(input: string, startIdx: number): number {
+  const len = input.length;
+  const identEnd = consumeCssIdent(input, startIdx);
+  if (identEnd === startIdx) {
+    return advanceCssEscape(input, startIdx);
+  }
+  if (identEnd < len && input[identEnd] === '(') {
+    const fnName = decodeCssEscapes(
+      input.slice(startIdx, identEnd),
+    ).toLowerCase();
+    if (fnName === 'url') {
+      const argIdx = skipCssWhitespaceOnly(input, identEnd + 1);
+      if (argIdx >= len || (input[argIdx] !== '"' && input[argIdx] !== "'")) {
+        return consumeUnquotedUrlToken(input, argIdx).endIdx;
+      }
+    }
+  }
+  return identEnd;
 }
 
 function isRemoteImportBody(rawBody: string): boolean {
@@ -147,7 +324,7 @@ function isRemoteImportBody(rawBody: string): boolean {
   }
 
   // Case 1: `@import "..."` / `@import '...'` (zero-or-more whitespace/comments after @import).
-  // Parsed lexically without stripping `/*...*/` inside quoted strings.
+  // Parsed lexically without stripping block comments inside quoted strings.
   const firstChar = rawBody[idx];
   if (firstChar === '"' || firstChar === "'") {
     const { value } = readQuotedString(rawBody, idx);
@@ -157,18 +334,7 @@ function isRemoteImportBody(rawBody: string): boolean {
   // Case 2: `@import url(...)` — parse quoted strings (including literal `)` or `\29 `)
   // and unquoted escaped URLs BEFORE decoding CSS escapes.
   const identStart = idx;
-  while (idx < len) {
-    const c = rawBody[idx]!;
-    if (c === '\\') {
-      idx = advanceCssEscape(rawBody, idx);
-      continue;
-    }
-    if (/[a-zA-Z0-9_-]/.test(c)) {
-      idx++;
-      continue;
-    }
-    break;
-  }
+  idx = consumeCssIdent(rawBody, identStart);
 
   const fnName = decodeCssEscapes(rawBody.slice(identStart, idx)).toLowerCase();
   if (fnName !== 'url') {
@@ -178,7 +344,7 @@ function isRemoteImportBody(rawBody: string): boolean {
   if (rawBody[idx] !== '(') {
     return false;
   }
-  idx = skipCssWsAndComments(rawBody, idx + 1);
+  idx = skipCssWhitespaceOnly(rawBody, idx + 1);
   if (idx >= len) {
     return false;
   }
@@ -189,21 +355,9 @@ function isRemoteImportBody(rawBody: string): boolean {
     return REMOTE_IMPORT_SCHEME_REGEX.test(normalizeDecodedCssUrl(value));
   }
 
-  // Unquoted `url(...)` — scan to unescaped `)` so `\)` and `\29 ` cannot terminate early
-  const rawStart = idx;
-  while (idx < len) {
-    const c = rawBody[idx]!;
-    if (c === '\\') {
-      idx = advanceCssEscape(rawBody, idx);
-      continue;
-    }
-    if (c === ')') {
-      break;
-    }
-    idx++;
-  }
-
-  const decodedUrl = normalizeDecodedCssUrl(rawBody.slice(rawStart, idx));
+  // Unquoted `<url-token>` / `<bad-url-token>` — scan strictly to first unescaped `)`
+  const { raw } = consumeUnquotedUrlToken(rawBody, idx);
+  const decodedUrl = normalizeDecodedCssUrl(raw);
   return REMOTE_IMPORT_SCHEME_REGEX.test(decodedUrl);
 }
 
@@ -235,29 +389,11 @@ function stripRemoteCssImportsOnce(css: string): string {
       continue;
     }
 
-    // Advance full CSS escapes outside strings (`\@import` is an ident token,
-    // while `\\@import` and `\69 @import` still land on `@`).
-    if (ch === '\\') {
-      i = advanceCssEscape(css, i);
-      continue;
-    }
-
     if (ch === '@') {
       const atStart = i;
       i++;
       const identStart = i;
-      while (i < len) {
-        const c = css[i]!;
-        if (c === '\\') {
-          i = advanceCssEscape(css, i);
-          continue;
-        }
-        if (/[a-zA-Z0-9_-]/.test(c)) {
-          i++;
-          continue;
-        }
-        break;
-      }
+      i = consumeCssIdent(css, identStart);
 
       const rawKeyword = css.slice(identStart, i);
       const decodedKeyword = decodeCssEscapes(rawKeyword).toLowerCase();
@@ -275,8 +411,16 @@ function stripRemoteCssImportsOnce(css: string): string {
             i = readQuotedString(css, i).endIdx;
             continue;
           }
-          if (c === '\\') {
-            i = advanceCssEscape(css, i);
+          if (c === '@' || c === '#') {
+            i = consumeCssIdent(css, i + 1);
+            continue;
+          }
+          if (c >= '0' && c <= '9') {
+            i = consumeCssNumericToken(css, i);
+            continue;
+          }
+          if (c === '\\' || isCssIdentStartChar(c)) {
+            i = consumeIdentOrUnquotedUrl(css, i);
             continue;
           }
           if (c === '(') {
@@ -310,8 +454,16 @@ function stripRemoteCssImportsOnce(css: string): string {
                 i = readQuotedString(css, i).endIdx;
                 continue;
               }
-              if (bc === '\\') {
-                i = advanceCssEscape(css, i);
+              if (bc === '@' || bc === '#') {
+                i = consumeCssIdent(css, i + 1);
+                continue;
+              }
+              if (bc >= '0' && bc <= '9') {
+                i = consumeCssNumericToken(css, i);
+                continue;
+              }
+              if (bc === '\\' || isCssIdentStartChar(bc)) {
+                i = consumeIdentOrUnquotedUrl(css, i);
                 continue;
               }
               if (bc === '{') {
@@ -341,6 +493,26 @@ function stripRemoteCssImportsOnce(css: string): string {
           lastCopied = i;
         }
       }
+      continue;
+    }
+
+    // Consume `<hash-token>` and `<dimension-token>` as atomic units so `#url(` / `1url(`
+    // cannot trigger `<url-token>` scanning.
+    if (ch === '#') {
+      i = consumeCssIdent(css, i + 1);
+      continue;
+    }
+    if (ch >= '0' && ch <= '9') {
+      i = consumeCssNumericToken(css, i);
+      continue;
+    }
+
+    // Consume identifiers, full CSS escapes (`\@import` stays an ident while
+    // `\\@import` and `\69 @import` still land on `@`), and unquoted `url(...)`
+    // `<url-token>` / `<bad-url-token>` constructs so `url( /* )` and `url(a"b)`
+    // terminate strictly at `)` instead of swallowing following `@import` rules.
+    if (ch === '\\' || isCssIdentStartChar(ch)) {
+      i = consumeIdentOrUnquotedUrl(css, i);
       continue;
     }
 
@@ -448,26 +620,30 @@ export function stripRemoteCssUrls(css: string): string {
       continue;
     }
 
+    // Consume `<at-keyword-token>`, `<hash-token>`, and `<dimension-token>` as
+    // atomic units so `@url(`, `#url(`, and `1url(` are never misread as `url(`.
+    if (ch === '@' || ch === '#') {
+      i = consumeCssIdent(css, i + 1);
+      continue;
+    }
+    if (ch >= '0' && ch <= '9') {
+      i = consumeCssNumericToken(css, i);
+      continue;
+    }
+
     // Scan CSS identifiers (potentially starting with a backslash escape like `\75rl(` or `\69mage-set(`)
-    if (ch === '\\' || /[a-zA-Z_-]/.test(ch)) {
+    if (ch === '\\' || isCssIdentStartChar(ch)) {
       const identStart = i;
-      while (i < len) {
-        const c = css[i]!;
-        if (c === '\\') {
-          i = advanceCssEscape(css, i);
-          continue;
-        }
-        if (/[a-zA-Z0-9_-]/.test(c)) {
-          i++;
-          continue;
-        }
-        break;
+      i = consumeCssIdent(css, identStart);
+      if (i === identStart) {
+        i = advanceCssEscape(css, identStart);
+        continue;
       }
 
       if (i < len && css[i] === '(') {
         const fnName = decodeCssEscapes(css.slice(identStart, i)).toLowerCase();
         if (fnName === 'url') {
-          const argIdx = skipCssWsAndComments(css, i + 1);
+          const argIdx = skipCssWhitespaceOnly(css, i + 1);
 
           let rawUrl = '';
           let closeIdx = argIdx;
@@ -476,7 +652,8 @@ export function stripRemoteCssUrls(css: string): string {
             rawUrl = quoted.value;
             closeIdx = quoted.endIdx;
             // Advance to matching closing `)` respecting nested `<url-modifier>`
-            // functions (e.g. `cross-origin(anonymous)`), strings, comments, and escapes.
+            // functions (e.g. `cross-origin(anonymous)`), unquoted `url(...)`
+            // tokens, strings, comments, and escapes.
             let parenDepth = 1;
             while (closeIdx < len && parenDepth > 0) {
               const c = css[closeIdx]!;
@@ -489,8 +666,16 @@ export function stripRemoteCssUrls(css: string): string {
                 closeIdx = readQuotedString(css, closeIdx).endIdx;
                 continue;
               }
-              if (c === '\\') {
-                closeIdx = advanceCssEscape(css, closeIdx);
+              if (c === '@' || c === '#') {
+                closeIdx = consumeCssIdent(css, closeIdx + 1);
+                continue;
+              }
+              if (c >= '0' && c <= '9') {
+                closeIdx = consumeCssNumericToken(css, closeIdx);
+                continue;
+              }
+              if (c === '\\' || isCssIdentStartChar(c)) {
+                closeIdx = consumeIdentOrUnquotedUrl(css, closeIdx);
                 continue;
               }
               if (c === '(') {
@@ -506,23 +691,9 @@ export function stripRemoteCssUrls(css: string): string {
               closeIdx++;
             }
           } else {
-            const rawStart = argIdx;
-            while (closeIdx < len) {
-              const c = css[closeIdx]!;
-              if (c === '\\') {
-                closeIdx = advanceCssEscape(css, closeIdx);
-                continue;
-              }
-              if (c === ')') {
-                rawUrl = css.slice(rawStart, closeIdx);
-                closeIdx++;
-                break;
-              }
-              closeIdx++;
-            }
-            if (closeIdx === len && rawUrl === '') {
-              rawUrl = css.slice(rawStart, closeIdx);
-            }
+            const unquoted = consumeUnquotedUrlToken(css, argIdx);
+            rawUrl = unquoted.raw;
+            closeIdx = unquoted.endIdx;
           }
 
           if (REMOTE_URL_SCHEME_REGEX.test(normalizeDecodedCssUrl(rawUrl))) {

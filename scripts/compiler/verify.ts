@@ -7,6 +7,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
+import {
+  advanceCssEscape,
+  consumeUnquotedUrlToken,
+  decodeCssEscapes,
+  normalizeDecodedCssUrl,
+  readQuotedString,
+  skipCssWhitespaceOnly,
+  skipCssWsAndComments,
+} from '../../src/shared/css-sanitize';
 import { ACCENT_IDS, FLAVOR_IDS } from '../../src/shared/palette';
 import {
   applyOledDeepening,
@@ -80,110 +89,11 @@ export interface ExtractedExternalUrl {
   readonly url: string;
 }
 
-const CSS_HEX_ESCAPE_RE = /^\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?/;
 const EXTERNAL_URL_SCHEME_RE = /^(?:https?:|[/\\]{2})/i;
 const REMOTE_IMPORT_SCHEME_RE = /^(?:https?:|[/\\]{2}|data:|blob:)/i;
 
 function isCssIdentChar(ch: string | undefined): boolean {
   return ch !== undefined && /[a-zA-Z0-9_-]/.test(ch);
-}
-
-/**
- * Advances past a single CSS escape sequence starting at `css[start] === '\\'`
- * per CSS Syntax Level 3 §4.3.7 (1–6 hex digits + optional single whitespace / CRLF,
- * escaped newline continuation, or single escaped character).
- */
-function advanceCssEscape(css: string, start: number): number {
-  if (css[start] !== '\\') return start + 1;
-  if (css[start + 1] === '\r' && css[start + 2] === '\n') {
-    return start + 3;
-  }
-  const hexMatch = CSS_HEX_ESCAPE_RE.exec(css.slice(start, start + 10));
-  if (hexMatch) {
-    return start + hexMatch[0].length;
-  }
-  return Math.min(css.length, start + 2);
-}
-
-function decodeCssEscapedText(raw: string): string {
-  let out = '';
-  for (let i = 0; i < raw.length; ) {
-    if (raw[i] === '\\') {
-      if (raw[i + 1] === '\r' && raw[i + 2] === '\n') {
-        i += 3;
-        continue;
-      }
-      if (
-        raw[i + 1] === '\n' ||
-        raw[i + 1] === '\r' ||
-        raw[i + 1] === '\f'
-      ) {
-        i += 2;
-        continue;
-      }
-      const hexMatch = CSS_HEX_ESCAPE_RE.exec(raw.slice(i));
-      if (hexMatch) {
-        const cp = parseInt(hexMatch[1]!, 16);
-        out +=
-          cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)
-            ? '\uFFFD'
-            : String.fromCodePoint(cp);
-        i += hexMatch[0].length;
-        continue;
-      }
-      if (i + 1 < raw.length) {
-        out += raw[i + 1]!;
-        i += 2;
-        continue;
-      }
-    }
-    out += raw[i]!;
-    i++;
-  }
-  return out;
-}
-
-function skipCssWsAndComments(css: string, start: number): number {
-  let i = start;
-  while (i < css.length) {
-    const ch = css[i]!;
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f') {
-      i++;
-      continue;
-    }
-    if (ch === '/' && css[i + 1] === '*') {
-      const end = css.indexOf('*/', i + 2);
-      i = end === -1 ? css.length : end + 2;
-      continue;
-    }
-    break;
-  }
-  return i;
-}
-
-function readCssQuotedString(
-  css: string,
-  start: number,
-): { value: string; nextIndex: number } {
-  const quote = css[start]!;
-  let i = start + 1;
-  const contentStart = i;
-  while (i < css.length) {
-    const ch = css[i]!;
-    if (ch === '\\') {
-      i = advanceCssEscape(css, i);
-      continue;
-    }
-    if (ch === quote) {
-      const raw = css.slice(contentStart, i);
-      return { value: decodeCssEscapedText(raw), nextIndex: i + 1 };
-    }
-    i++;
-  }
-  return {
-    value: decodeCssEscapedText(css.slice(contentStart)),
-    nextIndex: css.length,
-  };
 }
 
 function readCssIdent(
@@ -194,6 +104,10 @@ function readCssIdent(
   while (i < css.length) {
     const ch = css[i]!;
     if (ch === '\\') {
+      const next = css[i + 1];
+      if (next === undefined || next === '\n' || next === '\r' || next === '\f') {
+        break;
+      }
       i = advanceCssEscape(css, i);
       continue;
     }
@@ -204,21 +118,15 @@ function readCssIdent(
     break;
   }
   return {
-    ident: decodeCssEscapedText(css.slice(start, i)).toLowerCase(),
+    ident: decodeCssEscapes(css.slice(start, i)).toLowerCase(),
     nextIndex: i,
   };
 }
 
-function normalizeUrlCandidate(raw: string): string {
-  // Strip WHATWG URL §4.3 leading/trailing C0 controls + spaces and embedded ASCII tab/LF/CR
-  return raw
-    .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '')
-    .replace(/[\t\n\r]/g, '');
-}
-
 /**
  * Lexically scans CSS for external URLs inside `@import`, `url(...)`, `src(...)`,
- * `image(...)`, `image-set(...)`, and `-webkit-image-set(...)` constructs.
+ * `image(...)`, `image-set(...)`, and `-webkit-image-set(...)` constructs using
+ * the shared CSS Syntax Level 3 primitives from `src/shared/css-sanitize.ts`.
  */
 export function extractExternalCssUrls(css: string): ExtractedExternalUrl[] {
   const found: ExtractedExternalUrl[] = [];
@@ -228,7 +136,7 @@ export function extractExternalCssUrls(css: string): ExtractedExternalUrl[] {
     construct: ExtractedExternalUrl['construct'],
     rawValue: string,
   ): void => {
-    const candidate = normalizeUrlCandidate(rawValue);
+    const candidate = normalizeDecodedCssUrl(rawValue);
     if (!candidate) return;
     const re =
       construct === '@import' ? REMOTE_IMPORT_SCHEME_RE : EXTERNAL_URL_SCHEME_RE;
@@ -241,36 +149,30 @@ export function extractExternalCssUrls(css: string): ExtractedExternalUrl[] {
     construct: 'url' | 'src' | '@import',
     openParenIdx: number,
   ): number => {
-    let i = skipCssWsAndComments(css, openParenIdx + 1);
+    // Per CSS Syntax Level 3 §4.3.4, `url(` skips CSS whitespace ONLY before
+    // deciding between a quoted string function and an unquoted `<url-token>`.
+    let i =
+      construct === 'src'
+        ? skipCssWsAndComments(css, openParenIdx + 1)
+        : skipCssWhitespaceOnly(css, openParenIdx + 1);
     if (i >= len) return len;
     if (css[i] === '"' || css[i] === "'") {
-      const q = readCssQuotedString(css, i);
+      const q = readQuotedString(css, i);
       pushIfExternal(construct, q.value);
-      i = q.nextIndex;
+      i = q.endIdx;
     } else {
-      const argStart = i;
-      while (i < len) {
-        const ch = css[i]!;
-        if (ch === '\\') {
-          i = advanceCssEscape(css, i);
-          continue;
-        }
-        if (ch === ')' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f') {
-          break;
-        }
-        if (ch === '/' && css[i + 1] === '*') {
-          break;
-        }
-        i++;
-      }
-      pushIfExternal(construct, decodeCssEscapedText(css.slice(argStart, i)));
+      // Unquoted `<url-token>` / `<bad-url-token>` per §4.3.6 / §4.3.14:
+      // consumes strictly to the first unescaped `)` without comment or quote parsing.
+      const unquoted = consumeUnquotedUrlToken(css, i);
+      pushIfExternal(construct, unquoted.raw);
+      return unquoted.endIdx;
     }
-    // Advance past closing ')'
+    // Advance past closing ')' for quoted `url("..." <url-modifier>*)` / `src("...")`
     let depth = 1;
     while (i < len && depth > 0) {
       const ch = css[i]!;
       if (ch === '"' || ch === "'") {
-        i = readCssQuotedString(css, i).nextIndex;
+        i = readQuotedString(css, i).endIdx;
         continue;
       }
       if (ch === '/' && css[i + 1] === '*') {
@@ -310,9 +212,9 @@ export function extractExternalCssUrls(css: string): ExtractedExternalUrl[] {
         continue;
       }
       if (ch === '"' || ch === "'") {
-        const q = readCssQuotedString(css, i);
+        const q = readQuotedString(css, i);
         pushIfExternal(construct, q.value);
-        i = q.nextIndex;
+        i = q.endIdx;
         continue;
       }
       if (isCssIdentChar(ch) || ch === '\\') {
@@ -342,7 +244,7 @@ export function extractExternalCssUrls(css: string): ExtractedExternalUrl[] {
       continue;
     }
     if (ch === '"' || ch === "'") {
-      i = readCssQuotedString(css, i).nextIndex;
+      i = readQuotedString(css, i).endIdx;
       continue;
     }
     if (ch === '@') {
@@ -350,9 +252,9 @@ export function extractExternalCssUrls(css: string): ExtractedExternalUrl[] {
       if (ident === 'import') {
         const afterWs = skipCssWsAndComments(css, nextIndex);
         if (css[afterWs] === '"' || css[afterWs] === "'") {
-          const q = readCssQuotedString(css, afterWs);
+          const q = readQuotedString(css, afterWs);
           pushIfExternal('@import', q.value);
-          i = q.nextIndex;
+          i = q.endIdx;
           continue;
         }
         if (afterWs < len && (isCssIdentChar(css[afterWs]) || css[afterWs] === '\\')) {

@@ -2906,4 +2906,133 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
       harmonizerB.teardown();
     }
   });
+
+  it('preserves pending throttledResamples and pendingMutations resamples across update()/rescanDocumentInPlace() instead of reusing stale originalSamples (Round 19 #5)', async () => {
+    resetDom();
+    const styleEl = document.createElement('style');
+    styleEl.textContent = [
+      '.r19-card { background-color: rgb(255, 255, 255); color: rgb(20, 20, 20); }',
+      '.r19-card.is-gold { background-color: rgb(255, 196, 0); color: rgb(20, 20, 20); }',
+    ].join('\n');
+    document.head.appendChild(styleEl);
+    document.body.innerHTML = [
+      '<div id="r19-throttled" class="r19-card"><span id="r19-throttled-txt" style="color: rgb(20, 20, 20);">Throttled</span></div>',
+      '<div id="r19-debounced" class="r19-card"><span id="r19-debounced-txt" style="color: rgb(20, 20, 20);">Debounced</span></div>',
+    ].join('');
+
+    let virtualNow = 1000;
+    let nextTimerId = 1;
+    const timers = new Map<number, { dueAt: number; fn: () => void }>();
+    const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+    const flushMutations = async (): Promise<void> => {
+      await Promise.resolve();
+      await new Promise<void>((r) => realSetTimeout(r, 0));
+    };
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => virtualNow);
+    const setTimeoutSpy = vi
+      .spyOn(window, 'setTimeout')
+      .mockImplementation(((fn: TimerHandler, delay = 0): number => {
+        const id = nextTimerId++;
+        if (typeof fn === 'function') {
+          timers.set(id, {
+            dueAt: virtualNow + Math.max(0, Number(delay) || 0),
+            fn: fn as () => void,
+          });
+        }
+        return id;
+      }) as unknown as typeof window.setTimeout);
+    const clearTimeoutSpy = vi
+      .spyOn(window, 'clearTimeout')
+      .mockImplementation(((id?: number) => {
+        if (typeof id === 'number') {
+          timers.delete(id);
+        }
+      }) as typeof window.clearTimeout);
+
+    const advanceMs = (delta: number): void => {
+      const targetTime = virtualNow + delta;
+      while (true) {
+        let nextId: number | null = null;
+        let nextDue = targetTime + 1;
+        for (const [id, entry] of timers) {
+          if (entry.dueAt <= targetTime && entry.dueAt < nextDue) {
+            nextDue = entry.dueAt;
+            nextId = id;
+          }
+        }
+        if (nextId === null) break;
+        const entry = timers.get(nextId)!;
+        timers.delete(nextId);
+        virtualNow = entry.dueAt;
+        entry.fn();
+      }
+      virtualNow = targetTime;
+    };
+
+    const cfgMocha = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve' },
+      'rescan-pending-resample.example',
+      true,
+    );
+    const cfgFrappe = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'frappe', accent: 'mauve', oledCrust: true },
+      'rescan-pending-resample.example',
+      true,
+    );
+    const harmonizer = new AdaptiveHarmonizer({ doc: document, win: window });
+
+    try {
+      harmonizer.start(cfgMocha, getFlavorPalette('mocha'));
+      harmonizer.flushSync(200);
+
+      const throttledEl = document.getElementById('r19-throttled')!;
+      const throttledTxt = document.getElementById('r19-throttled-txt')!;
+      const debouncedEl = document.getElementById('r19-debounced')!;
+      const debouncedTxt = document.getElementById('r19-debounced-txt')!;
+
+      const internals = harmonizer as unknown as {
+        throttledResamples: Map<Element, number>;
+        pendingMutations: Set<Element>;
+        dirtyStyleResample: WeakSet<Element>;
+      };
+
+      expect(throttledEl.getAttribute(ATTR_BG)).toBeTruthy();
+      expect(throttledTxt.getAttribute(ATTR_FG)).toBe('text');
+      expect(debouncedEl.getAttribute(ATTR_BG)).toBeTruthy();
+      expect(debouncedTxt.getAttribute(ATTR_FG)).toBe('text');
+
+      // 1. Place #r19-throttled into throttledResamples (consume leading resample, then mutate inside 250ms cooldown)
+      throttledEl.style.opacity = '0.9';
+      await flushMutations();
+      advanceMs(65);
+      harmonizer.flushSync(200);
+
+      throttledEl.classList.add('is-gold');
+      await flushMutations();
+      expect(internals.throttledResamples.has(throttledEl)).toBe(true);
+      expect(throttledEl.getAttribute(ATTR_BG)).toBeTruthy();
+
+      // 2. Place #r19-debounced into pendingMutations (waiting out 60ms debounce without advancing timers)
+      debouncedEl.classList.add('is-gold');
+      await flushMutations();
+      expect(internals.pendingMutations.has(debouncedEl)).toBe(true);
+      expect(internals.dirtyStyleResample.has(debouncedEl)).toBe(true);
+      expect(debouncedEl.getAttribute(ATTR_BG)).toBeTruthy();
+
+      // 3. Trigger rescanDocumentInPlace() via flavor/OLED update() while both resamples are still pending
+      harmonizer.update(cfgFrappe, getFlavorPalette('frappe', true));
+      harmonizer.flushSync(200);
+
+      // BOTH elements MUST freshly sample brand gold instead of reusing stale pre-mutation white originalSamples!
+      expect(throttledEl.hasAttribute(ATTR_BG)).toBe(false);
+      expect(throttledTxt.getAttribute(ATTR_FG)).toBe('crust');
+      expect(debouncedEl.hasAttribute(ATTR_BG)).toBe(false);
+      expect(debouncedTxt.getAttribute(ATTR_FG)).toBe('crust');
+    } finally {
+      harmonizer.teardown();
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
 });

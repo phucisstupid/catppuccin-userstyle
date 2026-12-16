@@ -1982,4 +1982,37 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
       );
     }
   });
+
+  it('does not exclude localhost/127.0.0.1/0.0.0.0 from ctp-adaptive due to port-scoped adapters while retaining prepaint and explicit disable rules (Round 19 #4)', () => {
+    const defaultSettings = createDefaultSettings();
+    const adaptiveExcludes = computeAdaptiveExcludeMatches(defaultSettings, ADAPTER_METADATA);
+
+    // Port-scoped adapters (syncthing :8384, invokeai :9090) MUST NOT exclude all ports of loopback hosts
+    expect(adaptiveExcludes).not.toContain('*://localhost/*');
+    expect(adaptiveExcludes).not.toContain('*://127.0.0.1/*');
+    expect(adaptiveExcludes).not.toContain('*://0.0.0.0/*');
+    // Unconstrained curated sites are still excluded normally
+    expect(adaptiveExcludes).toContain('*://github.com/*');
+
+    // When adaptiveFallback is disabled, computePrepaintMatchPatterns() still covers port-scoped hosts
+    const curatedOnlyPrepaint = computePrepaintMatchPatterns(
+      { ...defaultSettings, adaptiveFallback: false },
+      ADAPTER_METADATA,
+    );
+    expect(curatedOnlyPrepaint).toContain('*://localhost/*');
+    expect(curatedOnlyPrepaint).toContain('*://127.0.0.1/*');
+    expect(curatedOnlyPrepaint).toContain('*://0.0.0.0/*');
+
+    // Explicit disabled localhost rule STILL excludes *://localhost/* from ctp-adaptive
+    const disabledLocalhostExcludes = computeAdaptiveExcludeMatches(
+      {
+        ...defaultSettings,
+        siteRules: {
+          localhost: createDefaultSiteRule('localhost', { enabled: false, mode: 'off' }),
+        },
+      },
+      ADAPTER_METADATA,
+    );
+    expect(disabledLocalhostExcludes).toContain('*://localhost/*');
+  });
 });

@@ -48,9 +48,9 @@ export const CURATED_IFRAME_PATTERNS_BY_ADAPTER: Readonly<
 
 const IPV4_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const REGEXP_LITERAL_HOST_REGEX =
-  /^\^?https?\??:(?:\\\/|\/){2}([a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)+)(?:$|\\\/|\/|\\:|:|\?|\()/i;
+  /^\^?https?\??:(?:\\\/|\/){2}(localhost|[a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)+)($|\\\/|\/|\\:|:|\?|\()/i;
 const REGEXP_HOST_ALTERNATION_REGEX =
-  /^\^?https?\??:(?:\\\/|\/){2}\(([^()]+)\)(?:(?:\\\.|\.)([a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)*))?(?:$|\\\/|\/|\\:|:|\?|\()/i;
+  /^\^?https?\??:(?:\\\/|\/){2}\(([^()]+)\)(?:(?:\\\.|\.)([a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)*))?($|\\\/|\/|\\:|:|\?|\()/i;
 // Subdomain-constrained TLD-wildcard regexp (e.g. `^https?://(www\.|images\.)?google\..*`
 // or `^https?://(ogs\.)?google\..*`): extracts explicit subdomain-scoped hosts without
 // emitting a blanket `*://*.google.com/*` wildcard that would bleed into Docs/Maps/Calendar.
@@ -64,6 +64,7 @@ interface ScopedAdapterTarget {
   readonly host: string;
   readonly exactOnly: boolean;
   readonly pathPattern: string;
+  readonly hasPortConstraint?: boolean;
 }
 
 export interface PrepaintVariant {
@@ -209,6 +210,7 @@ function parseUrlRuleTarget(
   }
   const rawPath = parsed.pathname || '/';
   const pathname = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  const hasPortConstraint = parsed.port.length > 0;
   if (isPrefix) {
     const pathPattern =
       pathname === '/'
@@ -216,43 +218,77 @@ function parseUrlRuleTarget(
         : pathname.endsWith('*')
           ? pathname
           : `${pathname}*`;
-    return { host, exactOnly: true, pathPattern };
+    return { host, exactOnly: true, pathPattern, hasPortConstraint };
   }
-  return { host, exactOnly: true, pathPattern: pathname };
+  return { host, exactOnly: true, pathPattern: pathname, hasPortConstraint };
 }
 
 function mergeScopedTargets(
   targets: readonly ScopedAdapterTarget[],
 ): ScopedAdapterTarget[] {
-  const wholeHostExactOnly = new Map<string, boolean>();
+  const wholeHostUnconstrained = new Map<string, boolean>();
+  const wholeHostPortConstrained = new Map<string, boolean>();
   const pathTargets = new Map<string, ScopedAdapterTarget>();
 
   for (let i = 0; i < targets.length; i++) {
     const entry = targets[i]!;
     if (entry.pathPattern === '/*') {
-      const prev = wholeHostExactOnly.get(entry.host);
+      const targetMap = entry.hasPortConstraint
+        ? wholeHostPortConstrained
+        : wholeHostUnconstrained;
+      const prev = targetMap.get(entry.host);
       // Wildcard (`exactOnly === false`) takes precedence over exact-host.
-      wholeHostExactOnly.set(
+      targetMap.set(
         entry.host,
         prev === undefined ? entry.exactOnly : prev && entry.exactOnly,
       );
     } else {
       const key = `${entry.host}\0${entry.pathPattern}`;
-      if (!pathTargets.has(key)) {
+      const prev = pathTargets.get(key);
+      if (!prev) {
         pathTargets.set(key, entry);
+      } else if (prev.hasPortConstraint && !entry.hasPortConstraint) {
+        // An unconstrained path rule subsumes a port-constrained rule on the same host+path.
+        pathTargets.set(key, {
+          host: entry.host,
+          exactOnly: prev.exactOnly && entry.exactOnly,
+          pathPattern: entry.pathPattern,
+          hasPortConstraint: false,
+        });
       }
     }
   }
 
   const merged: ScopedAdapterTarget[] = [];
-  for (const [host, exactOnly] of wholeHostExactOnly.entries()) {
-    merged.push({ host, exactOnly, pathPattern: '/*' });
+  for (const [host, exactOnly] of wholeHostUnconstrained.entries()) {
+    merged.push({ host, exactOnly, pathPattern: '/*', hasPortConstraint: false });
+  }
+  for (const [host, exactOnly] of wholeHostPortConstrained.entries()) {
+    const unconstrainedExactOnly = wholeHostUnconstrained.get(host);
+    // Emit a port-constrained whole-host target only when not already fully
+    // subsumed by an unconstrained target for the same host.
+    if (
+      unconstrainedExactOnly === undefined ||
+      (unconstrainedExactOnly && !exactOnly)
+    ) {
+      merged.push({
+        host,
+        exactOnly,
+        pathPattern: '/*',
+        hasPortConstraint: true,
+      });
+    }
   }
   for (const entry of pathTargets.values()) {
-    // Whole-host `*://${host}/*` already subsumes narrower path prefixes on the same host.
-    if (!wholeHostExactOnly.has(entry.host)) {
-      merged.push(entry);
+    // Unconstrained whole-host `*://${host}/*` subsumes all path rules on the host;
+    // port-constrained whole-host subsumes only port-constrained path rules.
+    if (wholeHostUnconstrained.has(entry.host)) {
+      continue;
     }
+    if (entry.hasPortConstraint && wholeHostPortConstrained.has(entry.host)) {
+      continue;
+    }
+    merged.push(entry);
   }
   return merged;
 }
@@ -301,12 +337,14 @@ function extractScopedHostsFromRegexp(
   if (altMatch?.[1]) {
     const rawBranches = altMatch[1].split('|');
     const suffix = altMatch[2] ? altMatch[2].replace(/\\\./g, '.') : '';
+    const hasTrailingPort = altMatch[3] === ':' || altMatch[3] === '\\:';
     const hosts: ScopedAdapterTarget[] = [];
     for (let i = 0; i < rawBranches.length; i++) {
       const branch = rawBranches[i]!;
       if (!LITERAL_REGEXP_HOST_BRANCH_REGEX.test(branch)) {
         return [];
       }
+      const hasBranchPort = /\\?:\d{1,5}$/.test(branch);
       const cleaned = branch
         .replace(/\\?:\d{1,5}$/, '')
         .replace(/\\\./g, '.');
@@ -314,6 +352,7 @@ function extractScopedHostsFromRegexp(
         host: suffix ? `${cleaned}.${suffix}` : cleaned,
         exactOnly: false,
         pathPattern: '/*',
+        hasPortConstraint: hasTrailingPort || hasBranchPort,
       });
     }
     return hosts;
@@ -321,11 +360,14 @@ function extractScopedHostsFromRegexp(
 
   const literalMatch = pattern.match(REGEXP_LITERAL_HOST_REGEX);
   if (literalMatch?.[1]) {
+    const hasPortConstraint =
+      literalMatch[2] === ':' || literalMatch[2] === '\\:';
     return [
       {
         host: literalMatch[1].replace(/\\\./g, '.'),
         exactOnly: false,
         pathPattern: '/*',
+        hasPortConstraint,
       },
     ];
   }
@@ -340,12 +382,13 @@ function collectAdapterScopedHosts(
     rawHost: string,
     exactOnly: boolean,
     pathPattern = '/*',
+    hasPortConstraint = false,
   ): boolean => {
     const host = normalizeHostname(rawHost);
     if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
       return false;
     }
-    collected.push({ host, exactOnly, pathPattern });
+    collected.push({ host, exactOnly, pathPattern, hasPortConstraint });
     return true;
   };
 
@@ -373,7 +416,14 @@ function collectAdapterScopedHosts(
         );
         for (let k = 0; k < regexpHosts.length; k++) {
           const entry = regexpHosts[k]!;
-          if (recordHost(entry.host, entry.exactOnly, entry.pathPattern)) {
+          if (
+            recordHost(
+              entry.host,
+              entry.exactOnly,
+              entry.pathPattern,
+              Boolean(entry.hasPortConstraint),
+            )
+          ) {
             extractedFromRules = true;
           }
         }
@@ -653,7 +703,14 @@ export function computeAdaptiveExcludeMatches(
 
   const curatedHosts = collectEnabledCuratedAdapterHosts(settings, adapters);
   for (let i = 0; i < curatedHosts.length; i++) {
-    const { host, exactOnly, pathPattern } = curatedHosts[i]!;
+    const { host, exactOnly, pathPattern, hasPortConstraint } = curatedHosts[i]!;
+    // MV3 match patterns cannot match URL ports — skip port-constrained curated
+    // adapters (e.g. Syncthing `:8384`, InvokeAI `:9090`) so unrelated local dev
+    // servers on `localhost`, `127.0.0.1`, or `0.0.0.0` still receive native
+    // `document_start` `ctp-adaptive`.
+    if (hasPortConstraint) {
+      continue;
+    }
     // Honor both exact and parent-domain `mode: 'adaptive'` inheritance matching
     // `findMatchingSiteRule()` (while preserving explicit stricter child overrides
     // such as `google.com` = adaptive + `mail.google.com` = curated).

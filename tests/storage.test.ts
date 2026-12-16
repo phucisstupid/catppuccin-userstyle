@@ -1369,4 +1369,35 @@ describe('async storage operations and subscriptions', () => {
     expect(stripRemoteCssImports(safeLocalImport)).toContain('@import "/styles/local-theme.css";');
     expect(sanitizeCustomCss(safeLocalImport)).toContain('@import "/styles/local-theme.css";');
   });
+
+  it('neutralizes CSS Syntax Level 3 unquoted <url-token>/<bad-url-token> smuggling in both sanitizeCustomCss() and standalone stripRemoteCssImports() (Round 19 P1 #1)', () => {
+    const importVectors = [
+      '@import url( /* ); @import "https://evil.test/c.css"; */);',
+      '@import url(a"b); @import "https://evil.test/after-quote.css"; .x { content: "z"; }',
+      '.a { x: url( /* ); } @import "https://evil.test/pre-import.css"; /* */);',
+      '.a { x: url(a"b); } @import "https://evil.test/pre-quote.css"; .c { content: "z"; }',
+      String.raw`.a { x: \75rl( /* ); } @import "https://evil.test/esc-pre.css"; /* */);`,
+    ];
+
+    for (const raw of importVectors) {
+      const stripped = stripRemoteCssImports(raw);
+      expect(stripped, `stripRemoteCssImports removes evil.test: ${raw}`).not.toContain('evil.test');
+      expect(stripRemoteCssImports(stripped), `stripRemoteCssImports idempotent: ${raw}`).toBe(
+        stripped,
+      );
+
+      const sanitized = sanitizeCustomCss(raw) ?? '';
+      expect(sanitized, `sanitizeCustomCss removes evil.test: ${raw}`).not.toContain('evil.test');
+      expect(sanitizeCustomCss(sanitized) ?? '', `sanitizeCustomCss idempotent: ${raw}`).toBe(
+        sanitized,
+      );
+    }
+
+    const urlVector =
+      '.a { x: url( /* ); } .b { background: url("https://evil.test/c.png"); } /* */);';
+    const sanitizedUrl = sanitizeCustomCss(urlVector) ?? '';
+    expect(sanitizedUrl).not.toContain('evil.test');
+    expect(sanitizedUrl).toContain('url("data:,")');
+    expect(sanitizeCustomCss(sanitizedUrl)).toBe(sanitizedUrl);
+  });
 });
