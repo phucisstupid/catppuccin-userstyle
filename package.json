@@ -31,7 +31,7 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.3",
     "usercss-meta": "^0.12.0",
-    "vitest": "^3.0.5"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=20.0.0"
