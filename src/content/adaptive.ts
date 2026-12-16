@@ -337,8 +337,8 @@ interface ChunkCandidate {
   readonly tag: string;
   readonly insideCodeBlock: boolean;
   readonly alreadyTagged: boolean;
-  readonly needsResample: boolean;
-  readonly prevResolvedBg: RgbTuple | undefined;
+  needsResample: boolean;
+  prevResolvedBg: RgbTuple | undefined;
   strippedInPhase2: boolean;
 }
 
@@ -1209,6 +1209,12 @@ export class AdaptiveHarmonizer {
       }
       if (dirty) {
         this.dirtyStyleResample.delete(deferred.el);
+        if (!deferred.needsResample) {
+          deferred.needsResample = true;
+          deferred.prevResolvedBg = this.resolvedBgCache.get(deferred.el);
+        }
+        this.originalSamples.delete(deferred.el);
+        this.resolvedBgCache.delete(deferred.el);
       }
       if (deferred.needsResample && deferred.alreadyTagged && !deferred.strippedInPhase2) {
         hasAnyUnstrippedResample = true;
@@ -1523,14 +1529,18 @@ export class AdaptiveHarmonizer {
       if (rec.type === 'attributes') {
         const target = rec.target as Element;
         if (target.nodeType === 1) {
-          if (
-            this.deferredHidden.has(target) ||
-            this.hiddenContainers.has(target)
-          ) {
+          if (this.deferredHidden.has(target)) {
             this.queuePendingMutation(target);
-          } else if (
+            continue;
+          }
+          if (this.hiddenContainers.has(target)) {
+            this.queuePendingMutation(target);
+          }
+          if (
             (rec.attributeName === 'class' || rec.attributeName === 'style') &&
-            this.processedGen.get(target) === this.scanGeneration
+            !this.dirtyStyleResample.has(target) &&
+            (this.processedGen.get(target) === this.scanGeneration ||
+              this.originalSamples.has(target))
           ) {
             const tag = target.tagName.toUpperCase();
             if (tag !== 'HTML' && tag !== 'BODY') {

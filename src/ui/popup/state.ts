@@ -526,7 +526,7 @@ export function createPopupStore(
     );
   }
 
-  async function reapplyActiveTab(renderOnUpdate = false): Promise<boolean> {
+  async function reapplyActiveTab(renderOnUpdate = true): Promise<boolean> {
     if (!inExtension) {
       ++diagSeq;
       state.diagnostics = computeMockDiagnostics(state);
@@ -538,7 +538,7 @@ export function createPopupStore(
 
     const myDiagSeq = ++diagSeq;
     const res = await requestReapplyTheme({ tabId: state.activeTabId });
-    if (res.ok && res.diagnostics !== undefined) {
+    if (res.ok && res.diagnostics != null) {
       if (myDiagSeq === diagSeq) {
         state.diagnostics = res.diagnostics;
         state.diagnosticsPending = false;
@@ -549,9 +549,13 @@ export function createPopupStore(
       return true;
     }
     if (myDiagSeq === diagSeq) {
-      await refreshDiagnostics();
+      state.diagnostics = null;
+      state.diagnosticsPending = false;
+      if (renderOnUpdate) {
+        render();
+      }
     }
-    return res.ok;
+    return false;
   }
 
   function handleSystemColorSchemeChange(nextPrefersDark: boolean): void {

@@ -78,6 +78,8 @@ interface MockChromeConfig {
   diagnostics?: PageDiagnostics | null;
   diagnosticsDelayMs?: number;
   reapplyDiagnostics?: PageDiagnostics | null;
+  reapplyShouldFail?: boolean;
+  reapplyFailError?: string;
   updateShouldFail?: boolean;
   manualUpdateQueue?: boolean;
   reapplyDelayMs?: number;
@@ -332,9 +334,18 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
                 setTimeout(resolve, cfg.reapplyDelayMs);
               });
             }
+            if (cfg.reapplyShouldFail) {
+              return {
+                ok: false,
+                error: cfg.reapplyFailError ?? 'Unable to apply theme to this tab.',
+              };
+            }
             return {
               ok: true,
-              diagnostics: cfg.reapplyDiagnostics ?? cfg.diagnostics ?? null,
+              diagnostics:
+                'reapplyDiagnostics' in cfg
+                  ? (cfg.reapplyDiagnostics ?? null)
+                  : (cfg.diagnostics ?? null),
             };
           }
           case 'IMPORT_SETTINGS': {
@@ -1884,6 +1895,18 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       installMockChrome({
         settings: createDefaultSettings(),
         activeTab: { id: 1, url: 'https://github.com/' },
+        diagnostics: {
+          hostname: 'github.com',
+          enabled: true,
+          activeEngine: 'curated',
+          adapterId: 'github',
+          adapterName: 'GitHub',
+          flavor: 'mocha',
+          accent: 'mauve',
+          injectionMs: 1.2,
+          styleBytes: 16000,
+          adaptiveNodesStyled: 0,
+        },
       });
       await import('../src/ui/popup/popup');
       document.dispatchEvent(new Event('DOMContentLoaded'));
@@ -1901,6 +1924,7 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
 
       reapplyBtn.click();
       await flushUi();
+      expect(reapplyLabel.textContent).toBe('Applied');
       expect(reapplyStatus.textContent).toMatch(/Theme reapplied/i);
 
       // 2. Options Theme arrow-key navigation updates live preview instantaneously, debounces IPC by 150ms,
@@ -2265,6 +2289,123 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
           }
         }
       }
+    });
+
+    it('reports Failed on errored or null-diagnostics REAPPLY_THEME and disables #reapply-btn on restricted/ungranted tabs (Round 18 #2/#3)', async () => {
+      const validDiag: PageDiagnostics = {
+        hostname: 'github.com',
+        enabled: true,
+        activeEngine: 'curated',
+        adapterId: 'github',
+        adapterName: 'GitHub',
+        flavor: 'mocha',
+        accent: 'mauve',
+        injectionMs: 1.1,
+        styleBytes: 15000,
+        adaptiveNodesStyled: 0,
+      };
+
+      // 1. REAPPLY_THEME returning { ok: false, error } -> Failed / Reapply failed / Reload tab to activate
+      mountHtmlDocument(POPUP_HTML);
+      installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 11, url: 'https://github.com/catppuccin/userstyle' },
+        diagnostics: validDiag,
+        reapplyShouldFail: true,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const reapplyBtn1 = document.getElementById('reapply-btn') as HTMLButtonElement;
+      const reapplyLabel1 = document.getElementById('reapply-label')!;
+      const reapplyStatus1 = document.getElementById('reapply-status')!;
+      const siteStatus1 = document.getElementById('site-status-text')!;
+      expect(reapplyBtn1.disabled).toBe(false);
+      reapplyBtn1.click();
+      await flushUi();
+      expect(reapplyLabel1.textContent).toBe('Failed');
+      expect(reapplyStatus1.textContent).toBe('Reapply failed');
+      expect(siteStatus1.textContent).toBe('Reload tab to activate');
+
+      // 2. REAPPLY_THEME returning { ok: true, diagnostics: null } -> ALSO treated as Failed (never "Applied"!)
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(POPUP_HTML);
+      installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 12, url: 'https://github.com/catppuccin/userstyle' },
+        diagnostics: validDiag,
+        reapplyDiagnostics: null,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const reapplyBtn2 = document.getElementById('reapply-btn') as HTMLButtonElement;
+      const reapplyLabel2 = document.getElementById('reapply-label')!;
+      const reapplyStatus2 = document.getElementById('reapply-status')!;
+      const siteStatus2 = document.getElementById('site-status-text')!;
+      expect(reapplyBtn2.disabled).toBe(false);
+      reapplyBtn2.click();
+      await flushUi();
+      expect(reapplyLabel2.textContent).toBe('Failed');
+      expect(reapplyStatus2.textContent).toBe('Reapply failed');
+      expect(siteStatus2.textContent).toBe('Reload tab to activate');
+
+      // 3. Restricted browser store hosts (Chrome Web Store & AMO) -> disabled + exact tooltip + 0 REAPPLY_THEME IPC
+      for (const restrictedUrl of [
+        'https://chromewebstore.google.com/detail/catppuccin/abc',
+        'https://addons.mozilla.org/en-US/firefox/addon/catppuccin/',
+      ]) {
+        vi.resetModules();
+        while (docCleanups.length > 0) docCleanups.pop()?.();
+        while (winCleanups.length > 0) winCleanups.pop()?.();
+        mountHtmlDocument(POPUP_HTML);
+        const restrictedMock = installMockChrome({
+          settings: createDefaultSettings(),
+          activeTab: { id: 13, url: restrictedUrl },
+        });
+        await import('../src/ui/popup/popup');
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushUi();
+
+        const btn = document.getElementById('reapply-btn') as HTMLButtonElement;
+        expect(btn.disabled).toBe(true);
+        expect(btn.title).toBe('Browser policy prevents theming this page');
+
+        // Verify click-handler guard rejects even a forced synthetic click
+        btn.disabled = false;
+        btn.click();
+        await flushUi();
+        expect(restrictedMock.sentMessages.filter((m) => m.type === 'REAPPLY_THEME')).toHaveLength(
+          0,
+        );
+      }
+
+      // 4. Ungranted Firefox MV3 host permissions -> disabled + exact tooltip + 0 REAPPLY_THEME IPC
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(POPUP_HTML);
+      const ungrantedMock = installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 14, url: 'https://github.com/catppuccin/userstyle' },
+        hasHostPermissions: false,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const ungrantedBtn = document.getElementById('reapply-btn') as HTMLButtonElement;
+      expect(ungrantedBtn.disabled).toBe(true);
+      expect(ungrantedBtn.title).toBe('Grant site access first');
+
+      ungrantedBtn.disabled = false;
+      ungrantedBtn.click();
+      await flushUi();
+      expect(ungrantedMock.sentMessages.filter((m) => m.type === 'REAPPLY_THEME')).toHaveLength(0);
     });
   });
 });

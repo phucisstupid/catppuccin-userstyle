@@ -240,7 +240,13 @@ export async function handleRuntimeMessageInState(
       if (typeof message.tabId === 'number') {
         const tab = await tabsApi.get(message.tabId);
         if (!tab || tab.id === undefined || !isThemeableUrl(tab.url)) {
-          return { ok: true, diagnostics: null };
+          if (tab?.id !== undefined) {
+            await updateTitleForTabInState(state, tab, settings, null);
+          }
+          return {
+            ok: false,
+            error: 'Unable to apply theme to this tab.',
+          };
         }
         let res = await sendTabMessage(tab.id, {
           type: 'REAPPLY_THEME',
@@ -261,13 +267,19 @@ export async function handleRuntimeMessageInState(
               settings,
             });
           } catch {
-            // Restricted or closed tab; degrade gracefully.
+            // Restricted or closed tab; fail honestly below.
           }
         }
         const diagnostics = res.ok
           ? enrichPageDiagnosticsInState(state, res.diagnostics ?? null)
           : null;
         await updateTitleForTabInState(state, tab, settings, diagnostics);
+        if (!res.ok || diagnostics === null) {
+          return {
+            ok: false,
+            error: 'Unable to apply theme to this tab.',
+          };
+        }
         return { ok: true, diagnostics };
       }
 

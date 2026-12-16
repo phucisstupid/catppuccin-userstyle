@@ -339,13 +339,23 @@ async function initPopup(): Promise<void> {
     }
 
     // Footer Reapply availability
-    const canReapply = hasSite && state.settings.globalEnabled;
+    const missingPermissions = inExtension && !state.hostPermissionsGranted;
+    const restrictedHost = inExtension && hasSite && isRestrictedWebHost(state.hostname);
+    const canReapply =
+      hasSite &&
+      state.settings.globalEnabled &&
+      !missingPermissions &&
+      !restrictedHost;
     reapplyBtn.disabled = !canReapply || reapplyInFlight;
     reapplyBtn.title = !hasSite
       ? 'Unavailable on browser pages'
       : !state.settings.globalEnabled
         ? 'Catppuccin is paused globally'
-        : 'Reapply theme to current tab';
+        : missingPermissions
+          ? 'Grant site access first'
+          : restrictedHost
+            ? 'Browser policy prevents theming this page'
+            : 'Reapply theme to current tab';
 
     // Flavor 4-way segmented control
     autoSystemToggle.checked = state.settings.autoSystemTheme;
@@ -528,7 +538,13 @@ async function initPopup(): Promise<void> {
 
   let reapplyTimer: number | undefined;
   reapplyBtn.addEventListener('click', () => {
-    if (reapplyInFlight || !state.hostname || !state.settings.globalEnabled) {
+    if (
+      reapplyInFlight ||
+      !state.hostname ||
+      !state.settings.globalEnabled ||
+      (inExtension &&
+        (!state.hostPermissionsGranted || isRestrictedWebHost(state.hostname)))
+    ) {
       return;
     }
     reapplyInFlight = true;
@@ -546,7 +562,7 @@ async function initPopup(): Promise<void> {
     void (async () => {
       let appliedOk = false;
       try {
-        appliedOk = await store.reapplyActiveTab();
+        appliedOk = await store.reapplyActiveTab(false);
       } catch {
         appliedOk = false;
       } finally {

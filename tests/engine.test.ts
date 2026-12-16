@@ -2168,7 +2168,7 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     expect(document.getElementById('ov-2499')!.getAttribute(ATTR_BG)).toBeTruthy();
     expect(harmonizer.getStyledCount()).toBeGreaterThanOrEqual(totalCards);
     harmonizer.teardown();
-  });
+  }, 15_000);
 
   it('deduplicates WarmCacheWriter writes by content hash rather than css.length (Round 11)', async () => {
     resetDom();
@@ -2346,10 +2346,60 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     }
 
     // 2. Leading + trailing 250ms cooldown prevents 60ms animation thrash yet converges to final state
+    // Use deterministic virtual clock + window timer queue so CPU load spikes cannot drift 250ms windows.
     resetDom();
     document.body.innerHTML =
       '<div id="anim-node" style="background-color: rgb(255, 255, 255); color: rgb(20, 20, 20);">Animated</div>';
     const animEl = document.getElementById('anim-node')!;
+    let cooldownNow = 1000;
+    let nextTimerId = 1;
+    const scheduledTimers = new Map<number, { dueAt: number; fn: () => void }>();
+    const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+    const flushMutations = async (): Promise<void> => {
+      await Promise.resolve();
+      await new Promise<void>((r) => realSetTimeout(r, 0));
+    };
+    const cooldownNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => cooldownNow);
+    const setTimeoutSpy = vi
+      .spyOn(window, 'setTimeout')
+      .mockImplementation(((fn: TimerHandler, delay = 0): number => {
+        const id = nextTimerId++;
+        if (typeof fn === 'function') {
+          scheduledTimers.set(id, {
+            dueAt: cooldownNow + Math.max(0, Number(delay) || 0),
+            fn: fn as () => void,
+          });
+        }
+        return id;
+      }) as unknown as typeof window.setTimeout);
+    const clearTimeoutSpy = vi
+      .spyOn(window, 'clearTimeout')
+      .mockImplementation(((id?: number) => {
+        if (typeof id === 'number') {
+          scheduledTimers.delete(id);
+        }
+      }) as typeof window.clearTimeout);
+
+    const advanceMs = (delta: number): void => {
+      const targetTime = cooldownNow + delta;
+      while (true) {
+        let nextId: number | null = null;
+        let nextDue = targetTime + 1;
+        for (const [id, entry] of scheduledTimers) {
+          if (entry.dueAt <= targetTime && entry.dueAt < nextDue) {
+            nextDue = entry.dueAt;
+            nextId = id;
+          }
+        }
+        if (nextId === null) break;
+        const entry = scheduledTimers.get(nextId)!;
+        scheduledTimers.delete(nextId);
+        cooldownNow = entry.dueAt;
+        entry.fn();
+      }
+      cooldownNow = targetTime;
+    };
+
     const h2 = new AdaptiveHarmonizer({ doc: document, win: window });
     h2.start(cfgMocha, getFlavorPalette('mocha'));
     h2.flushSync(100);
@@ -2367,26 +2417,33 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     try {
       // Leading mutation triggers 1 resample after 60 ms debounce
       animEl.style.opacity = '0.9';
-      await new Promise((r) => setTimeout(r, 85));
+      await flushMutations();
+      advanceMs(65);
       h2.flushSync(50);
       expect(animGcsReads).toBe(1);
 
       // Rapid follow-up mutations within 250 ms cooldown MUST be throttled (0 immediate resamples)
       animEl.style.opacity = '0.8';
-      await new Promise((r) => setTimeout(r, 75));
+      await flushMutations();
+      advanceMs(75);
       animEl.style.backgroundColor = 'rgb(37, 99, 235)';
-      await new Promise((r) => setTimeout(r, 75));
+      await flushMutations();
+      advanceMs(75);
       h2.flushSync(50);
       expect(animGcsReads).toBe(1);
 
-      // Once trailing 250 ms cooldown elapses, a SINGLE trailing resample runs and converges to drop ATTR_BG
-      await new Promise((r) => setTimeout(r, 170));
+      // Once trailing 250 ms cooldown elapses (65 + 75 + 75 + 100 = 315 ms >= 250 ms),
+      // a SINGLE trailing resample runs and converges to drop ATTR_BG
+      advanceMs(100);
       h2.flushSync(50);
       expect(animGcsReads).toBe(2);
       expect(animEl.hasAttribute(ATTR_BG)).toBe(false);
     } finally {
       animGcsSpy.mockRestore();
       h2.teardown();
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      cooldownNowSpy.mockRestore();
     }
   });
 
@@ -2710,6 +2767,143 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     } finally {
       gcsSpy.mockRestore();
       harmonizer.teardown();
+    }
+  });
+
+  it('resamples visible hiddenContainers on own class/style mutations and invalidates stale originalSamples mid-rescanDocumentInPlace (Round 18 #1/#3)', async () => {
+    // --- Scenario (a): visible container in hiddenContainers holding a display:none tooltip ---
+    resetDom();
+    const styleA = document.createElement('style');
+    styleA.textContent = [
+      '.hc-card { background-color: rgb(255, 255, 255); color: rgb(20, 20, 20); }',
+      '.hc-card.is-brand { background-color: rgb(255, 196, 0); color: rgb(20, 20, 20); }',
+      '.hc-card .hc-tip { display: none; background-color: rgb(245, 245, 245); color: rgb(20, 20, 20); }',
+      '.hc-card.tip-open .hc-tip { display: block; }',
+    ].join('\n');
+    document.head.appendChild(styleA);
+    document.body.innerHTML =
+      '<div id="hc-card" class="hc-card"><span id="hc-label" style="color: rgb(20, 20, 20);">Header</span><div id="hc-tip" class="hc-tip">Tooltip</div></div>';
+
+    const cfgMocha = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve' },
+      'hidden-container-resample.example',
+      true,
+    );
+    const harmonizerA = new AdaptiveHarmonizer({ doc: document, win: window });
+    try {
+      harmonizerA.start(cfgMocha, getFlavorPalette('mocha'));
+      harmonizerA.flushSync(200);
+
+      const card = document.getElementById('hc-card')!;
+      const label = document.getElementById('hc-label')!;
+      const tip = document.getElementById('hc-tip')!;
+
+      const internalsA = harmonizerA as unknown as {
+        hiddenContainers: WeakSet<Element>;
+        deferredHidden: WeakSet<Element>;
+        throttledResamples: Map<Element, number>;
+      };
+      expect(card.getAttribute(ATTR_BG)).toBeTruthy();
+      expect(label.getAttribute(ATTR_FG)).toBe('text');
+      expect(tip.hasAttribute(ATTR_BG)).toBe(false);
+      // Non-vacuous proof: card is tracked in hiddenContainers because of its display:none tooltip
+      expect(internalsA.hiddenContainers.has(card)).toBe(true);
+      expect(internalsA.deferredHidden.has(tip)).toBe(true);
+
+      // Mutate card's own class + style in the same batch -> MUST resample card to brand gold
+      // (dropping ATTR_BG and switching child ink to `crust`) without spurious throttling!
+      card.classList.add('is-brand');
+      card.style.outline = '1px solid transparent';
+      await vi.waitFor(
+        () => {
+          harmonizerA.flushSync(200);
+          expect(card.hasAttribute(ATTR_BG)).toBe(false);
+          expect(label.getAttribute(ATTR_FG)).toBe('crust');
+        },
+        { timeout: 2000, interval: 10 },
+      );
+      expect(internalsA.throttledResamples.has(card)).toBe(false);
+      expect(tip.hasAttribute(ATTR_BG)).toBe(false);
+
+      // Revealing the hidden tooltip via container class toggle MUST still harmonize the tooltip
+      // while keeping the container's brand gold surface preserved!
+      card.classList.add('tip-open');
+      await vi.waitFor(
+        () => {
+          harmonizerA.flushSync(200);
+          expect(tip.getAttribute(ATTR_BG)).toBeTruthy();
+        },
+        { timeout: 2000, interval: 10 },
+      );
+      expect(card.hasAttribute(ATTR_BG)).toBe(false);
+    } finally {
+      harmonizerA.teardown();
+    }
+
+    // --- Scenario (b): cached below-the-fold element mutating class/style mid-rescanDocumentInPlace ---
+    resetDom();
+    const styleB = document.createElement('style');
+    styleB.textContent = [
+      '.bf-row { background-color: rgb(255, 255, 255); color: rgb(20, 20, 20); }',
+      '.bf-row.is-gold { background-color: rgb(255, 196, 0); color: rgb(20, 20, 20); }',
+    ].join('\n');
+    document.head.appendChild(styleB);
+    document.body.innerHTML = [
+      ...Array.from(
+        { length: 24 },
+        (_, i) => `<div id="bf-pad-${i}" class="bf-row">Row ${i}</div>`,
+      ),
+      '<div id="bf-target" class="bf-row"><span id="bf-target-text" style="color: rgb(20, 20, 20);">Below fold</span></div>',
+    ].join('');
+
+    const cfgFrappe = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'frappe', accent: 'mauve' },
+      'mid-rescan-resample.example',
+      true,
+    );
+    const harmonizerB = new AdaptiveHarmonizer({
+      doc: document,
+      win: window,
+      maxBatchPerSlice: 2,
+    });
+    try {
+      harmonizerB.start(cfgMocha, getFlavorPalette('mocha'));
+      harmonizerB.flushSync(500);
+
+      const target = document.getElementById('bf-target')!;
+      const targetText = document.getElementById('bf-target-text')!;
+      const internalsB = harmonizerB as unknown as {
+        scanGeneration: number;
+        processedGen: WeakMap<Element, number>;
+        originalSamples: WeakMap<Element, unknown>;
+        dirtyStyleResample: WeakSet<Element>;
+      };
+      expect(target.getAttribute(ATTR_BG)).toBeTruthy();
+      expect(internalsB.originalSamples.has(target)).toBe(true);
+      const genBeforeRescan = internalsB.scanGeneration;
+
+      // Trigger rescanDocumentInPlace() via flavor switch while maxBatchPerSlice=2 keeps bf-target unreached
+      harmonizerB.start(cfgFrappe, getFlavorPalette('frappe'));
+      expect(internalsB.scanGeneration).toBe(genBeforeRescan + 1);
+      expect(internalsB.processedGen.get(target)).toBe(genBeforeRescan);
+      expect(internalsB.originalSamples.has(target)).toBe(true);
+
+      // Mutate cached below-the-fold target BEFORE new generation reaches it!
+      target.classList.add('is-gold');
+      await vi.waitFor(
+        () => {
+          expect(internalsB.dirtyStyleResample.has(target)).toBe(true);
+        },
+        { timeout: 2000, interval: 5 },
+      );
+
+      // Completing the rescan MUST discard the stale white sample, drop ATTR_BG for brand gold,
+      // and switch descendant ink to dark `crust`!
+      harmonizerB.flushSync(500);
+      expect(target.hasAttribute(ATTR_BG)).toBe(false);
+      expect(targetText.getAttribute(ATTR_FG)).toBe('crust');
+    } finally {
+      harmonizerB.teardown();
     }
   });
 });

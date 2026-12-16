@@ -3486,4 +3486,172 @@ describe('background runtime message routing', () => {
       (globalThis as Record<string, unknown>).chrome = prevChrome;
     }
   });
+
+  it('returns honest { ok: false } on single-tab REAPPLY_THEME failures while preserving healthy single-tab and broadcast reapply (Round 18 #2)', async () => {
+    const extId = 'r18-reapply-ext';
+    const ownSender: BrowserMessageSender = {
+      id: extId,
+      url: `chrome-extension://${extId}/ui/popup/popup.html`,
+    };
+    const settings = createDefaultSettings();
+    const tabsById = new Map<number, BrowserTab>([
+      [10, { id: 10, url: 'chrome://settings' }],
+      [11, { id: 11, url: 'https://chromewebstore.google.com/detail/catppuccin/abc' }],
+      [12, { id: 12, url: 'https://github.com/catppuccin/userstyle' }],
+      [13, { id: 13, url: 'https://github.com/catppuccin/userstyle' }],
+    ]);
+    const setTitleTabs: number[] = [];
+    const sentTabMessages: Array<{ tabId: number; msg: Record<string, unknown> }> = [];
+    const executeScriptTabs: number[] = [];
+    const healthyDiag = {
+      hostname: 'github.com',
+      enabled: true,
+      activeEngine: 'curated' as const,
+      adapterId: 'github',
+      adapterName: 'GitHub',
+      flavor: 'mocha' as const,
+      accent: 'mauve' as const,
+      injectionMs: 0.9,
+      styleBytes: 14000,
+      adaptiveNodesStyled: 0,
+    };
+
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: extId,
+        lastError: undefined,
+        getURL: (p: string) => `chrome-extension://${extId}/${p}`,
+      },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: settings }),
+          set: async () => {},
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: {
+        get: async (tabId: number) => {
+          const tab = tabsById.get(tabId);
+          if (!tab) {
+            throw new Error(`No tab with id: ${tabId}`);
+          }
+          return tab;
+        },
+        query: async () => Array.from(tabsById.values()),
+        sendMessage: async (tabId: number, msg: Record<string, unknown>) => {
+          sentTabMessages.push({ tabId, msg });
+          if (tabId === 11) {
+            throw new Error('Could not establish connection. Receiving end does not exist.');
+          }
+          if (tabId === 12) {
+            return { ok: true, diagnostics: null };
+          }
+          if (tabId === 13) {
+            return { ok: true, diagnostics: healthyDiag };
+          }
+          return { ok: true };
+        },
+      },
+      scripting: {
+        executeScript: async (injection: { target: { tabId: number } }) => {
+          executeScriptTabs.push(injection.target.tabId);
+          if (injection.target.tabId === 11) {
+            throw new Error('The extensions gallery cannot be scripted.');
+          }
+          return [];
+        },
+      },
+      action: {
+        setTitle: async (details: { tabId?: number }) => {
+          if (typeof details.tabId === 'number') {
+            setTitleTabs.push(details.tabId);
+          }
+        },
+        setBadgeText: async () => {},
+      },
+    };
+
+    try {
+      const bg = createBackgroundState();
+
+      // 1. Missing tab -> { ok: false, error } without calling setTitle
+      const missingRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'REAPPLY_THEME', tabId: 999 },
+        ownSender,
+      );
+      expect(missingRes).toEqual({
+        ok: false,
+        error: 'Unable to apply theme to this tab.',
+      });
+      expect(setTitleTabs).toEqual([]);
+
+      // 2. Non-themeable chrome://settings -> updates title with null & returns { ok: false, error }
+      const chromeUrlRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'REAPPLY_THEME', tabId: 10 },
+        ownSender,
+      );
+      expect(chromeUrlRes).toEqual({
+        ok: false,
+        error: 'Unable to apply theme to this tab.',
+      });
+      expect(setTitleTabs).toContain(10);
+
+      // 3. Restricted webstore host where sendMessage + executeScript retry both fail -> { ok: false, error }
+      const failedInjectRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'REAPPLY_THEME', tabId: 11 },
+        ownSender,
+      );
+      expect(failedInjectRes).toEqual({
+        ok: false,
+        error: 'Unable to apply theme to this tab.',
+      });
+      expect(executeScriptTabs).toContain(11);
+      expect(setTitleTabs).toContain(11);
+
+      // 4. Tab replying { ok: true, diagnostics: null } -> treated as failure ({ ok: false, error })
+      const nullDiagRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'REAPPLY_THEME', tabId: 12 },
+        ownSender,
+      );
+      expect(nullDiagRes).toEqual({
+        ok: false,
+        error: 'Unable to apply theme to this tab.',
+      });
+      expect(setTitleTabs).toContain(12);
+
+      // 5. Healthy tab -> { ok: true, diagnostics } with live diagnostics
+      const okRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'REAPPLY_THEME', tabId: 13 },
+        ownSender,
+      );
+      expect(okRes.ok).toBe(true);
+      expect('diagnostics' in okRes && okRes.diagnostics?.hostname).toBe('github.com');
+      expect('diagnostics' in okRes && okRes.diagnostics?.activeEngine).toBe('curated');
+
+      // 6. Broadcast REAPPLY_THEME (no tabId) continues working across themeable open tabs
+      const sentBeforeBroadcast = sentTabMessages.length;
+      const broadcastRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'REAPPLY_THEME' },
+        ownSender,
+      );
+      expect(broadcastRes).toEqual({ ok: true });
+      const broadcastTargets = sentTabMessages
+        .slice(sentBeforeBroadcast)
+        .map((entry) => entry.tabId);
+      expect(broadcastTargets).toContain(13);
+      expect(broadcastTargets).not.toContain(10);
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
 });
