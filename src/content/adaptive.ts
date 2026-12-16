@@ -872,20 +872,43 @@ export class AdaptiveHarmonizer {
 
     let styleEl = this.shadowStyles.get(shadow);
     if (!styleEl || !styleEl.isConnected) {
-      styleEl = this.doc.createElement('style');
-      styleEl.setAttribute(STYLE_MANAGED_ATTR, '1');
-      styleEl.setAttribute(SHADOW_STYLE_ATTR, '1');
-      const nonce = detectPageNonce(this.doc);
-      if (nonce) {
-        styleEl.setAttribute('nonce', nonce);
-        try {
-          (styleEl as HTMLStyleElement & { nonce?: string }).nonce = nonce;
-        } catch {
-          // Ignore read-only nonce IDL property in restricted environments.
+      // Adopt an existing managed shadow `<style>` left behind by an orphaned
+      // Chrome MV3 instance and prune any duplicates so reload never stacks nodes.
+      const existingStyles = shadow.querySelectorAll<HTMLStyleElement>(
+        `style[${SHADOW_STYLE_ATTR}="1"]`,
+      );
+      let adopted: HTMLStyleElement | null = null;
+      for (let i = 0; i < existingStyles.length; i++) {
+        const candidate = existingStyles[i]!;
+        if (!adopted && candidate.isConnected) {
+          adopted = candidate;
+        } else {
+          candidate.parentNode?.removeChild(candidate);
         }
       }
-      styleEl.textContent = this.currentShadowCss;
-      shadow.appendChild(styleEl);
+
+      if (adopted) {
+        styleEl = adopted;
+        styleEl.setAttribute(STYLE_MANAGED_ATTR, '1');
+        if (styleEl.textContent !== this.currentShadowCss) {
+          styleEl.textContent = this.currentShadowCss;
+        }
+      } else {
+        styleEl = this.doc.createElement('style');
+        styleEl.setAttribute(STYLE_MANAGED_ATTR, '1');
+        styleEl.setAttribute(SHADOW_STYLE_ATTR, '1');
+        const nonce = detectPageNonce(this.doc);
+        if (nonce) {
+          styleEl.setAttribute('nonce', nonce);
+          try {
+            (styleEl as HTMLStyleElement & { nonce?: string }).nonce = nonce;
+          } catch {
+            // Ignore read-only nonce IDL property in restricted environments.
+          }
+        }
+        styleEl.textContent = this.currentShadowCss;
+        shadow.appendChild(styleEl);
+      }
       this.shadowStyles.set(shadow, styleEl);
     } else if (styleEl.textContent !== this.currentShadowCss) {
       styleEl.textContent = this.currentShadowCss;
@@ -953,6 +976,13 @@ export class AdaptiveHarmonizer {
         styleEl.parentNode?.removeChild(styleEl);
       }
       try {
+        const strays = shadow.querySelectorAll(
+          `style[${SHADOW_STYLE_ATTR}="1"]`,
+        );
+        for (let i = 0; i < strays.length; i++) {
+          const stray = strays[i];
+          stray?.parentNode?.removeChild(stray);
+        }
         this.stripHarmonizerAttributes(shadow);
       } catch {
         // Ignore detached shadow roots.

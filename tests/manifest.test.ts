@@ -8,7 +8,7 @@ import {
 } from '../scripts/compiler/less-pipeline';
 import {
   FILE_EXPLORER_PROVIDERS,
-  FILE_ICON_PREVIEW_SAMPLES,
+  LIVE_ICON_PREVIEW_SPECS,
 } from '../src/shared/file-icons-meta';
 import { getPrepaintVariants } from '../src/shared/prepaint';
 
@@ -369,7 +369,7 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
         'utf8',
       );
       const providerDescriptionSamples = FILE_EXPLORER_PROVIDERS.map((p) => p.description);
-      const uniquePreviewSample = FILE_ICON_PREVIEW_SAMPLES[0]!; // 'folder_src_open'
+      const uniquePreviewSample = LIVE_ICON_PREVIEW_SPECS[0]!.iconId; // 'folder_src_open'
       expect(providerDescriptionSamples.length).toBeGreaterThan(0);
       expect(uniquePreviewSample).toBeTruthy();
 
@@ -391,8 +391,12 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       }
       expect(
         optionsJsText,
-        `[${browser}] options.js must contain FILE_ICON_PREVIEW_SAMPLES entry "${uniquePreviewSample}"`,
+        `[${browser}] options.js must contain canonical LIVE_ICON_PREVIEW_SPECS entry "${uniquePreviewSample}"`,
       ).toContain(uniquePreviewSample);
+      expect(
+        optionsJsText,
+        `[${browser}] options.js must not contain removed dead export FILE_ICON_PREVIEW_SAMPLES`,
+      ).not.toContain('FILE_ICON_PREVIEW_SAMPLES');
       for (const [bundleName, bundleText] of [
         ['content.js', contentJsText],
         ['background.js', bgJsText],
@@ -400,7 +404,7 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       ] as const) {
         expect(
           bundleText,
-          `[${browser}] ${bundleName} must not bundle FILE_ICON_PREVIEW_SAMPLES entry "${uniquePreviewSample}"`,
+          `[${browser}] ${bundleName} must not bundle LIVE_ICON_PREVIEW_SPECS entry "${uniquePreviewSample}"`,
         ).not.toContain(uniquePreviewSample);
       }
 

@@ -48,7 +48,7 @@ import {
 } from '../src/shared/file-icons';
 import {
   FILE_EXPLORER_PROVIDERS,
-  FILE_ICON_PREVIEW_SAMPLES,
+  LIVE_ICON_PREVIEW_SPECS,
 } from '../src/shared/file-icons-meta';
 import { FLAVOR_IDS, PALETTES } from '../src/shared/palette';
 import {
@@ -118,7 +118,9 @@ describe('Compiled 656-icon Catppuccin File Explorer Icons pack audit', () => {
       'symlink',
       'folder_symlink',
       'folder_symlink_open',
-      ...FILE_ICON_PREVIEW_SAMPLES,
+      ...LIVE_ICON_PREVIEW_SPECS.flatMap((spec) =>
+        spec.genericFallbackId ? [spec.iconId, spec.genericFallbackId] : [spec.iconId],
+      ),
     ]) {
       expect(pack.icons[coreId], `Missing core icon "${coreId}"`).toBeTruthy();
     }
@@ -1810,5 +1812,72 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
       rafSpy.mockRestore();
       engine.teardown();
     }
+  });
+
+  it('cleans up stray orphan <style> and [data-catppuccin-file-explorer-icons] row attributes when a fresh FileExplorerIconsEngine runs sync({ provider: null }) (Round 21 #2)', async () => {
+    resetDom();
+    document.body.innerHTML = `
+      <div id="repo-tree">
+        <div class="react-directory-filename-column">
+          <svg class="octicon-file"></svg>
+          <div class="react-directory-filename-cell"><a>index.ts</a></div>
+        </div>
+      </div>
+    `;
+
+    // 1. Orphaned prior instance leaves <style id="ctp-file-icons-style"> + row attributes in DOM
+    const oldEngine = new FileExplorerIconsEngine({
+      doc: document,
+      win: window,
+      fetchPackFn: async () => ({ ok: true, pack }),
+    });
+    oldEngine.sync({
+      provider: 'github',
+      flavor: 'mocha',
+      specificFolders: true,
+      monochrome: false,
+    });
+    await oldEngine.flushPending();
+    expect(document.getElementById(FILE_ICONS_STYLE_ID)).not.toBeNull();
+    expect(document.querySelectorAll(`[${FILE_ICONS_ATTR}]`)).toHaveLength(1);
+
+    oldEngine.detachAsOrphan();
+    // Orphan detach intentionally leaves DOM artifacts intact until replacement takes over
+    expect(document.getElementById(FILE_ICONS_STYLE_ID)).not.toBeNull();
+    expect(document.querySelectorAll(`[${FILE_ICONS_ATTR}]`)).toHaveLength(1);
+
+    // Fresh replacement engine running sync({ provider: null }) MUST strip BOTH orphan <style> & row attrs!
+    const freshEngine1 = new FileExplorerIconsEngine({
+      doc: document,
+      win: window,
+      fetchPackFn: async () => ({ ok: true, pack }),
+    });
+    freshEngine1.sync({
+      provider: null,
+      flavor: 'mocha',
+      specificFolders: true,
+      monochrome: false,
+    });
+    expect(document.getElementById(FILE_ICONS_STYLE_ID)).toBeNull();
+    expect(document.querySelectorAll(`[${FILE_ICONS_ATTR}]`)).toHaveLength(0);
+
+    // 2. Stray row attributes WITHOUT <style id="ctp-file-icons-style"> present MUST also be cleaned!
+    const strayRow = document.querySelector('.react-directory-filename-column')!;
+    strayRow.setAttribute(FILE_ICONS_ATTR, 'typescript');
+    expect(document.getElementById(FILE_ICONS_STYLE_ID)).toBeNull();
+    expect(document.querySelectorAll(`[${FILE_ICONS_ATTR}]`)).toHaveLength(1);
+
+    const freshEngine2 = new FileExplorerIconsEngine({
+      doc: document,
+      win: window,
+      fetchPackFn: async () => ({ ok: true, pack }),
+    });
+    freshEngine2.sync({
+      provider: null,
+      flavor: 'mocha',
+      specificFolders: true,
+      monochrome: false,
+    });
+    expect(document.querySelectorAll(`[${FILE_ICONS_ATTR}]`)).toHaveLength(0);
   });
 });

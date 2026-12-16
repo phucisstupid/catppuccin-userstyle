@@ -215,7 +215,15 @@ export class FileExplorerIconsEngine {
     const { provider, flavor, specificFolders, monochrome } = params;
 
     if (!provider) {
-      if (this.activeProvider !== null || this.styles.getStyleElement() !== null) {
+      const hasOrphanDom =
+        this.doc.getElementById(FILE_ICONS_STYLE_ID) !== null ||
+        this.styles.isUsingCspFallback() ||
+        this.doc.querySelector(`[${FILE_ICONS_ATTR}]`) !== null;
+      if (
+        this.activeProvider !== null ||
+        this.styles.getStyleElement() !== null ||
+        hasOrphanDom
+      ) {
         this.teardown();
       } else {
         this.syncGeneration++;

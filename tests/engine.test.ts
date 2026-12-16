@@ -3035,4 +3035,83 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
       nowSpy.mockRestore();
     }
   });
+
+  it('adopts orphaned Shadow DOM <style data-ctp-adaptive-shadow="1">, prunes duplicates, updates live, and strips all shadow styles on teardown (Round 21 #1)', () => {
+    resetDom();
+    document.body.innerHTML = '<div id="orphan-shadow-host"></div>';
+    const host = document.getElementById('orphan-shadow-host')!;
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML =
+      '<div id="sh-panel" style="background-color: rgb(255, 255, 255); color: rgb(20, 20, 20);"><button id="sh-btn">Action</button></div>';
+
+    const cfgDefault = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve', adaptiveContrastBoost: false },
+      'orphan-shadow-takeover.example',
+      true,
+    );
+    const cfgBoosted = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve', adaptiveContrastBoost: true },
+      'orphan-shadow-takeover.example',
+      true,
+    );
+
+    const oldHarmonizer = new AdaptiveHarmonizer({ doc: document, win: window });
+    const newHarmonizer = new AdaptiveHarmonizer({ doc: document, win: window });
+
+    try {
+      // 1. Initial harmonizer injects 1 managed shadow <style> and then detaches as Chrome MV3 orphan
+      oldHarmonizer.start(cfgDefault, getFlavorPalette('mocha'));
+      oldHarmonizer.flushSync(200);
+      const initialStyles = shadow.querySelectorAll<HTMLStyleElement>(
+        'style[data-ctp-adaptive-shadow="1"]',
+      );
+      expect(initialStyles).toHaveLength(1);
+      const originalStyleNode = initialStyles[0]!;
+      expect(shadow.getElementById('sh-panel')!.getAttribute(ATTR_BG)).toBeTruthy();
+
+      oldHarmonizer.detachAsOrphan();
+      // Orphan detach intentionally preserves the shadow <style> until replacement takes over
+      expect(
+        shadow.querySelectorAll('style[data-ctp-adaptive-shadow="1"]'),
+      ).toHaveLength(1);
+
+      // Inject an extra duplicate stray shadow style to verify deduplication/pruning
+      const strayDup = document.createElement('style');
+      strayDup.setAttribute('data-ctp-adaptive-shadow', '1');
+      strayDup.textContent = '/* stale duplicate */';
+      shadow.appendChild(strayDup);
+      expect(
+        shadow.querySelectorAll('style[data-ctp-adaptive-shadow="1"]'),
+      ).toHaveLength(2);
+
+      // 2. Replacement harmonizer adopts originalStyleNode, prunes strayDup, and never stacks styles
+      newHarmonizer.start(cfgDefault, getFlavorPalette('mocha'));
+      newHarmonizer.flushSync(200);
+      const adoptedStyles = shadow.querySelectorAll<HTMLStyleElement>(
+        'style[data-ctp-adaptive-shadow="1"]',
+      );
+      expect(adoptedStyles).toHaveLength(1);
+      expect(adoptedStyles[0]).toBe(originalStyleNode);
+      expect(originalStyleNode.getAttribute('data-ctp-managed')).toBe('1');
+      const cssBeforeUpdate = originalStyleNode.textContent ?? '';
+
+      // 3. Live update() refreshes the adopted shadow <style> in place
+      newHarmonizer.update(cfgBoosted, getFlavorPalette('mocha'));
+      newHarmonizer.flushSync(200);
+      expect(
+        shadow.querySelectorAll('style[data-ctp-adaptive-shadow="1"]'),
+      ).toHaveLength(1);
+      expect(originalStyleNode.textContent).not.toBe(cssBeforeUpdate);
+
+      // 4. teardown() strips ALL shadow <style> nodes and data-ctp-* attributes with zero residue
+      newHarmonizer.teardown();
+      expect(
+        shadow.querySelectorAll('style[data-ctp-adaptive-shadow="1"]'),
+      ).toHaveLength(0);
+      expect(shadow.getElementById('sh-panel')!.hasAttribute(ATTR_BG)).toBe(false);
+    } finally {
+      oldHarmonizer.teardown();
+      newHarmonizer.teardown();
+    }
+  });
 });

@@ -17,7 +17,11 @@ import {
   renderPackFileIconSvg,
   svgToDataUri,
 } from '../../shared/file-icons';
-import { FILE_EXPLORER_PROVIDERS } from '../../shared/file-icons-meta';
+import {
+  FILE_EXPLORER_PROVIDERS,
+  LIVE_ICON_PREVIEW_SPECS,
+  type LiveIconPreviewSpec,
+} from '../../shared/file-icons-meta';
 import { requestFileIconsPack } from '../../shared/messaging';
 import { normalizeHostname } from '../../shared/storage';
 import type {
@@ -28,14 +32,8 @@ import type {
 import { resolveUiFlavor } from '../shared/ui-theme';
 import { byId, type OptionsStore } from './state';
 
-interface IconPreviewRowSpec {
-  readonly label: string;
-  readonly iconId: string;
-  readonly genericFallbackId?: string;
-}
-
 interface IconPreviewItemHandle {
-  readonly spec: IconPreviewRowSpec;
+  readonly spec: LiveIconPreviewSpec;
   readonly item: HTMLDivElement;
   readonly img: HTMLImageElement;
 }
@@ -44,19 +42,6 @@ export interface IconsViewHandle {
   render(): void;
   ensurePackLoaded(): void;
 }
-
-const LIVE_ICON_PREVIEW_SPECS: readonly IconPreviewRowSpec[] = [
-  { label: 'src/', iconId: 'folder_src_open', genericFallbackId: '_folder_open' },
-  { label: '.github/', iconId: 'folder_github', genericFallbackId: '_folder' },
-  { label: 'index.ts', iconId: 'typescript' },
-  { label: 'main.rs', iconId: 'rust' },
-  { label: 'app.py', iconId: 'python' },
-  { label: 'package.json', iconId: 'json' },
-  { label: 'README.md', iconId: 'markdown' },
-  { label: 'Dockerfile', iconId: 'docker' },
-  { label: '.gitignore', iconId: 'git' },
-  { label: 'ci.yml', iconId: 'yaml' },
-];
 
 const FALLBACK_PREVIEW_SVGS: Readonly<Record<string, string>> = {
   folder_src_open:
