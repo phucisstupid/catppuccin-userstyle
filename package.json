@@ -24,7 +24,7 @@
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "happy-dom": "^17.0.0",
     "less": "^4.9.1",
