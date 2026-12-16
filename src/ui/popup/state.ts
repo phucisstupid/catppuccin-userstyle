@@ -12,12 +12,17 @@
 import { createDefaultSettings, createDefaultSiteRule } from '../../shared/defaults';
 import {
   requestReapplyTheme,
+  requestSettings,
   requestTabDiagnostics,
   requestToggleSite,
   requestUpdateSettings,
   requestUpsertSiteRule,
 } from '../../shared/messaging';
-import { cloneSettings, findMatchingSiteRule } from '../../shared/storage-light';
+import {
+  cloneSettings,
+  findMatchingSiteRule,
+  loadContentSettings,
+} from '../../shared/storage-light';
 import type {
   EngineMode,
   ExtensionSettings,
@@ -87,9 +92,21 @@ export function createPopupStore(
   let debounceTimer: number | undefined;
   let pendingDebouncedMode: Exclude<EngineMode, 'off'> | null = null;
   let modeDebounceTimer: number | undefined;
+  let sawExternalChangeWhileBusy = false;
+  let reconcilingExternal = false;
+
+  const MAX_RECONCILE_PASSES = 5;
 
   function render(): void {
     renderHandler?.();
+  }
+
+  function isBusy(): boolean {
+    return (
+      inFlightSaves > 0 ||
+      pendingDebouncedPatch !== null ||
+      pendingDebouncedMode !== null
+    );
   }
 
   function recordConfirmedSettings(
@@ -102,24 +119,100 @@ export function createPopupStore(
     }
   }
 
-  function reconcileAfterDrain(): void {
-    if (
-      inFlightSaves !== 0 ||
-      pendingDebouncedPatch !== null ||
-      pendingDebouncedMode !== null ||
-      lastConfirmedSettings === null
-    ) {
+  async function fetchAuthoritativeSettings(): Promise<ExtensionSettings | null> {
+    try {
+      const res = await requestSettings();
+      if (res.ok) {
+        return res.settings;
+      }
+    } catch {
+      // Fall back to direct storage.local read below.
+    }
+    try {
+      return await loadContentSettings();
+    } catch {
+      return null;
+    }
+  }
+
+  function applyReconciledSettings(nextSettings: ExtensionSettings): void {
+    const nextJson = JSON.stringify(nextSettings);
+    const nextSeq = ++saveSeq;
+    recordConfirmedSettings(nextSettings, nextSeq);
+    if (nextJson === lastRenderedSettingsJson) {
       return;
     }
-    const confirmedJson = JSON.stringify(lastConfirmedSettings);
-    if (confirmedJson === lastRenderedSettingsJson) {
-      return;
-    }
-    state.settings = cloneSettings(lastConfirmedSettings);
-    lastRenderedSettingsJson = confirmedJson;
-    state.diagnosticsPending = false;
+    lastRenderedSettingsJson = nextJson;
+    state.settings = cloneSettings(nextSettings);
     render();
-    void refreshDiagnostics();
+    if (state.hostname && state.activeTabId !== undefined) {
+      void refreshDiagnostics();
+    }
+  }
+
+  async function reconcileExternalSettings(): Promise<void> {
+    if (!inExtension || !isMounted() || reconcilingExternal) {
+      return;
+    }
+    reconcilingExternal = true;
+    try {
+      let passes = 0;
+      while (sawExternalChangeWhileBusy && passes < MAX_RECONCILE_PASSES) {
+        if (!isMounted() || isBusy()) {
+          return;
+        }
+        passes++;
+        sawExternalChangeWhileBusy = false;
+        const seqBeforeReconcile = saveSeq;
+
+        const fetched = await fetchAuthoritativeSettings();
+        if (!isMounted()) {
+          return;
+        }
+        if (isBusy()) {
+          // A new local save or debounced edit started while reconciling;
+          // preserve the dirty flag so reconciliation runs once it drains.
+          sawExternalChangeWhileBusy = true;
+          return;
+        }
+        if (saveSeq !== seqBeforeReconcile) {
+          if (lastConfirmedSeq <= seqBeforeReconcile) {
+            // A local write started and failed while reconciling, rolling back
+            // to pre-reconcile state; re-fetch to converge with storage.local.
+            sawExternalChangeWhileBusy = true;
+            continue;
+          }
+          continue;
+        }
+        if (fetched !== null) {
+          applyReconciledSettings(fetched);
+        }
+      }
+      if (passes >= MAX_RECONCILE_PASSES) {
+        sawExternalChangeWhileBusy = false;
+      }
+    } finally {
+      reconcilingExternal = false;
+    }
+  }
+
+  function reconcileAfterDrain(): void {
+    if (isBusy()) {
+      return;
+    }
+    if (lastConfirmedSettings !== null) {
+      const confirmedJson = JSON.stringify(lastConfirmedSettings);
+      if (confirmedJson !== lastRenderedSettingsJson) {
+        state.settings = cloneSettings(lastConfirmedSettings);
+        lastRenderedSettingsJson = confirmedJson;
+        state.diagnosticsPending = false;
+        render();
+        void refreshDiagnostics();
+      }
+    }
+    if (sawExternalChangeWhileBusy) {
+      void reconcileExternalSettings();
+    }
   }
 
   function initializeSettings(settings: ExtensionSettings): void {
@@ -130,11 +223,8 @@ export function createPopupStore(
   }
 
   function applyExternalSettings(nextSettings: ExtensionSettings): void {
-    if (
-      inFlightSaves > 0 ||
-      pendingDebouncedPatch !== null ||
-      pendingDebouncedMode !== null
-    ) {
+    if (isBusy() || reconcilingExternal) {
+      sawExternalChangeWhileBusy = true;
       return;
     }
     const nextJson = JSON.stringify(nextSettings);
@@ -324,6 +414,10 @@ export function createPopupStore(
     const mode = pendingDebouncedMode;
     pendingDebouncedMode = null;
     if (!isMounted()) {
+      return;
+    }
+    if (!state.hostname) {
+      reconcileAfterDrain();
       return;
     }
     void commitModeSelection(mode);

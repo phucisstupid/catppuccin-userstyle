@@ -2646,4 +2646,70 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
 
     harmonizer.teardown();
   });
+
+  it('tracks shadow host in hiddenContainers and harmonizes revealed Shadow DOM children when host open attribute toggles (Round 16 #5)', async () => {
+    resetDom();
+    document.body.innerHTML = '<div id="wc-host"></div>';
+    const host = document.getElementById('wc-host')!;
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <style>
+        :host(:not([open])) .panel { display: none; }
+        .panel { background-color: rgb(255, 255, 255); color: rgb(20, 20, 20); }
+      </style>
+      <div id="shadow-panel" class="panel"><span id="shadow-text" style="color: rgb(20, 20, 20);">Drawer</span></div>
+    `;
+
+    const panel = shadow.getElementById('shadow-panel')!;
+    const text = shadow.getElementById('shadow-text')!;
+    // Simulate :host(:not([open])) hiding .panel cleanly across happy-dom + browsers
+    const origGcs = window.getComputedStyle.bind(window);
+    const gcsSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      const style = origGcs(el, pseudo);
+      if (el === panel && !host.hasAttribute('open')) {
+        return new Proxy(style, {
+          get(target, prop, receiver) {
+            if (prop === 'display') return 'none';
+            const val = Reflect.get(target, prop, receiver);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      }
+      return style;
+    });
+
+    const cfgMocha = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve' },
+      'shadow-host-reveal.example',
+      true,
+    );
+    const harmonizer = new AdaptiveHarmonizer({ doc: document, win: window });
+    try {
+      harmonizer.start(cfgMocha, getFlavorPalette('mocha'));
+      harmonizer.flushSync(200);
+
+      // While host lacks [open], .panel is hidden -> deferred, NOT yet tagged
+      expect(panel.hasAttribute(ATTR_BG)).toBe(false);
+      // Shadow host MUST be tracked in hiddenContainers across the ShadowRoot boundary!
+      const hiddenContainers = (
+        harmonizer as unknown as { hiddenContainers: WeakSet<Element> }
+      ).hiddenContainers;
+      expect(hiddenContainers.has(host)).toBe(true);
+
+      // Setting [open] on the light-DOM shadow host MUST trigger re-scan & harmonize .panel + #shadow-text!
+      host.setAttribute('open', '');
+      const deadline = Date.now() + 500;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+        harmonizer.flushSync(200);
+        if (panel.getAttribute(ATTR_BG) && text.getAttribute(ATTR_FG)) break;
+      }
+
+      expect(panel.getAttribute(ATTR_BG)).toBeTruthy();
+      expect(text.getAttribute(ATTR_FG)).toBe('text');
+    } finally {
+      gcsSpy.mockRestore();
+      harmonizer.teardown();
+    }
+  });
 });

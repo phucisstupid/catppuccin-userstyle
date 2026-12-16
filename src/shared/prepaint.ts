@@ -60,9 +60,10 @@ const LITERAL_SUBDOMAIN_PREFIX_REGEX = /^[a-z0-9-]+(?:\\\.|\.)$/i;
 const LITERAL_REGEXP_HOST_BRANCH_REGEX =
   /^[a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)*(?:\\?:\d{1,5})?$/i;
 
-interface ScopedAdapterHost {
+interface ScopedAdapterTarget {
   readonly host: string;
   readonly exactOnly: boolean;
+  readonly pathPattern: string;
 }
 
 export interface PrepaintVariant {
@@ -189,10 +190,77 @@ function addHostMatchPatterns(
   return true;
 }
 
+function parseUrlRuleTarget(
+  rawUrl: string,
+  isPrefix: boolean,
+): ScopedAdapterTarget | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  const host = normalizeHostname(parsed.hostname);
+  if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
+    return null;
+  }
+  const rawPath = parsed.pathname || '/';
+  const pathname = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  if (isPrefix) {
+    const pathPattern =
+      pathname === '/'
+        ? '/*'
+        : pathname.endsWith('*')
+          ? pathname
+          : `${pathname}*`;
+    return { host, exactOnly: true, pathPattern };
+  }
+  return { host, exactOnly: true, pathPattern: pathname };
+}
+
+function mergeScopedTargets(
+  targets: readonly ScopedAdapterTarget[],
+): ScopedAdapterTarget[] {
+  const wholeHostExactOnly = new Map<string, boolean>();
+  const pathTargets = new Map<string, ScopedAdapterTarget>();
+
+  for (let i = 0; i < targets.length; i++) {
+    const entry = targets[i]!;
+    if (entry.pathPattern === '/*') {
+      const prev = wholeHostExactOnly.get(entry.host);
+      // Wildcard (`exactOnly === false`) takes precedence over exact-host.
+      wholeHostExactOnly.set(
+        entry.host,
+        prev === undefined ? entry.exactOnly : prev && entry.exactOnly,
+      );
+    } else {
+      const key = `${entry.host}\0${entry.pathPattern}`;
+      if (!pathTargets.has(key)) {
+        pathTargets.set(key, entry);
+      }
+    }
+  }
+
+  const merged: ScopedAdapterTarget[] = [];
+  for (const [host, exactOnly] of wholeHostExactOnly.entries()) {
+    merged.push({ host, exactOnly, pathPattern: '/*' });
+  }
+  for (const entry of pathTargets.values()) {
+    // Whole-host `*://${host}/*` already subsumes narrower path prefixes on the same host.
+    if (!wholeHostExactOnly.has(entry.host)) {
+      merged.push(entry);
+    }
+  }
+  return merged;
+}
+
 function extractScopedHostsFromRegexp(
   pattern: string,
   fallbackHosts: readonly string[],
-): ScopedAdapterHost[] {
+): ScopedAdapterTarget[] {
   const tldWildcardMatch = pattern.match(REGEXP_SUBDOMAIN_TLD_WILDCARD_REGEX);
   if (tldWildcardMatch?.[1] && tldWildcardMatch[3]) {
     const rawBranches = tldWildcardMatch[1].split('|');
@@ -213,13 +281,17 @@ function extractScopedHostsFromRegexp(
       matchingRootDomains.length > 0
         ? matchingRootDomains
         : [`${baseLabel}.com`];
-    const results: ScopedAdapterHost[] = [];
+    const results: ScopedAdapterTarget[] = [];
     for (const rootDomain of rootDomains) {
       if (isOptionalPrefix) {
-        results.push({ host: rootDomain, exactOnly: true });
+        results.push({ host: rootDomain, exactOnly: true, pathPattern: '/*' });
       }
       for (const prefix of prefixes) {
-        results.push({ host: `${prefix}.${rootDomain}`, exactOnly: true });
+        results.push({
+          host: `${prefix}.${rootDomain}`,
+          exactOnly: true,
+          pathPattern: '/*',
+        });
       }
     }
     return results;
@@ -229,7 +301,7 @@ function extractScopedHostsFromRegexp(
   if (altMatch?.[1]) {
     const rawBranches = altMatch[1].split('|');
     const suffix = altMatch[2] ? altMatch[2].replace(/\\\./g, '.') : '';
-    const hosts: ScopedAdapterHost[] = [];
+    const hosts: ScopedAdapterTarget[] = [];
     for (let i = 0; i < rawBranches.length; i++) {
       const branch = rawBranches[i]!;
       if (!LITERAL_REGEXP_HOST_BRANCH_REGEX.test(branch)) {
@@ -241,6 +313,7 @@ function extractScopedHostsFromRegexp(
       hosts.push({
         host: suffix ? `${cleaned}.${suffix}` : cleaned,
         exactOnly: false,
+        pathPattern: '/*',
       });
     }
     return hosts;
@@ -248,23 +321,31 @@ function extractScopedHostsFromRegexp(
 
   const literalMatch = pattern.match(REGEXP_LITERAL_HOST_REGEX);
   if (literalMatch?.[1]) {
-    return [{ host: literalMatch[1].replace(/\\\./g, '.'), exactOnly: false }];
+    return [
+      {
+        host: literalMatch[1].replace(/\\\./g, '.'),
+        exactOnly: false,
+        pathPattern: '/*',
+      },
+    ];
   }
   return [];
 }
 
 function collectAdapterScopedHosts(
   adapter: SiteAdapterMetadata,
-): ScopedAdapterHost[] {
-  const byHost = new Map<string, boolean>();
-  const record = (rawHost: string, exactOnly: boolean): boolean => {
+): ScopedAdapterTarget[] {
+  const collected: ScopedAdapterTarget[] = [];
+  const recordHost = (
+    rawHost: string,
+    exactOnly: boolean,
+    pathPattern = '/*',
+  ): boolean => {
     const host = normalizeHostname(rawHost);
     if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
       return false;
     }
-    const prev = byHost.get(host);
-    // Wildcard (`exactOnly === false`) takes precedence if another rule matches the whole domain.
-    byHost.set(host, prev === undefined ? exactOnly : prev && exactOnly);
+    collected.push({ host, exactOnly, pathPattern });
     return true;
   };
 
@@ -272,12 +353,17 @@ function collectAdapterScopedHosts(
   if (adapter.matchRules) {
     for (let j = 0; j < adapter.matchRules.length; j++) {
       const rule = adapter.matchRules[j]!;
-      if (
-        rule.type === 'domain' ||
-        rule.type === 'url-prefix' ||
-        rule.type === 'url'
-      ) {
-        if (record(rule.value, false)) {
+      if (rule.type === 'domain') {
+        if (recordHost(rule.value, false, '/*')) {
+          extractedFromRules = true;
+        }
+      } else if (rule.type === 'url-prefix' || rule.type === 'url') {
+        const target = parseUrlRuleTarget(
+          rule.value,
+          rule.type === 'url-prefix',
+        );
+        if (target) {
+          collected.push(target);
           extractedFromRules = true;
         }
       } else if (rule.type === 'regexp') {
@@ -287,7 +373,7 @@ function collectAdapterScopedHosts(
         );
         for (let k = 0; k < regexpHosts.length; k++) {
           const entry = regexpHosts[k]!;
-          if (record(entry.host, entry.exactOnly)) {
+          if (recordHost(entry.host, entry.exactOnly, entry.pathPattern)) {
             extractedFromRules = true;
           }
         }
@@ -299,14 +385,11 @@ function collectAdapterScopedHosts(
   // zero concrete hosts (e.g. generic TLD-wildcard regexps like Pinterest/Desmos).
   if (!extractedFromRules) {
     for (let j = 0; j < adapter.hosts.length; j++) {
-      record(adapter.hosts[j]!, false);
+      recordHost(adapter.hosts[j]!, false, '/*');
     }
   }
 
-  return Array.from(byHost.entries()).map(([host, exactOnly]) => ({
-    host,
-    exactOnly,
-  }));
+  return mergeScopedTargets(collected);
 }
 
 /**
@@ -339,7 +422,11 @@ export function computePrepaintMatchPatterns(
     const scopedHosts = collectAdapterScopedHosts(adapter);
     for (let j = 0; j < scopedHosts.length; j++) {
       const entry = scopedHosts[j]!;
-      addHostMatchPatterns(entry.host, patterns, entry.exactOnly);
+      if (entry.pathPattern === '/*') {
+        addHostMatchPatterns(entry.host, patterns, entry.exactOnly);
+      } else {
+        patterns.add(`*://${entry.host}${entry.pathPattern}`);
+      }
     }
   }
 
@@ -486,9 +573,9 @@ export function computeCuratedFramesExcludeMatches(
 function collectEnabledCuratedAdapterHosts(
   settings: ExtensionSettings,
   adapters: readonly SiteAdapterMetadata[],
-): ScopedAdapterHost[] {
+): ScopedAdapterTarget[] {
   const disabledSet = new Set(settings.disabledAdapters);
-  const byHost = new Map<string, boolean>();
+  const collected: ScopedAdapterTarget[] = [];
 
   for (let i = 0; i < adapters.length; i++) {
     const adapter = adapters[i]!;
@@ -497,19 +584,11 @@ function collectEnabledCuratedAdapterHosts(
     }
     const scoped = collectAdapterScopedHosts(adapter);
     for (let j = 0; j < scoped.length; j++) {
-      const entry = scoped[j]!;
-      const prev = byHost.get(entry.host);
-      byHost.set(
-        entry.host,
-        prev === undefined ? entry.exactOnly : prev && entry.exactOnly,
-      );
+      collected.push(scoped[j]!);
     }
   }
 
-  return Array.from(byHost.entries()).map(([host, exactOnly]) => ({
-    host,
-    exactOnly,
-  }));
+  return mergeScopedTargets(collected);
 }
 
 /**
@@ -574,7 +653,7 @@ export function computeAdaptiveExcludeMatches(
 
   const curatedHosts = collectEnabledCuratedAdapterHosts(settings, adapters);
   for (let i = 0; i < curatedHosts.length; i++) {
-    const { host, exactOnly } = curatedHosts[i]!;
+    const { host, exactOnly, pathPattern } = curatedHosts[i]!;
     // Honor both exact and parent-domain `mode: 'adaptive'` inheritance matching
     // `findMatchingSiteRule()` (while preserving explicit stricter child overrides
     // such as `google.com` = adaptive + `mail.google.com` = curated).
@@ -583,10 +662,11 @@ export function computeAdaptiveExcludeMatches(
       effectiveRule && effectiveRule.enabled && effectiveRule.mode === 'adaptive',
     );
     if (!isCoveredByAdaptiveRule) {
-      patterns.add(`*://${host}/*`);
+      patterns.add(`*://${host}${pathPattern}`);
     }
     if (
       !exactOnly &&
+      pathPattern === '/*' &&
       !isCoveredByAdaptiveRule &&
       host.includes('.') &&
       !IPV4_REGEX.test(host)

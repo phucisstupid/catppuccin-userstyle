@@ -2,8 +2,9 @@
  * Comprehensive Bundle & Runtime Performance Audit Harness.
  *
  * Strictly read-only against production source files:
- * - Runs esbuild (`metafile: true, write: false`) across all 4 MV3 entrypoints
- *   to report exact bundle sizes and top-10 module byte contributors per bundle.
+ * - Runs esbuild (`metafile: true, write: false`) across all 6 MV3 entrypoints
+ *   (`background.js`, `content.js`, `adaptive.js`, `file-icons.js`, `popup.js`,
+ *   `options.js`) to report exact bundle sizes and top-10 module byte contributors.
  * - Audits all dist/chrome & dist/firefox assets, compressed zip/xpi sizes,
  *   and largest compiled upstream style bundles.
  * - Executes reproducible runtime microbenchmarks (warmup + avg / median / p95):
@@ -288,6 +289,7 @@ function auditDistAssets() {
     'ui/options/options.js',
     'background.js',
     'content.js',
+    'adaptive.js',
     'file-icons.js',
     'manifest.json',
   ];
@@ -1605,6 +1607,9 @@ async function main(): Promise<void> {
   );
   console.log(
     `  prepaint/*.css (${distAssets.prepaint.count}): ${formatKiB(distAssets.prepaint.rawBytes)} raw`,
+  );
+  console.log(
+    `  dist/chrome JS entrypoints (6): background=${formatKiB(distAssets.chromeFiles['background.js'] ?? 0)} content=${formatKiB(distAssets.chromeFiles['content.js'] ?? 0)} adaptive=${formatKiB(distAssets.chromeFiles['adaptive.js'] ?? 0)} file-icons=${formatKiB(distAssets.chromeFiles['file-icons.js'] ?? 0)} popup=${formatKiB(distAssets.chromeFiles['ui/popup/popup.js'] ?? 0)} options=${formatKiB(distAssets.chromeFiles['ui/options/options.js'] ?? 0)}`,
   );
 
   console.log('\n--- Style Instantiation (avg / p95 ms) ---');

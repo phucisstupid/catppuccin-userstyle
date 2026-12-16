@@ -11,11 +11,12 @@ import {
 } from '../../shared/file-icons';
 import {
   requestRemoveSiteRule,
+  requestSettings,
   requestUpdateSettings,
   requestUpsertSiteRule,
 } from '../../shared/messaging';
 import { FLAVOR_IDS, PALETTES } from '../../shared/palette';
-import { cloneSettings } from '../../shared/storage';
+import { cloneSettings, loadSettings } from '../../shared/storage';
 import type {
   AdapterCategory,
   ExtensionSettings,
@@ -276,6 +277,14 @@ export function createOptionsStore(
   let lastConfirmedSettings: ExtensionSettings | null = null;
   let pendingDebouncedPatch: Partial<ExtensionSettings> | null = null;
   let debounceTimer: number | undefined;
+  let sawExternalChangeWhileBusy = false;
+  let reconcilingExternal = false;
+
+  const MAX_RECONCILE_PASSES = 5;
+
+  function isBusy(): boolean {
+    return inFlightSaves > 0 || pendingDebouncedPatch !== null;
+  }
 
   function clearDebounceTimer(): void {
     if (debounceTimer !== undefined) {
@@ -291,6 +300,89 @@ export function createOptionsStore(
     if (seq > lastConfirmedSeq) {
       lastConfirmedSeq = seq;
       lastConfirmedSettings = cloneSettings(settings);
+    }
+  }
+
+  async function fetchAuthoritativeSettings(): Promise<ExtensionSettings | null> {
+    try {
+      const res = await requestSettings();
+      if (res.ok) {
+        return res.settings;
+      }
+    } catch {
+      // Fall back to direct storage.local read below.
+    }
+    try {
+      return await loadSettings();
+    } catch {
+      return null;
+    }
+  }
+
+  function applyReconciledSettings(nextSettings: ExtensionSettings): void {
+    const nextSeq = ++saveSeq;
+    recordConfirmedSettings(nextSettings, nextSeq);
+    renderSettingsIfChanged(cloneSettings(nextSettings));
+  }
+
+  async function reconcileExternalSettings(): Promise<void> {
+    if (!inExtension || !isMounted() || reconcilingExternal) {
+      return;
+    }
+    reconcilingExternal = true;
+    try {
+      let passes = 0;
+      while (sawExternalChangeWhileBusy && passes < MAX_RECONCILE_PASSES) {
+        if (!isMounted() || isBusy()) {
+          return;
+        }
+        passes++;
+        sawExternalChangeWhileBusy = false;
+        const seqBeforeReconcile = saveSeq;
+
+        const fetched = await fetchAuthoritativeSettings();
+        if (!isMounted()) {
+          return;
+        }
+        if (isBusy()) {
+          // A new local save or debounced edit started while reconciling;
+          // preserve the dirty flag so reconciliation runs once it drains.
+          sawExternalChangeWhileBusy = true;
+          return;
+        }
+        if (saveSeq !== seqBeforeReconcile) {
+          if (lastConfirmedSeq <= seqBeforeReconcile) {
+            // A local write started and failed while reconciling, rolling back
+            // to pre-reconcile state; re-fetch to converge with storage.local.
+            sawExternalChangeWhileBusy = true;
+            continue;
+          }
+          continue;
+        }
+        if (fetched !== null) {
+          applyReconciledSettings(fetched);
+        }
+      }
+      if (passes >= MAX_RECONCILE_PASSES) {
+        sawExternalChangeWhileBusy = false;
+      }
+    } finally {
+      reconcilingExternal = false;
+    }
+  }
+
+  function reconcileAfterDrain(): void {
+    if (isBusy()) {
+      return;
+    }
+    if (lastConfirmedSettings !== null) {
+      // Reconcile UI to the latest confirmed state once all in-flight writes
+      // drain, preventing desync if an older save succeeded after a newer
+      // save failed and rolled back to a pre-older snapshot.
+      renderSettingsIfChanged(cloneSettings(lastConfirmedSettings));
+    }
+    if (sawExternalChangeWhileBusy) {
+      void reconcileExternalSettings();
     }
   }
 
@@ -385,10 +477,14 @@ export function createOptionsStore(
       recordConfirmedSettings(nextSettings, nextSeq);
     }
     renderSettingsIfChanged(nextSettings);
+    if (markConfirmed && sawExternalChangeWhileBusy && !isBusy()) {
+      void reconcileExternalSettings();
+    }
   }
 
   function applyExternalSettings(nextSettings: ExtensionSettings): void {
-    if (inFlightSaves > 0 || pendingDebouncedPatch !== null) {
+    if (isBusy() || reconcilingExternal) {
+      sawExternalChangeWhileBusy = true;
       return;
     }
     syncSettingsAndRender(cloneSettings(nextSettings), true);
@@ -444,16 +540,7 @@ export function createOptionsStore(
       return false;
     } finally {
       inFlightSaves = Math.max(0, inFlightSaves - 1);
-      if (
-        inFlightSaves === 0 &&
-        pendingDebouncedPatch === null &&
-        lastConfirmedSettings !== null
-      ) {
-        // Reconcile UI to the latest confirmed state once all in-flight writes
-        // drain, preventing desync if an older save succeeded after a newer
-        // save failed and rolled back to a pre-older snapshot.
-        renderSettingsIfChanged(cloneSettings(lastConfirmedSettings));
-      }
+      reconcileAfterDrain();
     }
   }
 

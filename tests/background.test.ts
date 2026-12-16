@@ -27,6 +27,7 @@ import { handleRuntimeMessageInState } from '../src/background/message-router';
 import {
   SYNC_KEYS_SESSION_KEY,
   clearPersistedSyncKeys,
+  hydrateSyncKeysFromSession,
   syncSettingsSideEffects,
 } from '../src/background/script-sync';
 import { resetStyleCaches } from '../src/background/state';
@@ -3041,6 +3042,255 @@ describe('background runtime message routing', () => {
       await syncSettingsSideEffects(bgSync3, storedSettings);
       expect(registerCalls + updateCalls).toBeGreaterThan(0);
       expect(setTitleCalls).toBe(1);
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('serializes overlapping A->B->A syncSettingsSideEffects() cleanly with coalesced hydration and suppresses curated subframe warm-cache on disabled top-frame sites (Round 16 #1 & #4)', async () => {
+    const extId = 'r16-ext-id';
+    let storedSettings: ExtensionSettings = createDefaultSettings();
+    const sessionStore = new Map<string, unknown>();
+    let sessionGetCount = 0;
+    let releaseHydrateGet: (() => void) | null = null;
+    let holdFirstPrepaintUpdate = false;
+    let releaseFirstPrepaintUpdate: (() => void) | null = null;
+    const registeredScripts = new Map<string, Record<string, unknown>>();
+    const prepaintCssHistory: string[] = [];
+
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: extId,
+        lastError: undefined,
+        getURL: (p: string) => `chrome-extension://${extId}/${p}`,
+      },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: storedSettings }),
+          set: async (items: Record<string, unknown>) => {
+            if (STORAGE_KEY in items) {
+              storedSettings = items[STORAGE_KEY] as ExtensionSettings;
+            }
+          },
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            sessionGetCount++;
+            if (releaseHydrateGet === null && keys === SYNC_KEYS_SESSION_KEY) {
+              await new Promise<void>((resolve) => {
+                releaseHydrateGet = resolve;
+              });
+            }
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://github.com/catppuccin/userstyle' }],
+      },
+      action: {
+        setTitle: async () => {},
+        setBadgeText: async () => {},
+      },
+      scripting: {
+        getRegisteredContentScripts: async () => Array.from(registeredScripts.values()),
+        registerContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          for (const s of scripts) {
+            registeredScripts.set(String(s.id), s);
+            if (s.id === 'ctp-prepaint' && Array.isArray(s.css)) {
+              prepaintCssHistory.push(String(s.css[0] ?? ''));
+            }
+          }
+        },
+        updateContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          const isPrepaint = scripts.some((s) => s.id === 'ctp-prepaint');
+          if (isPrepaint && holdFirstPrepaintUpdate) {
+            holdFirstPrepaintUpdate = false;
+            await new Promise<void>((resolve) => {
+              releaseFirstPrepaintUpdate = resolve;
+            });
+          }
+          for (const s of scripts) {
+            registeredScripts.set(String(s.id), s);
+            if (s.id === 'ctp-prepaint' && Array.isArray(s.css)) {
+              prepaintCssHistory.push(String(s.css[0] ?? ''));
+            }
+          }
+        },
+        unregisterContentScripts: async (filter?: { ids?: string[] }) => {
+          for (const id of filter?.ids ?? []) registeredScripts.delete(id);
+        },
+      },
+    };
+
+    try {
+      // 1. Coalesced cold-wake hydrateSyncKeysFromSession(): concurrent callers share 1 storage.session.get IPC
+      const bgHydrate = createBackgroundState();
+      sessionGetCount = 0;
+      const h1 = hydrateSyncKeysFromSession(bgHydrate);
+      const h2 = hydrateSyncKeysFromSession(bgHydrate);
+      expect(bgHydrate.syncKeysHydrated).toBe(false);
+      await Promise.resolve();
+      (releaseHydrateGet as (() => void) | null)?.();
+      await Promise.all([h1, h2]);
+      expect(sessionGetCount).toBe(1);
+      expect(bgHydrate.syncKeysHydrated).toBe(true);
+
+      // 2. Rapid overlapping A -> B -> A (Mocha -> Latte -> Mocha) syncSettingsSideEffects():
+      //    MUST converge strictly FIFO to final Mocha (not stale Latte!) and keep SET_WARM_CACHE unlocked!
+      const bg = createBackgroundState();
+      bg.syncKeysHydrated = true;
+      const mochaSettings: ExtensionSettings = { ...createDefaultSettings(), flavor: 'mocha' };
+      const latteSettings: ExtensionSettings = { ...createDefaultSettings(), flavor: 'latte' };
+
+      storedSettings = mochaSettings;
+      resetSettingsCache();
+      await syncSettingsSideEffects(bg, mochaSettings);
+      expect(prepaintCssHistory[prepaintCssHistory.length - 1]).toContain('mocha');
+
+      // Launch overlapping Latte (delayed in updateContentScripts) followed immediately by Mocha!
+      holdFirstPrepaintUpdate = true;
+      storedSettings = latteSettings;
+      resetSettingsCache();
+      const latteSync = syncSettingsSideEffects(bg, latteSettings);
+
+      // Wait until Latte sync has entered the held updateContentScripts call
+      await new Promise((r) => setTimeout(r, 15));
+      storedSettings = mochaSettings;
+      resetSettingsCache();
+      const mochaSync = syncSettingsSideEffects(bg, mochaSettings);
+
+      (releaseFirstPrepaintUpdate as (() => void) | null)?.();
+      await Promise.all([latteSync, mochaSync]);
+
+      // Final registered prepaint MUST be Mocha (NOT stale Latte!)
+      expect(prepaintCssHistory[prepaintCssHistory.length - 1]).toContain('mocha');
+
+      // Warm cache MUST NOT be locked out on stale Latte lastSyncedWarmCacheKey!
+      const setWarmRes = await handleSetWarmCache(
+        bg,
+        {
+          urlBucket: 'default',
+          entry: {
+            v: 2,
+            extVersion: '1.2.0',
+            hostname: 'github.com',
+            enabled: true,
+            flavor: 'mocha',
+            accent: 'mauve',
+            oledCrust: false,
+            isDark: true,
+            baseBg: '#1e1e2e',
+            engine: 'curated',
+            styleIds: ['github'],
+            urlBucket: 'default',
+            customCssHash: '',
+            css: '.gh-mocha{color:#cdd6f4}',
+            savedAt: Date.now(),
+          },
+        },
+        { id: extId, url: 'https://github.com/', tab: { id: 1, url: 'https://github.com/' } },
+      );
+      expect(setWarmRes).toEqual({ ok: true, stored: true });
+
+      // 3. Curated subframe warm-cache suppression on disabled top-frame sites (#404 Defect #4)
+      const ytEntry = {
+        v: 2 as const,
+        extVersion: '1.2.0',
+        hostname: 'www.youtube.com',
+        enabled: true,
+        flavor: 'mocha' as const,
+        accent: 'mauve' as const,
+        oledCrust: false,
+        isDark: true,
+        baseBg: '#1e1e2e',
+        engine: 'curated' as const,
+        styleIds: ['youtube'],
+        urlBucket: 'default',
+        customCssHash: '',
+        css: '.yt-embed{background:#1e1e2e}',
+        savedAt: Date.now(),
+      };
+      const ytStored = await handleSetWarmCache(
+        bg,
+        { urlBucket: 'default', entry: ytEntry },
+        {
+          id: extId,
+          frameId: 0,
+          url: 'https://www.youtube.com/embed/abc',
+          tab: { id: 2, url: 'https://www.youtube.com/embed/abc' },
+        },
+      );
+      expect(ytStored).toEqual({ ok: true, stored: true });
+
+      // Enabled top-frame host -> curated subframe receives cached CSS cleanly
+      const enabledSubframe = await handleGetWarmCache(
+        bg,
+        { urlBucket: 'default', expectedExtVersion: '1.2.0' },
+        {
+          id: extId,
+          frameId: 5,
+          url: 'https://www.youtube.com/embed/abc',
+          tab: { id: 3, url: 'https://myblog.example/post' },
+        },
+      );
+      expect(enabledSubframe.ok && 'entry' in enabledSubframe && enabledSubframe.entry?.css).toBe(
+        '.yt-embed{background:#1e1e2e}',
+      );
+
+      // Explicitly disabled top-frame host -> curated subframe MUST get entry: null (zero flash!)
+      storedSettings = {
+        ...mochaSettings,
+        siteRules: {
+          'myblog.example': createDefaultSiteRule('myblog.example', { enabled: false, mode: 'off' }),
+        },
+      };
+      resetSettingsCache();
+      const disabledSubframe = await handleGetWarmCache(
+        bg,
+        { urlBucket: 'default', expectedExtVersion: '1.2.0' },
+        {
+          id: extId,
+          frameId: 5,
+          url: 'https://www.youtube.com/embed/abc',
+          tab: { id: 3, url: 'https://myblog.example/post' },
+        },
+      );
+      expect(disabledSubframe).toEqual({ ok: true, entry: null });
+
+      // Globally paused (globalEnabled: false) -> curated subframe MUST also get entry: null!
+      storedSettings = { ...mochaSettings, globalEnabled: false };
+      resetSettingsCache();
+      const globalOffSubframe = await handleGetWarmCache(
+        bg,
+        { urlBucket: 'default', expectedExtVersion: '1.2.0' },
+        {
+          id: extId,
+          frameId: 5,
+          url: 'https://www.youtube.com/embed/abc',
+          tab: { id: 3, url: 'https://other.example/post' },
+        },
+      );
+      expect(globalOffSubframe).toEqual({ ok: true, entry: null });
     } finally {
       resetSettingsCache();
       (globalThis as Record<string, unknown>).chrome = prevChrome;

@@ -1928,4 +1928,58 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     expect(mixedGoogle).not.toContain('*://drive.google.com/*');
     expect(mixedGoogle).not.toContain('*://www.google.com/*');
   });
+
+  it('preserves exact-host and MV3 path-prefix scoping for url-prefix/url adapters in BOTH computePrepaintMatchPatterns() and computeAdaptiveExcludeMatches() (Round 16 #3)', () => {
+    const prepaintMatches = computePrepaintMatchPatterns(
+      { ...createDefaultSettings(), adaptiveFallback: false },
+      ADAPTER_METADATA,
+    );
+    const adaptiveExcludes = computeAdaptiveExcludeMatches(
+      createDefaultSettings(),
+      ADAPTER_METADATA,
+    );
+
+    for (const [label, patterns] of [
+      ['computePrepaintMatchPatterns', prepaintMatches],
+      ['computeAdaptiveExcludeMatches', adaptiveExcludes],
+    ] as const) {
+      // Path-scoped url-prefix adapters emit exact path-prefix patterns — NOT whole-domain or *.subdomain wildcards!
+      expect(patterns, `${label} includes nixos-manual path prefix`).toContain(
+        '*://nixos.org/manual/*',
+      );
+      expect(patterns, `${label} must NOT widen nixos-manual to whole nixos.org`).not.toContain(
+        '*://nixos.org/*',
+      );
+      expect(patterns, `${label} must NOT widen nixos-manual to *.nixos.org`).not.toContain(
+        '*://*.nixos.org/*',
+      );
+
+      expect(patterns, `${label} includes snapchat-web path prefix`).toContain(
+        '*://www.snapchat.com/web*',
+      );
+      expect(patterns, `${label} must NOT widen snapchat-web to whole www.snapchat.com`).not.toContain(
+        '*://www.snapchat.com/*',
+      );
+      expect(patterns, `${label} must NOT widen snapchat-web to *.www.snapchat.com`).not.toContain(
+        '*://*.www.snapchat.com/*',
+      );
+
+      expect(patterns, `${label} includes mdbook path prefix`).toContain(
+        '*://lukaswirth.dev/tlborm/*',
+      );
+      expect(patterns, `${label} must NOT widen mdbook to whole lukaswirth.dev`).not.toContain(
+        '*://lukaswirth.dev/*',
+      );
+
+      // Exact-host url-prefix adapters (`web.dev`, `poe.com`) stay exact-host without unrelated *.subdomain wildcards
+      expect(patterns, `${label} includes exact web.dev`).toContain('*://web.dev/*');
+      expect(patterns, `${label} must NOT emit *.web.dev wildcard`).not.toContain(
+        '*://*.web.dev/*',
+      );
+      expect(patterns, `${label} includes exact poe.com`).toContain('*://poe.com/*');
+      expect(patterns, `${label} must NOT emit *.poe.com wildcard`).not.toContain(
+        '*://*.poe.com/*',
+      );
+    }
+  });
 });

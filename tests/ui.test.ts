@@ -67,6 +67,7 @@ async function flushUi(ticks = 6): Promise<void> {
 interface PendingUpdate {
   patch: Partial<ExtensionSettings>;
   resolve: () => void;
+  resolveStale?: () => void;
   fail: (error?: string) => void;
 }
 
@@ -193,6 +194,10 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
                     patch,
                     resolve: () => {
                       currentSettings = snapshot;
+                      done({ ok: true });
+                    },
+                    resolveStale: () => {
+                      // Return stale save snapshot WITHOUT overwriting newer authoritative currentSettings
                       done({ ok: true });
                     },
                     fail: (error = 'Storage quota exceeded') => {
@@ -2158,6 +2163,75 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       });
       expect(uninjectedStatus).toBe('Reload tab to activate');
       expect(uninjectedStatus).not.toContain('Auto-theme');
+    });
+
+    it('reconciles Popup and Options stores to authoritative storage when external storage.onChanged fires during an in-flight UI save (Round 16 P1 #2)', async () => {
+      const authoritative: ExtensionSettings = {
+        ...createDefaultSettings(),
+        flavor: 'frappe',
+        accent: 'teal',
+      };
+
+      // 1. Popup: start save #1 (latte) -> external storage.onChanged fires frappe/teal while #1 is in flight ->
+      //    save #1 returns stale latte response -> Popup MUST reconcile to authoritative frappe/teal once drained!
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(POPUP_HTML);
+      const popMock = installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 1, url: 'https://github.com/' },
+        manualUpdateQueue: true,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      document.querySelector<HTMLButtonElement>('#flavor-grid [data-flavor="latte"]')!.click();
+      await flushUi();
+      expect(popMock.pendingUpdates).toHaveLength(1);
+      expect(document.documentElement.dataset.ctpFlavor).toBe('latte');
+
+      // External context writes authoritative frappe/teal while Popup save #1 is still in flight
+      popMock.fireExternalSettingsChange(authoritative);
+      await flushUi();
+      // Still optimistic while busy
+      expect(document.documentElement.dataset.ctpFlavor).toBe('latte');
+
+      // Save #1 finishes with stale pre-external-write snapshot -> drain reconciles via GET_SETTINGS!
+      popMock.pendingUpdates[0]!.resolveStale!();
+      await flushUi();
+      await flushUi();
+      expect(document.documentElement.dataset.ctpFlavor).toBe('frappe');
+      expect(document.documentElement.dataset.ctpAccent).toBe('teal');
+
+      // 2. Options: identical in-flight save + external storage.onChanged interleaving -> reconciles cleanly!
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(OPTIONS_HTML);
+      const optMock = installMockChrome({
+        settings: createDefaultSettings(),
+        manualUpdateQueue: true,
+      });
+      await import('../src/ui/options/options');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      document.querySelector<HTMLButtonElement>('#opt-flavor-grid [data-flavor="latte"]')!.click();
+      await flushUi();
+      expect(optMock.pendingUpdates).toHaveLength(1);
+      expect(document.documentElement.dataset.ctpFlavor).toBe('latte');
+
+      optMock.fireExternalSettingsChange(authoritative);
+      await flushUi();
+      expect(document.documentElement.dataset.ctpFlavor).toBe('latte');
+
+      optMock.pendingUpdates[0]!.resolveStale!();
+      await flushUi();
+      await flushUi();
+      expect(document.documentElement.dataset.ctpFlavor).toBe('frappe');
+      expect(document.documentElement.dataset.ctpAccent).toBe('teal');
     });
   });
 });

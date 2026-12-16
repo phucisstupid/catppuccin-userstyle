@@ -715,7 +715,7 @@ export class AdaptiveHarmonizer {
   }
 
   private isAncestorInCode(el: Element): boolean {
-    let cur = el.parentElement;
+    let cur = this.getParentOrShadowHost(el);
     let hops = 0;
     while (cur && hops < 12) {
       if (this.inCodeSet.has(cur)) {
@@ -728,7 +728,7 @@ export class AdaptiveHarmonizer {
       if (tag === 'BODY' || tag === 'HTML') {
         break;
       }
-      cur = cur.parentElement;
+      cur = this.getParentOrShadowHost(cur);
       hops++;
     }
     return false;
@@ -1151,13 +1151,13 @@ export class AdaptiveHarmonizer {
 
   private registerDeferredHidden(el: Element): void {
     this.deferredHidden.add(el);
-    let ancestor = el.parentElement;
+    let ancestor = this.getParentOrShadowHost(el);
     let depth = 0;
     while (ancestor && depth < HIDDEN_ANCESTOR_DEPTH) {
       const tag = ancestor.tagName.toUpperCase();
       if (tag === 'HTML') break;
       this.hiddenContainers.add(ancestor);
-      ancestor = ancestor.parentElement;
+      ancestor = this.getParentOrShadowHost(ancestor);
       depth++;
     }
   }
@@ -1496,13 +1496,13 @@ export class AdaptiveHarmonizer {
       this.queueOverflowed = true;
       return;
     }
-    let ancestor = el.parentElement;
+    let ancestor = this.getParentOrShadowHost(el);
     let depth = 0;
     while (ancestor && depth < MUTATION_ANCESTOR_DEDUP_DEPTH) {
       if (this.pendingMutations.has(ancestor)) {
         return;
       }
-      ancestor = ancestor.parentElement;
+      ancestor = this.getParentOrShadowHost(ancestor);
       depth++;
     }
     this.pendingMutations.add(el);
@@ -1701,7 +1701,7 @@ export class AdaptiveHarmonizer {
 
     for (let i = 0; i < readyEls.length; i++) {
       const el = readyEls[i]!;
-      let ancestor = el.parentElement;
+      let ancestor = this.getParentOrShadowHost(el);
       let depth = 0;
       let coveredByAncestor = false;
       while (ancestor && depth < MUTATION_ANCESTOR_DEDUP_DEPTH) {
@@ -1709,7 +1709,7 @@ export class AdaptiveHarmonizer {
           coveredByAncestor = true;
           break;
         }
-        ancestor = ancestor.parentElement;
+        ancestor = this.getParentOrShadowHost(ancestor);
         depth++;
       }
       if (!coveredByAncestor) {

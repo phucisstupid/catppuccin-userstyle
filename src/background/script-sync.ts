@@ -78,40 +78,59 @@ export async function hydrateSyncKeysFromSession(
   if (state.syncKeysHydrated) {
     return;
   }
-  state.syncKeysHydrated = true;
+  if (state.hydrateSyncKeysPromise) {
+    return state.hydrateSyncKeysPromise;
+  }
   if (!getRawApi()?.storage?.session) {
+    state.syncKeysHydrated = true;
     return;
   }
-  try {
-    const rawMap = await storageSession.get<Record<string, unknown>>(
-      SYNC_KEYS_SESSION_KEY,
-    );
-    const saved = rawMap[SYNC_KEYS_SESSION_KEY];
-    if (!isPlainRecord(saved)) {
-      return;
-    }
-    if (state.lastSyncedPrepaintKey === null) {
-      state.lastSyncedPrepaintKey = readNullableString(saved.prepaintKey);
-    }
-    if (state.lastSyncedFileIconsKey === null) {
-      state.lastSyncedFileIconsKey = readNullableString(saved.fileIconsKey);
-    }
-    if (state.lastSyncedCuratedFramesKey === null) {
-      state.lastSyncedCuratedFramesKey = readNullableString(
-        saved.curatedFramesKey,
+
+  let loadPromise: Promise<void> | null = null;
+  loadPromise = (async () => {
+    try {
+      const rawMap = await storageSession.get<Record<string, unknown>>(
+        SYNC_KEYS_SESSION_KEY,
       );
+      // Abort if cleared/reset while storage.session.get was in flight.
+      if (state.hydrateSyncKeysPromise !== loadPromise) {
+        return;
+      }
+      const saved = rawMap[SYNC_KEYS_SESSION_KEY];
+      if (!isPlainRecord(saved)) {
+        return;
+      }
+      if (state.lastSyncedPrepaintKey === null) {
+        state.lastSyncedPrepaintKey = readNullableString(saved.prepaintKey);
+      }
+      if (state.lastSyncedFileIconsKey === null) {
+        state.lastSyncedFileIconsKey = readNullableString(saved.fileIconsKey);
+      }
+      if (state.lastSyncedCuratedFramesKey === null) {
+        state.lastSyncedCuratedFramesKey = readNullableString(
+          saved.curatedFramesKey,
+        );
+      }
+      if (state.lastSyncedAdaptiveKey === null) {
+        state.lastSyncedAdaptiveKey = readNullableString(saved.adaptiveKey);
+      }
+      if (state.lastSyncedTitleSettingsKey === null) {
+        state.lastSyncedTitleSettingsKey = readNullableString(
+          saved.actionTitleKey,
+        );
+      }
+    } catch {
+      // Best-effort session hydration; falls back cleanly to syncing.
+    } finally {
+      if (state.hydrateSyncKeysPromise === loadPromise) {
+        state.hydrateSyncKeysPromise = null;
+        state.syncKeysHydrated = true;
+      }
     }
-    if (state.lastSyncedAdaptiveKey === null) {
-      state.lastSyncedAdaptiveKey = readNullableString(saved.adaptiveKey);
-    }
-    if (state.lastSyncedTitleSettingsKey === null) {
-      state.lastSyncedTitleSettingsKey = readNullableString(
-        saved.actionTitleKey,
-      );
-    }
-  } catch {
-    // Best-effort session hydration; falls back cleanly to syncing.
-  }
+  })();
+
+  state.hydrateSyncKeysPromise = loadPromise;
+  return loadPromise;
 }
 
 export async function persistSyncKeysToSession(
@@ -138,6 +157,7 @@ export async function clearPersistedSyncKeys(
   state: BackgroundState,
 ): Promise<void> {
   state.syncKeysHydrated = false;
+  state.hydrateSyncKeysPromise = null;
   if (!getRawApi()?.storage?.session) {
     return;
   }
@@ -785,87 +805,93 @@ async function refreshTabTitles(
  * tab tooltips at most once per settings revision. Only commits `lastSynced*Key`
  * AFTER each dynamic script registration resolves cleanly so transient failures retry.
  */
-export async function syncSettingsSideEffects(
+export function syncSettingsSideEffects(
   state: BackgroundState,
   settings: ExtensionSettings,
   targetHost?: string,
   forceSync = false,
   maybeInjectOpenFileIconTabs = false,
 ): Promise<void> {
-  if (forceSync) {
-    state.syncKeysHydrated = true;
-  } else {
-    await hydrateSyncKeysFromSession(state);
-  }
-
-  const prepaintKey = buildPrepaintSettingsKey(state, settings);
-  const fileIconsKey = buildFileIconsSettingsKey(settings);
-  const curatedFramesKey = buildCuratedFramesSettingsKey(settings);
-  const adaptiveKey = buildAdaptiveSettingsKey(state, settings);
-  const titleKey = buildTitleSettingsKey(settings);
-  const warmCacheKey = buildWarmCacheSettingsKey(settings);
-
-  const prevPrepaint = state.lastSyncedPrepaintKey;
-  const prevFileIcons = state.lastSyncedFileIconsKey;
-  const prevCuratedFrames = state.lastSyncedCuratedFramesKey;
-  const prevAdaptive = state.lastSyncedAdaptiveKey;
-  const prevTitle = state.lastSyncedTitleSettingsKey;
-
-  const tasks: Promise<void>[] = [];
-  if (forceSync || warmCacheKey !== state.lastSyncedWarmCacheKey) {
-    tasks.push(syncWarmCacheSettingsKeyInState(state, warmCacheKey, forceSync));
-  }
-  if (forceSync || prepaintKey !== state.lastSyncedPrepaintKey) {
-    tasks.push(
-      syncPrepaintContentScriptInState(state, settings).then((ok) => {
-        state.lastSyncedPrepaintKey = ok ? prepaintKey : null;
-      }),
-    );
-  }
-  const fileIconsChanged = fileIconsKey !== state.lastSyncedFileIconsKey;
-  if (forceSync || fileIconsChanged) {
-    tasks.push(
-      syncFileIconsContentScriptInState(state, settings).then((ok) => {
-        state.lastSyncedFileIconsKey = ok ? fileIconsKey : null;
-      }),
-    );
-    if (fileIconsKey !== 'off' && maybeInjectOpenFileIconTabs) {
-      tasks.push(injectFileIconsIntoOpenTabs(settings, targetHost));
+  // Serialize all settings side-effect passes strictly FIFO through
+  // `state.sideEffectsQueue` so overlapping A->B->A changes always diff
+  // against committed keys and never leave stale scripts or warm-cache keys.
+  return state.sideEffectsQueue.enqueue(async () => {
+    if (forceSync) {
+      state.syncKeysHydrated = true;
+      state.hydrateSyncKeysPromise = null;
+    } else {
+      await hydrateSyncKeysFromSession(state);
     }
-  }
-  if (forceSync || curatedFramesKey !== state.lastSyncedCuratedFramesKey) {
-    tasks.push(
-      syncCuratedFramesContentScriptInState(state, settings).then((ok) => {
-        state.lastSyncedCuratedFramesKey = ok ? curatedFramesKey : null;
-      }),
-    );
-  }
-  if (forceSync || adaptiveKey !== state.lastSyncedAdaptiveKey) {
-    tasks.push(
-      syncAdaptiveContentScriptInState(state, settings).then((ok) => {
-        state.lastSyncedAdaptiveKey = ok ? adaptiveKey : null;
-      }),
-    );
-  }
-  if (forceSync || titleKey !== state.lastSyncedTitleSettingsKey) {
-    state.lastSyncedTitleSettingsKey = titleKey;
-    tasks.push(refreshTabTitles(state, settings, targetHost));
-  }
 
-  if (tasks.length > 0) {
-    await Promise.all(tasks);
-  }
+    const prepaintKey = buildPrepaintSettingsKey(state, settings);
+    const fileIconsKey = buildFileIconsSettingsKey(settings);
+    const curatedFramesKey = buildCuratedFramesSettingsKey(settings);
+    const adaptiveKey = buildAdaptiveSettingsKey(state, settings);
+    const titleKey = buildTitleSettingsKey(settings);
+    const warmCacheKey = buildWarmCacheSettingsKey(settings);
 
-  if (
-    forceSync ||
-    state.lastSyncedPrepaintKey !== prevPrepaint ||
-    state.lastSyncedFileIconsKey !== prevFileIcons ||
-    state.lastSyncedCuratedFramesKey !== prevCuratedFrames ||
-    state.lastSyncedAdaptiveKey !== prevAdaptive ||
-    state.lastSyncedTitleSettingsKey !== prevTitle
-  ) {
-    await persistSyncKeysToSession(state);
-  }
+    const prevPrepaint = state.lastSyncedPrepaintKey;
+    const prevFileIcons = state.lastSyncedFileIconsKey;
+    const prevCuratedFrames = state.lastSyncedCuratedFramesKey;
+    const prevAdaptive = state.lastSyncedAdaptiveKey;
+    const prevTitle = state.lastSyncedTitleSettingsKey;
+
+    const tasks: Promise<void>[] = [];
+    if (forceSync || warmCacheKey !== state.lastSyncedWarmCacheKey) {
+      tasks.push(syncWarmCacheSettingsKeyInState(state, warmCacheKey, forceSync));
+    }
+    if (forceSync || prepaintKey !== state.lastSyncedPrepaintKey) {
+      tasks.push(
+        syncPrepaintContentScriptInState(state, settings).then((ok) => {
+          state.lastSyncedPrepaintKey = ok ? prepaintKey : null;
+        }),
+      );
+    }
+    const fileIconsChanged = fileIconsKey !== state.lastSyncedFileIconsKey;
+    if (forceSync || fileIconsChanged) {
+      tasks.push(
+        syncFileIconsContentScriptInState(state, settings).then((ok) => {
+          state.lastSyncedFileIconsKey = ok ? fileIconsKey : null;
+        }),
+      );
+      if (fileIconsKey !== 'off' && maybeInjectOpenFileIconTabs) {
+        tasks.push(injectFileIconsIntoOpenTabs(settings, targetHost));
+      }
+    }
+    if (forceSync || curatedFramesKey !== state.lastSyncedCuratedFramesKey) {
+      tasks.push(
+        syncCuratedFramesContentScriptInState(state, settings).then((ok) => {
+          state.lastSyncedCuratedFramesKey = ok ? curatedFramesKey : null;
+        }),
+      );
+    }
+    if (forceSync || adaptiveKey !== state.lastSyncedAdaptiveKey) {
+      tasks.push(
+        syncAdaptiveContentScriptInState(state, settings).then((ok) => {
+          state.lastSyncedAdaptiveKey = ok ? adaptiveKey : null;
+        }),
+      );
+    }
+    if (forceSync || titleKey !== state.lastSyncedTitleSettingsKey) {
+      state.lastSyncedTitleSettingsKey = titleKey;
+      tasks.push(refreshTabTitles(state, settings, targetHost));
+    }
+
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+
+    if (
+      forceSync ||
+      state.lastSyncedPrepaintKey !== prevPrepaint ||
+      state.lastSyncedFileIconsKey !== prevFileIcons ||
+      state.lastSyncedCuratedFramesKey !== prevCuratedFrames ||
+      state.lastSyncedAdaptiveKey !== prevAdaptive ||
+      state.lastSyncedTitleSettingsKey !== prevTitle
+    ) {
+      await persistSyncKeysToSession(state);
+    }
+  });
 }
 
 /**

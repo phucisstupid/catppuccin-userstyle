@@ -61,6 +61,7 @@ export interface BackgroundState {
   readonly fileIconsSyncQueue: SerialQueue;
   readonly curatedFramesSyncQueue: SerialQueue;
   readonly adaptiveSyncQueue: SerialQueue;
+  readonly sideEffectsQueue: SerialQueue;
   readonly warmCacheQueue: SerialQueue;
   warmCacheEpoch: number;
   readonly warmCacheOriginEpochs: Map<string, number>;
@@ -73,6 +74,7 @@ export interface BackgroundState {
   lastSyncedTitleSettingsKey: string | null;
   lastSyncedWarmCacheKey: string | null;
   syncKeysHydrated: boolean;
+  hydrateSyncKeysPromise: Promise<void> | null;
   selfSettingsSaveDepth: number;
 }
 
@@ -100,6 +102,7 @@ export function createBackgroundState(
     fileIconsSyncQueue: createSerialQueue(),
     curatedFramesSyncQueue: createSerialQueue(),
     adaptiveSyncQueue: createSerialQueue(),
+    sideEffectsQueue: createSerialQueue(),
     warmCacheQueue: createSerialQueue(),
     warmCacheEpoch: 0,
     warmCacheOriginEpochs: new Map(),
@@ -112,6 +115,7 @@ export function createBackgroundState(
     lastSyncedTitleSettingsKey: null,
     lastSyncedWarmCacheKey: null,
     syncKeysHydrated: false,
+    hydrateSyncKeysPromise: null,
     selfSettingsSaveDepth: 0,
   };
 }
@@ -143,6 +147,7 @@ export function resetFallbackAndSyncState(state: BackgroundState): void {
   state.lastSyncedTitleSettingsKey = null;
   state.lastSyncedWarmCacheKey = null;
   state.syncKeysHydrated = false;
+  state.hydrateSyncKeysPromise = null;
 }
 
 export function resetTabTitleState(state: BackgroundState): void {
@@ -153,6 +158,7 @@ export function resetTabTitleState(state: BackgroundState): void {
   state.lastSyncedAdaptiveKey = null;
   state.lastSyncedTitleSettingsKey = null;
   state.syncKeysHydrated = false;
+  state.hydrateSyncKeysPromise = null;
 }
 
 export function resetStyleCaches(state: BackgroundState): void {

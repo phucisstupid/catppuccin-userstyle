@@ -26,6 +26,8 @@ import {
 } from '../shared/browser-api';
 import { isValidWarmCachePayload } from '../shared/messaging';
 import {
+  extractHostnameFromUrl,
+  isThemeableUrl,
   loadSettings,
   resolveEffectiveConfig,
   stripRemoteCssImports,
@@ -469,6 +471,22 @@ export async function handleGetWarmCache(
   const origin = extractOriginFromSender(sender);
   if (!origin) {
     return { ok: true, entry: null };
+  }
+
+  // Curated subframes embedded inside a globally-disabled or explicitly
+  // disabled top-frame website must never prime warm CSS from the iframe
+  // origin's cache (prevents a visible flash before `disabledByTopFrame` runs).
+  if ((sender.frameId ?? 0) > 0 && isThemeableUrl(sender.tab?.url)) {
+    const topHost = extractHostnameFromUrl(sender.tab?.url);
+    if (topHost) {
+      const settings = await loadSettings();
+      if (
+        !settings.globalEnabled ||
+        !resolveEffectiveConfig(settings, topHost, true).enabled
+      ) {
+        return { ok: true, entry: null };
+      }
+    }
   }
 
   const key = makeWarmCacheKey(origin, params.urlBucket);
