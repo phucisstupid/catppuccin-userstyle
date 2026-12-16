@@ -2528,5 +2528,98 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
         }
       }
     });
+
+    it('renders truthful Popup status (No built-in theme / Auto-theme off / Disabled) when activeEngine is off on uncurated sites (Round 23 #4)', async () => {
+      const offDiag: PageDiagnostics = {
+        hostname: 'example.com',
+        enabled: false,
+        activeEngine: 'off',
+        adapterId: null,
+        adapterName: null,
+        flavor: 'mocha',
+        accent: 'mauve',
+        injectionMs: 0.2,
+        styleBytes: 0,
+        adaptiveNodesStyled: 0,
+      };
+
+      // 1. Toggle ON + mode: 'curated' on uncurated host -> 'No built-in theme'
+      mountHtmlDocument(POPUP_HTML);
+      installMockChrome({
+        settings: {
+          ...createDefaultSettings(),
+          siteRules: {
+            'example.com': {
+              hostname: 'example.com',
+              enabled: true,
+              mode: 'curated',
+            },
+          },
+        },
+        activeTab: { id: 21, url: 'https://example.com/' },
+        diagnostics: offDiag,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const toggle1 = document.getElementById('site-enabled-toggle') as HTMLInputElement;
+      const status1 = document.getElementById('site-status-text')!;
+      expect(toggle1.checked).toBe(true);
+      expect(status1.textContent).toBe('No built-in theme');
+      expect(status1.title).toBe('Switch to Auto-theme to style this website');
+
+      // 2. Toggle ON + mode: 'auto' + adaptiveFallback: false on uncurated host -> 'Auto-theme off'
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(POPUP_HTML);
+      installMockChrome({
+        settings: {
+          ...createDefaultSettings(),
+          adaptiveFallback: false,
+        },
+        activeTab: { id: 22, url: 'https://example.com/' },
+        diagnostics: offDiag,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const toggle2 = document.getElementById('site-enabled-toggle') as HTMLInputElement;
+      const status2 = document.getElementById('site-status-text')!;
+      expect(toggle2.checked).toBe(true);
+      expect(status2.textContent).toBe('Auto-theme off');
+      expect(status2.title).toBe('Enable Auto-theme in Settings or select Auto-theme below');
+
+      // 3. Site rule disabled (toggle OFF) -> 'Disabled'
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(POPUP_HTML);
+      installMockChrome({
+        settings: {
+          ...createDefaultSettings(),
+          siteRules: {
+            'example.com': {
+              hostname: 'example.com',
+              enabled: false,
+              mode: 'off',
+            },
+          },
+        },
+        activeTab: { id: 23, url: 'https://example.com/' },
+        diagnostics: offDiag,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const toggle3 = document.getElementById('site-enabled-toggle') as HTMLInputElement;
+      const status3 = document.getElementById('site-status-text')!;
+      expect(toggle3.checked).toBe(false);
+      expect(status3.textContent).toBe('Disabled');
+      expect(status3.title).toBe('');
+    });
   });
 });

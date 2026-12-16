@@ -623,7 +623,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
         'https://www.youtube.com/watch?v=abc',
         {
           v: 2,
-          hostname: 'youtube.com',
+          hostname: 'www.youtube.com',
           enabled: true,
           flavor: 'mocha',
           accent: 'mauve',
@@ -645,7 +645,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
       expect(window.sessionStorage?.length ?? 0).toBe(0);
 
       const fromBg = await readFastThemeCache('https://www.youtube.com/watch?v=abc', {
-        hostname: 'youtube.com',
+        hostname: 'www.youtube.com',
         now: now + 1000,
         transport,
       });
@@ -654,7 +654,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
       // Section bucket mismatch returns null (e.g. /embed/ won't reuse default watch CSS)
       expect(
         await readFastThemeCache('https://www.youtube.com/embed/abc', {
-          hostname: 'youtube.com',
+          hostname: 'www.youtube.com',
           now: now + 1000,
           transport,
         }),
@@ -674,7 +674,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
         'https://www.youtube.com/watch?v=abc',
         {
           v: 2,
-          hostname: 'youtube.com',
+          hostname: 'www.youtube.com',
           enabled: true,
           flavor: 'mocha',
           accent: 'mauve',
@@ -695,7 +695,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
       await harness.flushQueue();
       expect(
         await readFastThemeCache('https://www.youtube.com/watch?v=abc', {
-          hostname: 'youtube.com',
+          hostname: 'www.youtube.com',
           now: now + 1000,
           transport,
         }),
@@ -1871,13 +1871,33 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     ]);
   });
 
-  it('respects parent-domain mode=adaptive inheritance and stricter child overrides in computeAdaptiveExcludeMatches() (Round 15 #4)', () => {
-    // Baseline sanity: default settings DO exclude github.com, *.github.com, mail.google.com, drive.google.com
+  it('respects parent-domain mode=adaptive inheritance, exact-host regexp scoping, and stricter child overrides in computeAdaptiveExcludeMatches() (Round 15 #4 & Round 23 #1)', () => {
+    // Baseline sanity: exact-host regexp adapters (github.com, crowdin.com, status.cafe, mail.proton.me)
+    // MUST NOT emit spurious *://*.<host>/* wildcards, while exact hosts & domain: subdomains ARE excluded!
     const baseline = computeAdaptiveExcludeMatches(createDefaultSettings(), ADAPTER_METADATA);
     expect(baseline).toContain('*://github.com/*');
-    expect(baseline).toContain('*://*.github.com/*');
+    expect(baseline).toContain('*://gist.github.com/*');
+    expect(baseline).toContain('*://docs.github.com/*');
     expect(baseline).toContain('*://mail.google.com/*');
     expect(baseline).toContain('*://drive.google.com/*');
+    expect(baseline).not.toContain('*://*.github.com/*');
+    expect(baseline).not.toContain('*://*.crowdin.com/*');
+    expect(baseline).not.toContain('*://*.status.cafe/*');
+    expect(baseline).not.toContain('*://*.mail.proton.me/*');
+    expect(baseline).not.toContain('*://*.notebooks.githubusercontent.com/*');
+
+    // Same exact-host regexp discipline holds for curated-only computePrepaintMatchPatterns()
+    const curatedPrepaint = computePrepaintMatchPatterns(
+      { ...createDefaultSettings(), adaptiveFallback: false },
+      ADAPTER_METADATA,
+    );
+    expect(curatedPrepaint).toContain('*://github.com/*');
+    expect(curatedPrepaint).toContain('*://gist.github.com/*');
+    expect(curatedPrepaint).toContain('*://docs.github.com/*');
+    expect(curatedPrepaint).not.toContain('*://*.github.com/*');
+    expect(curatedPrepaint).not.toContain('*://*.crowdin.com/*');
+    expect(curatedPrepaint).not.toContain('*://*.status.cafe/*');
+    expect(curatedPrepaint).not.toContain('*://*.mail.proton.me/*');
 
     // 1. github.com -> mode='adaptive': neither github.com, *.github.com, gist.github.com, nor docs.github.com excluded!
     const ghAdaptive = computeAdaptiveExcludeMatches(

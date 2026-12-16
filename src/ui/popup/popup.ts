@@ -292,8 +292,17 @@ async function initPopup(): Promise<void> {
         !diagnostics.enabled ||
         diagnostics.activeEngine === 'off'
       ) {
-        siteStatusText.textContent = 'Disabled';
-        siteStatusText.title = '';
+        if (rawMode === 'curated') {
+          siteStatusText.textContent = 'No built-in theme';
+          siteStatusText.title = 'Switch to Auto-theme to style this website';
+        } else if (rawMode === 'auto' && !state.settings.adaptiveFallback) {
+          siteStatusText.textContent = 'Auto-theme off';
+          siteStatusText.title =
+            'Enable Auto-theme in Settings or select Auto-theme below';
+        } else {
+          siteStatusText.textContent = 'Disabled';
+          siteStatusText.title = '';
+        }
       } else if (diagnostics.activeEngine === 'curated') {
         siteStatusText.textContent = formatBuiltInStatus(diagnostics);
         siteStatusText.title = diagnostics.adapterUpstreamRef

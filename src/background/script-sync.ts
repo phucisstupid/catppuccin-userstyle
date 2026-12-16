@@ -656,6 +656,17 @@ export function computeTabTitle(
     return `Catppuccin Web Theme — Disabled on ${hostname}`;
   }
 
+  if (
+    !diagnostics &&
+    (effective.mode === 'curated' ||
+      (effective.mode === 'auto' && !effective.adaptiveFallback)) &&
+    url &&
+    findMatchingStyleIdsForUrl(url, effective.disabledAdapters).styleIds
+      .length === 0
+  ) {
+    return `Catppuccin Web Theme — Inactive on ${hostname}`;
+  }
+
   const effectiveAccent = diagnostics?.accent ?? effective.accent;
   const matchedRule = findMatchingSiteRule(settings.siteRules, hostname)?.rule;
   const hasExplicitFlavor =
@@ -769,6 +780,8 @@ function buildTitleSettingsKey(settings: ExtensionSettings): string {
     settings.darkFlavor,
     settings.accent,
     settings.oledCrust,
+    settings.adaptiveFallback,
+    [...settings.disabledAdapters].sort(),
     Object.entries(settings.siteRules)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([k, r]) => [k, r.enabled, r.mode, r.flavor ?? '', r.accent ?? '']),

@@ -350,7 +350,7 @@ function extractScopedHostsFromRegexp(
         .replace(/\\\./g, '.');
       hosts.push({
         host: suffix ? `${cleaned}.${suffix}` : cleaned,
-        exactOnly: false,
+        exactOnly: true,
         pathPattern: '/*',
         hasPortConstraint: hasTrailingPort || hasBranchPort,
       });
@@ -365,7 +365,7 @@ function extractScopedHostsFromRegexp(
     return [
       {
         host: literalMatch[1].replace(/\\\./g, '.'),
-        exactOnly: false,
+        exactOnly: true,
         pathPattern: '/*',
         hasPortConstraint,
       },

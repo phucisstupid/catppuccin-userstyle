@@ -29,6 +29,7 @@ import {
   extractHostnameFromUrl,
   isThemeableUrl,
   loadSettings,
+  normalizeHostname,
   resolveEffectiveConfig,
   stripRemoteCssImports,
 } from '../shared/storage';
@@ -124,7 +125,13 @@ export function buildWarmCacheSettingsKey(settings: ExtensionSettings): string {
 function extractOriginInfoFromSender(
   sender: BrowserMessageSender | undefined,
 ): SenderOriginInfo | null {
-  const candidates = [sender?.url, sender?.tab?.url];
+  // Subframes (frameId > 0) MUST derive origin strictly from `sender.url` —
+  // never falling back to a potentially cross-origin top-frame `sender.tab.url`
+  // when `sender.url` is absent or non-http(s) (`about:blank`, `blob:`, `data:`).
+  const candidates =
+    (sender?.frameId ?? 0) > 0
+      ? [sender?.url]
+      : [sender?.url, sender?.tab?.url];
   for (const raw of candidates) {
     if (typeof raw !== 'string' || !raw) continue;
     try {
@@ -532,9 +539,12 @@ export async function handleSetWarmCache(
     return { ok: false, error: 'Warm cache requires an http(s) page origin.' };
   }
 
+  const normalizedSenderHost = normalizeHostname(originInfo.hostname);
   if (
     !isValidWarmCachePayload(params.entry, false) ||
-    params.entry.urlBucket !== params.urlBucket
+    params.entry.urlBucket !== params.urlBucket ||
+    !normalizedSenderHost ||
+    normalizeHostname(params.entry.hostname) !== normalizedSenderHost
   ) {
     return { ok: false, error: 'Invalid warm cache payload.' };
   }

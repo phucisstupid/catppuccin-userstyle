@@ -1222,11 +1222,22 @@ describe('background runtime message routing', () => {
       url: 'https://bank.example/account',
     };
 
-    const setRes = await handleRuntimeMessage(
+    // Spoofed entry.hostname ('bank.example') from site-a.example MUST be rejected fail-closed!
+    const spoofedRes = await handleRuntimeMessage(
       {
         type: 'SET_WARM_CACHE',
         urlBucket: 'default',
         entry: makePayload('bank.example', '@import "https://evil.test/x.css"; .ok{color:#cdd6f4}'),
+      },
+      senderA,
+    );
+    expect(spoofedRes).toEqual({ ok: false, error: 'Invalid warm cache payload.' });
+
+    const setRes = await handleRuntimeMessage(
+      {
+        type: 'SET_WARM_CACHE',
+        urlBucket: 'default',
+        entry: makePayload('site-a.example', '@import "https://evil.test/x.css"; .ok{color:#cdd6f4}'),
       },
       senderA,
     );
@@ -3730,6 +3741,217 @@ describe('background runtime message routing', () => {
       ]);
       expect(bg.fallbackCssByFrame.get('42:0')?.css).toBe(nextTheme);
     } finally {
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('prevents warm-cache subframe fallback to top-frame sender.tab.url and keeps tab titles accurate across adaptiveFallback/disabledAdapters toggles (Round 23 #2 & #3)', async () => {
+    const extId = 'r23-iso-title-ext';
+    let storedSettings: ExtensionSettings = createDefaultSettings();
+    const sessionStore = new Map<string, unknown>();
+    const titleHistory: Array<{ tabId: number; title: string }> = [];
+    const registeredScripts = new Map<string, Record<string, unknown>>();
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+
+    const openTabs: BrowserTab[] = [
+      { id: 1, url: 'https://example.com/article' },
+      { id: 2, url: 'https://github.com/catppuccin/userstyle' },
+    ];
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: extId,
+        lastError: undefined,
+        getURL: (p: string) => `chrome-extension://${extId}/${p}`,
+      },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: storedSettings }),
+          set: async (items: Record<string, unknown>) => {
+            if (STORAGE_KEY in items) {
+              storedSettings = items[STORAGE_KEY] as ExtensionSettings;
+            }
+          },
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: {
+        query: async () => openTabs,
+      },
+      action: {
+        setBadgeText: async () => {},
+        setTitle: async (details: { tabId?: number; title: string }) => {
+          if (typeof details.tabId === 'number') {
+            titleHistory.push({ tabId: details.tabId, title: details.title });
+          }
+        },
+      },
+      scripting: {
+        getRegisteredContentScripts: async () => Array.from(registeredScripts.values()),
+        registerContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          for (const s of scripts) registeredScripts.set(String(s.id), s);
+        },
+        updateContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          for (const s of scripts) registeredScripts.set(String(s.id), s);
+        },
+        unregisterContentScripts: async (filter?: { ids?: string[] }) => {
+          for (const id of filter?.ids ?? []) registeredScripts.delete(id);
+        },
+      },
+    };
+
+    try {
+      // --- Part 1 (Defect #2a): Subframe origin isolation (never fall back to top-frame sender.tab.url) ---
+      const bg = createBackgroundState();
+      bg.syncKeysHydrated = true;
+      const topSender: BrowserMessageSender = {
+        id: extId,
+        frameId: 0,
+        url: 'https://site-a.example/dashboard',
+        tab: { id: 1, url: 'https://site-a.example/dashboard' },
+      };
+      const topEntry = {
+        v: 2 as const,
+        extVersion: '1.2.0',
+        hostname: 'site-a.example',
+        enabled: true,
+        flavor: 'mocha' as const,
+        accent: 'mauve' as const,
+        oledCrust: false,
+        isDark: true,
+        baseBg: '#1e1e2e',
+        engine: 'adaptive' as const,
+        styleIds: [],
+        urlBucket: 'default',
+        customCssHash: '',
+        css: '.top-secret{color:#cdd6f4}',
+        savedAt: Date.now(),
+      };
+      expect(await handleSetWarmCache(bg, { urlBucket: 'default', entry: topEntry }, topSender)).toEqual({
+        ok: true,
+        stored: true,
+      });
+
+      const opaqueSubframeUrls: ReadonlyArray<string | undefined> = [
+        undefined,
+        'about:blank',
+        'blob:https://site-a.example/00000000-0000-0000-0000-000000000000',
+        'data:text/html,<h1>sandboxed</h1>',
+      ];
+      for (const frameUrl of opaqueSubframeUrls) {
+        const subSender: BrowserMessageSender = {
+          id: extId,
+          frameId: 5,
+          ...(frameUrl !== undefined ? { url: frameUrl } : {}),
+          tab: { id: 1, url: 'https://site-a.example/dashboard' },
+        };
+
+        // GET_WARM_CACHE from opaque subframe MUST NOT read top-frame entry!
+        expect(
+          await handleGetWarmCache(bg, { urlBucket: 'default', expectedExtVersion: '1.2.0' }, subSender),
+          `GET from subframe url=${String(frameUrl)}`,
+        ).toEqual({ ok: true, entry: null });
+
+        // SET_WARM_CACHE from opaque subframe MUST fail closed without writing to top-frame origin!
+        expect(
+          await handleSetWarmCache(bg, { urlBucket: 'default', entry: topEntry }, subSender),
+          `SET from subframe url=${String(frameUrl)}`,
+        ).toEqual({ ok: false, error: 'Warm cache requires an http(s) page origin.' });
+
+        // CLEAR_WARM_CACHE from opaque subframe MUST NOT evict top-frame entry!
+        await handleClearWarmCache(bg, { urlBucket: 'default' }, subSender);
+      }
+
+      // Top-frame warm cache entry MUST still be intact after all opaque subframe attempts!
+      const topReadBack = await handleGetWarmCache(
+        bg,
+        { urlBucket: 'default', expectedExtVersion: '1.2.0' },
+        topSender,
+      );
+      expect(topReadBack.ok && 'entry' in topReadBack && topReadBack.entry?.css).toBe(
+        '.top-secret{color:#cdd6f4}',
+      );
+
+      // --- Part 2 (Defect #3): computeTabTitle() + buildTitleSettingsKey() ---
+      const curatedOnlySettings: ExtensionSettings = {
+        ...createDefaultSettings(),
+        adaptiveFallback: false,
+      };
+      expect(
+        computeTabTitle(curatedOnlySettings, 'https://example.com/article', null),
+      ).toBe('Catppuccin Web Theme — Inactive on example.com');
+
+      const curatedRuleSettings: ExtensionSettings = {
+        ...createDefaultSettings(),
+        siteRules: {
+          'example.com': createDefaultSiteRule('example.com', { enabled: true, mode: 'curated' }),
+        },
+      };
+      expect(
+        computeTabTitle(curatedRuleSettings, 'https://example.com/article', null),
+      ).toBe('Catppuccin Web Theme — Inactive on example.com');
+
+      const disabledGithubSettings: ExtensionSettings = {
+        ...createDefaultSettings(),
+        adaptiveFallback: false,
+        disabledAdapters: ['github'],
+      };
+      expect(
+        computeTabTitle(disabledGithubSettings, 'https://github.com/catppuccin/userstyle', null),
+      ).toBe('Catppuccin Web Theme — Inactive on github.com');
+
+      // Enabled curated site under adaptiveFallback: false still shows active flavor title
+      expect(
+        computeTabTitle(curatedOnlySettings, 'https://github.com/catppuccin/userstyle', null),
+      ).toContain('Catppuccin Mocha (Mauve) — github.com');
+
+      // Toggling adaptiveFallback & disabledAdapters via syncSettingsSideEffects() MUST refresh open tab titles!
+      await syncSettingsSideEffects(bg, storedSettings);
+      const countAfterInit = titleHistory.length;
+      expect(countAfterInit).toBeGreaterThanOrEqual(2);
+
+      // Toggle adaptiveFallback: true -> false -> refreshes example.com to Inactive!
+      storedSettings = curatedOnlySettings;
+      resetSettingsCache();
+      await syncSettingsSideEffects(bg, curatedOnlySettings);
+      const afterAdaptiveOff = titleHistory.slice(countAfterInit);
+      expect(afterAdaptiveOff).toContainEqual({
+        tabId: 1,
+        title: 'Catppuccin Web Theme — Inactive on example.com',
+      });
+
+      // Toggle disabledAdapters: [] -> ['github'] -> refreshes github.com to Inactive!
+      const countBeforeDisableGh = titleHistory.length;
+      storedSettings = disabledGithubSettings;
+      resetSettingsCache();
+      await syncSettingsSideEffects(bg, disabledGithubSettings);
+      const afterDisableGh = titleHistory.slice(countBeforeDisableGh);
+      expect(afterDisableGh).toContainEqual({
+        tabId: 2,
+        title: 'Catppuccin Web Theme — Inactive on github.com',
+      });
+    } finally {
+      resetSettingsCache();
       (globalThis as Record<string, unknown>).chrome = prevChrome;
     }
   });
