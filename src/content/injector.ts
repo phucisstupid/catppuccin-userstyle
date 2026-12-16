@@ -8,7 +8,7 @@
  *   Xray wrappers, Bugzilla #1766909 / #1751346).
  * - Copies an existing page CSP `nonce` when present.
  * - Keeps `#ctp-ext-style` ordered at the end of `<head>` (or `<html>`) via a
- *   lightweight debounced, rate-limited observer (never tight MutationObserver loops).
+ *   lightweight 0 ms microtask, rate-limited observer (never tight MutationObserver loops).
  * - Detects strict CSP `<style>` blocking and falls back transparently to
  *   background `scripting.insertCSS` / `scripting.removeCSS`, tracking
  *   `lastFallbackCss` locally for MV3 service-worker sleep/wake safety.
@@ -21,7 +21,7 @@ import { isExtensionContext } from '../shared/browser-api';
 import {
   requestInsertCssFallback,
   requestRemoveCssFallback,
-} from '../shared/messaging';
+} from '../shared/messaging-content';
 import type {
   AccentId,
   ActiveEngine,
@@ -29,6 +29,10 @@ import type {
   FlavorId,
 } from '../shared/types';
 import { getCssByteSize } from './base-css';
+import {
+  createRuntimeLivenessGuard,
+  type RuntimeLivenessCheck,
+} from './runtime-liveness';
 
 export const STYLE_ELEMENT_ID = 'ctp-ext-style';
 export const STYLE_MANAGED_ATTR = 'data-ctp-managed';
@@ -48,8 +52,8 @@ const ROOT_ATTRS = [
 ] as const;
 
 export const PENDING_FAILSAFE_MS = 150;
-const MAX_REPOSITIONS_PER_WINDOW = 24;
-const REPOSITION_WINDOW_MS = 1000;
+export const MAX_REPOSITIONS_PER_WINDOW = 24;
+export const REPOSITION_WINDOW_MS = 1000;
 
 export interface RootThemeMetadata {
   readonly flavor: FlavorId;
@@ -62,6 +66,7 @@ export interface FallbackTransport {
   insertCss(
     css: string,
     previousCss?: string,
+    expectedWorkerSessionId?: string,
   ): Promise<ExtResponseFor<'INSERT_CSS_FALLBACK'>>;
   removeCss(
     previousCss?: string,
@@ -73,6 +78,8 @@ export interface StyleInjectorOptions {
   readonly fallbackTransport?: FallbackTransport;
   /** Disable the debounced `<head>` ordering observer (useful for isolated unit tests). */
   readonly disableOrderGuard?: boolean;
+  /** Optional runtime liveness predicate for orphaned-script detection. */
+  readonly isRuntimeAlive?: RuntimeLivenessCheck;
 }
 
 export interface InjectResult {
@@ -83,8 +90,12 @@ export interface InjectResult {
 }
 
 const defaultFallbackTransport: FallbackTransport = {
-  insertCss(css, previousCss) {
-    return requestInsertCssFallback(css, { previousCss, origin: 'AUTHOR' });
+  insertCss(css, previousCss, expectedWorkerSessionId) {
+    return requestInsertCssFallback(css, {
+      previousCss,
+      expectedWorkerSessionId,
+      origin: 'AUTHOR',
+    });
   },
   removeCss(previousCss) {
     return requestRemoveCssFallback({ previousCss, origin: 'AUTHOR' });
@@ -153,6 +164,7 @@ export class StyleInjector {
   private readonly doc: Document;
   private readonly transport: FallbackTransport | null;
   private readonly disableOrderGuard: boolean;
+  private readonly isRuntimeAlive: RuntimeLivenessCheck;
 
   private styleEl: HTMLStyleElement | null = null;
   private currentCss = '';
@@ -162,6 +174,7 @@ export class StyleInjector {
 
   private usingCspFallback = false;
   private lastFallbackCss: string | null = null;
+  private lastFallbackWorkerSessionId: string | null = null;
   private supplementaryFallbackCss = '';
   private fallbackQueue: Promise<void> = Promise.resolve();
   private fallbackGeneration = 0;
@@ -169,12 +182,14 @@ export class StyleInjector {
   private orderObserver: MutationObserver | null = null;
   private observedTarget: Node | null = null;
   private pendingFailsafeTimer: ReturnType<typeof setTimeout> | null = null;
+  private repositionRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private repositionWindowStart = 0;
   private repositionsInWindow = 0;
 
   constructor(options: StyleInjectorOptions = {}) {
     this.doc = options.doc ?? document;
     this.disableOrderGuard = Boolean(options.disableOrderGuard);
+    this.isRuntimeAlive = createRuntimeLivenessGuard(options.isRuntimeAlive);
     if (options.fallbackTransport) {
       this.transport = options.fallbackTransport;
     } else if (isExtensionContext()) {
@@ -277,7 +292,8 @@ export class StyleInjector {
       const remaining = this.supplementaryFallbackCss.trim();
       if (remaining && this.transport) {
         this.enqueueFallbackInsert(remaining);
-      } else if (this.lastFallbackCss !== null) {
+      } else {
+        this.fallbackGeneration++;
         this.enqueueFallbackRemoval();
       }
       return {
@@ -342,9 +358,10 @@ export class StyleInjector {
       };
     }
 
-    // If we previously had fallback CSS applied (e.g. recovered), clean it up
+    // If we previously had fallback CSS applied or queued (e.g. recovered), cancel/clean it up
     // unless supplementary CSP fallback CSS is still active.
-    if (this.lastFallbackCss !== null && !this.supplementaryFallbackCss.trim()) {
+    if (!this.supplementaryFallbackCss.trim()) {
+      this.fallbackGeneration++;
       this.enqueueFallbackRemoval();
     }
 
@@ -364,6 +381,10 @@ export class StyleInjector {
    * Re-assert DOM style mounting and root metadata after SPA hydration or head swap.
    */
   public ensureIntact(): void {
+    if (!this.isRuntimeAlive()) {
+      this.disconnectWithoutDomMutation();
+      return;
+    }
     if (this.currentMeta && this.hasRootAttributeDrift()) {
       this.stampRootAttributes(this.currentMeta);
     }
@@ -405,7 +426,8 @@ export class StyleInjector {
     const combined = this.composeFallbackPayload(primary);
     if (combined.trim()) {
       this.enqueueFallbackInsert(combined);
-    } else if (this.lastFallbackCss !== null) {
+    } else {
+      this.fallbackGeneration++;
       this.enqueueFallbackRemoval();
     }
   }
@@ -432,6 +454,10 @@ export class StyleInjector {
       this.setAttrIfChanged(root, ROOT_ATTR_PENDING, '1');
       this.pendingFailsafeTimer = setTimeout(() => {
         this.pendingFailsafeTimer = null;
+        if (!this.isRuntimeAlive()) {
+          this.disconnectWithoutDomMutation();
+          return;
+        }
         if (root.hasAttribute(ROOT_ATTR_PENDING)) {
           root.removeAttribute(ROOT_ATTR_PENDING);
         }
@@ -454,6 +480,25 @@ export class StyleInjector {
     } else if (root.hasAttribute(ROOT_ATTR_DISABLED)) {
       root.removeAttribute(ROOT_ATTR_DISABLED);
     }
+  }
+
+  /**
+   * Disconnect all local observers and timers WITHOUT touching `#ctp-ext-style`
+   * or host `data-ctp-*` attributes (used when this content script is orphaned
+   * after a Chrome extension update/reload and a fresh instance now owns the DOM).
+   */
+  public disconnectWithoutDomMutation(): void {
+    this.fallbackGeneration++;
+    this.disconnectOrderGuard();
+    if (this.pendingFailsafeTimer !== null) {
+      clearTimeout(this.pendingFailsafeTimer);
+      this.pendingFailsafeTimer = null;
+    }
+    this.currentCss = '';
+    this.mountedCss = '';
+    this.currentMeta = null;
+    this.styleEl = null;
+    this.lastFallbackWorkerSessionId = null;
   }
 
   /**
@@ -561,6 +606,7 @@ export class StyleInjector {
   }
 
   private removeStyleElement(): void {
+    this.clearRepositionRetryTimer();
     if (this.styleEl) {
       if (this.styleEl.parentNode) {
         this.styleEl.parentNode.removeChild(this.styleEl);
@@ -588,17 +634,20 @@ export class StyleInjector {
       return;
     }
     if (styleEl.parentNode === target && target.lastElementChild === styleEl) {
+      this.clearRepositionRetryTimer();
       return;
     }
 
     const now = Date.now();
-    if (now - this.repositionWindowStart > REPOSITION_WINDOW_MS) {
+    if (now - this.repositionWindowStart >= REPOSITION_WINDOW_MS) {
       this.repositionWindowStart = now;
       this.repositionsInWindow = 0;
     }
     if (this.repositionsInWindow >= MAX_REPOSITIONS_PER_WINDOW) {
+      this.scheduleRepositionRetry(now);
       return;
     }
+    this.clearRepositionRetryTimer();
     this.repositionsInWindow++;
 
     target.appendChild(styleEl);
@@ -614,7 +663,14 @@ export class StyleInjector {
   }
 
   private ensureOrderGuard(): void {
-    if (typeof MutationObserver === 'undefined') {
+    const view = this.doc.defaultView;
+    const ObserverCtor =
+      view && typeof view.MutationObserver === 'function'
+        ? view.MutationObserver
+        : typeof MutationObserver !== 'undefined'
+          ? MutationObserver
+          : undefined;
+    if (!ObserverCtor) {
       return;
     }
     const target = getMountTarget(this.doc);
@@ -627,7 +683,11 @@ export class StyleInjector {
 
     this.disconnectOrderGuard();
 
-    this.orderObserver = new MutationObserver((records) => {
+    this.orderObserver = new ObserverCtor((records) => {
+      if (!this.isRuntimeAlive()) {
+        this.disconnectWithoutDomMutation();
+        return;
+      }
       if (this.usingCspFallback || !this.currentCss.trim()) {
         return;
       }
@@ -685,7 +745,34 @@ export class StyleInjector {
     this.observedTarget = target;
   }
 
+  private scheduleRepositionRetry(now: number): void {
+    if (this.repositionRetryTimer !== null) {
+      return;
+    }
+    const elapsed = now - this.repositionWindowStart;
+    const delayMs = Math.max(1, REPOSITION_WINDOW_MS - elapsed);
+    this.repositionRetryTimer = setTimeout(() => {
+      this.repositionRetryTimer = null;
+      if (!this.isRuntimeAlive()) {
+        this.disconnectWithoutDomMutation();
+        return;
+      }
+      if (this.usingCspFallback || !hasNonWhitespace(this.currentCss)) {
+        return;
+      }
+      this.ensureIntact();
+    }, delayMs);
+  }
+
+  private clearRepositionRetryTimer(): void {
+    if (this.repositionRetryTimer !== null) {
+      clearTimeout(this.repositionRetryTimer);
+      this.repositionRetryTimer = null;
+    }
+  }
+
   private disconnectOrderGuard(): void {
+    this.clearRepositionRetryTimer();
     if (this.orderObserver) {
       this.orderObserver.disconnect();
       this.orderObserver = null;
@@ -709,10 +796,30 @@ export class StyleInjector {
         if (gen !== this.fallbackGeneration) {
           return;
         }
-        const previousCss = this.lastFallbackCss ?? undefined;
-        const res = await transport.insertCss(css, previousCss);
+        const prevCss = this.lastFallbackCss;
+        const expectedWorkerSessionId =
+          this.lastFallbackWorkerSessionId ?? undefined;
+        // Omit `previousCss` on steady-state updates so strict-CSP pages avoid
+        // sending duplicate up-to-2-MiB payloads over IPC; the background worker
+        // tracks active CSS per frame and signals `previousCssUnknown` only if
+        // a Service Worker restart evicted its in-memory tracking map.
+        const res = await transport.insertCss(
+          css,
+          undefined,
+          expectedWorkerSessionId,
+        );
         if (res.ok) {
           this.lastFallbackCss = css;
+          this.lastFallbackWorkerSessionId = res.workerSessionId ?? null;
+          if (res.previousCssUnknown === true && prevCss && prevCss !== css) {
+            // Follow up AFTER the replacement CSS is live so strict-CSP pages
+            // never flash an unstyled frame while cleaning up pre-restart CSS.
+            try {
+              await transport.removeCss(prevCss);
+            } catch {
+              // Tab or worker may have navigated/closed; safe to ignore.
+            }
+          }
         }
       })
       .catch(() => {
@@ -724,15 +831,18 @@ export class StyleInjector {
     const transport = this.transport;
     if (!transport) {
       this.lastFallbackCss = null;
+      this.lastFallbackWorkerSessionId = null;
       return;
     }
     this.fallbackQueue = this.fallbackQueue
       .then(async () => {
         const previousCss = this.lastFallbackCss;
         if (!previousCss) {
+          this.lastFallbackWorkerSessionId = null;
           return;
         }
         this.lastFallbackCss = null;
+        this.lastFallbackWorkerSessionId = null;
         await transport.removeCss(previousCss);
       })
       .catch(() => {

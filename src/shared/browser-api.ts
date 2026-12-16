@@ -18,6 +18,7 @@ export interface BrowserMessageSender {
   url?: string;
   tab?: BrowserTab;
   frameId?: number;
+  documentId?: string;
 }
 
 export interface StorageChangeEntry<T = unknown> {
@@ -95,6 +96,49 @@ interface RawStorageArea {
   ): Promise<void> | void;
 }
 
+interface RawStorageSessionArea extends RawStorageArea {
+  setAccessLevel?(
+    options: {
+      accessLevel: 'TRUSTED_CONTEXTS' | 'TRUSTED_AND_UNTRUSTED_CONTEXTS';
+    },
+    cb?: () => void,
+  ): Promise<void> | void;
+}
+
+export interface StorageSessionClient {
+  get<T extends Record<string, unknown> = Record<string, unknown>>(
+    keys?: string | string[] | Record<string, unknown> | null,
+  ): Promise<T>;
+  set(items: Record<string, unknown>): Promise<void>;
+  remove(keys: string | string[]): Promise<void>;
+  setAccessLevel(options: {
+    accessLevel: 'TRUSTED_CONTEXTS' | 'TRUSTED_AND_UNTRUSTED_CONTEXTS';
+  }): Promise<void>;
+}
+
+export interface PermissionsDetails {
+  readonly origins?: string[];
+  readonly permissions?: string[];
+}
+
+export interface BrowserCommand {
+  readonly name?: string;
+  readonly description?: string;
+  readonly shortcut?: string;
+}
+
+interface RawPermissionsApi {
+  contains?(
+    permissions: PermissionsDetails,
+    cb?: (granted: boolean) => void,
+  ): Promise<boolean> | void;
+  request?(
+    permissions: PermissionsDetails,
+    cb?: (granted: boolean) => void,
+  ): Promise<boolean> | void;
+  onAdded?: RawEvent<(permissions: PermissionsDetails) => void>;
+}
+
 interface RawEvent<T extends (...args: never[]) => unknown> {
   addListener(listener: T): void;
   removeListener(listener: T): void;
@@ -143,10 +187,12 @@ interface RawExtensionNamespace {
   };
   storage?: {
     local?: RawStorageArea;
+    session?: RawStorageSessionArea;
     onChanged?: RawEvent<
       (changes: StorageChangesMap, areaName: string) => void
     >;
   };
+  permissions?: RawPermissionsApi;
   tabs?: {
     query(
       info: TabQueryInfo,
@@ -186,6 +232,10 @@ interface RawExtensionNamespace {
       scripts: RegisteredContentScript[],
       cb?: () => void,
     ): Promise<void> | void;
+    updateContentScripts?(
+      scripts: RegisteredContentScript[],
+      cb?: () => void,
+    ): Promise<void> | void;
     unregisterContentScripts?(
       filter?: ContentScriptFilter,
       cb?: () => void,
@@ -203,6 +253,9 @@ interface RawExtensionNamespace {
   browserAction?: RawActionApi;
   commands?: {
     onCommand?: RawEvent<(command: string, tab?: BrowserTab) => void>;
+    getAll?(
+      cb?: (commands: BrowserCommand[]) => void,
+    ): Promise<BrowserCommand[]> | void;
   };
 }
 
@@ -215,12 +268,43 @@ function getGlobals(): GlobalWithExtension {
   return globalThis as unknown as GlobalWithExtension;
 }
 
+function isDomNodeLike(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  return (
+    'nodeType' in value ||
+    (typeof Element !== 'undefined' && value instanceof Element)
+  );
+}
+
+/**
+ * Guard against DOM clobbering in Chrome content scripts (e.g.
+ * `<form id="browser"><input name="runtime" id="x">`), where `globalThis.browser`
+ * resolves to a DOM element instead of Firefox's WebExtension namespace.
+ */
+function isNativeBrowserNamespace(
+  ns: RawExtensionNamespace | undefined,
+): ns is RawExtensionNamespace {
+  if (!ns || typeof ns !== 'object' || isDomNodeLike(ns)) {
+    return false;
+  }
+  const runtime = ns.runtime;
+  return (
+    typeof runtime === 'object' &&
+    runtime !== null &&
+    !isDomNodeLike(runtime) &&
+    typeof runtime.id === 'string' &&
+    runtime.id.length > 0
+  );
+}
+
 /**
  * Returns `true` when running under Firefox's native Promise-based `browser` API.
  */
 export function hasNativeBrowserNamespace(): boolean {
   const g = getGlobals();
-  return typeof g.browser !== 'undefined' && typeof g.browser?.runtime !== 'undefined';
+  return isNativeBrowserNamespace(g.browser);
 }
 
 /**
@@ -229,10 +313,17 @@ export function hasNativeBrowserNamespace(): boolean {
  */
 export function getRawApi(): RawExtensionNamespace | null {
   const g = getGlobals();
-  if (g.browser && g.browser.runtime) {
+  if (isNativeBrowserNamespace(g.browser)) {
     return g.browser;
   }
-  if (g.chrome && g.chrome.runtime) {
+  if (
+    g.chrome &&
+    typeof g.chrome === 'object' &&
+    !isDomNodeLike(g.chrome) &&
+    g.chrome.runtime &&
+    typeof g.chrome.runtime === 'object' &&
+    !isDomNodeLike(g.chrome.runtime)
+  ) {
     return g.chrome;
   }
   return null;
@@ -360,6 +451,138 @@ export const storageLocal = {
 };
 
 // ---------------------------------------------------------------------------
+// Extension-Private Session Storage (storage.session — RAM-only, host-invisible)
+// ---------------------------------------------------------------------------
+
+export const storageSession: StorageSessionClient = {
+  async get<T extends Record<string, unknown> = Record<string, unknown>>(
+    keys?: string | string[] | Record<string, unknown> | null,
+  ): Promise<T> {
+    const api = getRawApi();
+    const session = api?.storage?.session;
+    if (!api || !session) {
+      return {} as T;
+    }
+    const result = await callApi<Record<string, unknown>>(api, (cb) =>
+      cb ? session.get(keys ?? null, cb) : session.get(keys ?? null),
+    );
+    return (result ?? {}) as T;
+  },
+
+  async set(items: Record<string, unknown>): Promise<void> {
+    const api = getRawApi();
+    const session = api?.storage?.session;
+    if (!api || !session) {
+      return;
+    }
+    await callApi<void>(api, (cb) =>
+      cb ? session.set(items, cb) : session.set(items),
+    );
+  },
+
+  async remove(keys: string | string[]): Promise<void> {
+    const api = getRawApi();
+    const session = api?.storage?.session;
+    if (!api || !session) {
+      return;
+    }
+    await callApi<void>(api, (cb) =>
+      cb ? session.remove(keys, cb) : session.remove(keys),
+    );
+  },
+
+  async setAccessLevel(options: {
+    accessLevel: 'TRUSTED_CONTEXTS' | 'TRUSTED_AND_UNTRUSTED_CONTEXTS';
+  }): Promise<void> {
+    const api = getRawApi();
+    const session = api?.storage?.session;
+    if (!api || !session || typeof session.setAccessLevel !== 'function') {
+      return;
+    }
+    await callApi<void>(api, (cb) =>
+      cb ? session.setAccessLevel!(options, cb) : session.setAccessLevel!(options),
+    );
+  },
+};
+
+/**
+ * Return the cross-browser extension-private `storage.session` client when
+ * available (`chrome.storage.session` / `browser.storage.session`), or `null`
+ * in environments without a session storage area.
+ */
+export function getStorageSession(): StorageSessionClient | null {
+  const api = getRawApi();
+  return api?.storage?.session ? storageSession : null;
+}
+
+// ---------------------------------------------------------------------------
+// Host Permissions (Firefox MV3 optional host permissions compatibility)
+// ---------------------------------------------------------------------------
+
+const REQUIRED_HOST_ORIGINS = ['http://*/*', 'https://*/*'];
+
+/**
+ * Returns `true` when the extension has access to `http://*\/*` and `https://*\/*`
+ * (or when the `permissions` API is unavailable, e.g. unit tests / non-extension).
+ * Returns `false` when host permissions are revoked/ungranted (e.g. Firefox MV3).
+ */
+export async function hasHostPermissions(): Promise<boolean> {
+  const api = getRawApi();
+  const perms = api?.permissions;
+  if (!api || !perms || typeof perms.contains !== 'function') {
+    return true;
+  }
+  try {
+    const granted = await callApi<boolean>(api, (cb) =>
+      cb
+        ? perms.contains!({ origins: REQUIRED_HOST_ORIGINS }, cb)
+        : perms.contains!({ origins: REQUIRED_HOST_ORIGINS }),
+    );
+    return Boolean(granted);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Prompt the user (must be called from a user gesture) to grant host permissions
+ * for `http://*\/*` and `https://*\/*`. Returns `true` if granted or unavailable.
+ */
+export async function requestHostPermissions(): Promise<boolean> {
+  const api = getRawApi();
+  const perms = api?.permissions;
+  if (!api || !perms || typeof perms.request !== 'function') {
+    return true;
+  }
+  try {
+    const granted = await callApi<boolean>(api, (cb) =>
+      cb
+        ? perms.request!({ origins: REQUIRED_HOST_ORIGINS }, cb)
+        : perms.request!({ origins: REQUIRED_HOST_ORIGINS }),
+    );
+    return Boolean(granted);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Subscribe to runtime permission grants (e.g. Firefox MV3 optional host permissions).
+ */
+export function onPermissionsAdded(
+  listener: (permissions: PermissionsDetails) => void,
+): () => void {
+  const event = getRawApi()?.permissions?.onAdded;
+  if (!event) {
+    return () => {};
+  }
+  event.addListener(listener);
+  return () => {
+    event.removeListener(listener);
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Runtime
 // ---------------------------------------------------------------------------
 
@@ -479,24 +702,34 @@ export const runtimeApi = {
   },
 
   getURL(path: string): string {
-    const fn = getRawApi()?.runtime?.getURL;
-    return fn ? fn(path) : path;
+    const rt = getRawApi()?.runtime;
+    return rt && typeof rt.getURL === 'function' ? rt.getURL(path) : path;
   },
 
   async openOptionsPage(): Promise<void> {
     const api = getRawApi();
-    const fn = api?.runtime?.openOptionsPage;
-    if (!api || !fn) {
+    const rt = api?.runtime;
+    if (!api || !rt || typeof rt.openOptionsPage !== 'function') {
       return;
     }
-    await callApi<void>(api, (cb) => (cb ? fn(cb) : fn()));
+    await callApi<void>(api, (cb) =>
+      cb ? rt.openOptionsPage!(cb) : rt.openOptionsPage!(),
+    );
   },
 
   getManifest(): Record<string, unknown> {
-    const fn = getRawApi()?.runtime?.getManifest;
-    return fn ? fn() : {};
+    const rt = getRawApi()?.runtime;
+    return rt && typeof rt.getManifest === 'function' ? rt.getManifest() : {};
   },
 };
+
+export function getRuntimeId(): string | undefined {
+  return getRawApi()?.runtime?.id;
+}
+
+export function getRuntimeUrl(path: string): string {
+  return runtimeApi.getURL(path);
+}
 
 /**
  * Return the active extension version string for cache invalidation.
@@ -643,21 +876,57 @@ export const scriptingApi = {
     scripts: RegisteredContentScript[],
   ): Promise<void> {
     const api = getRawApi();
-    const fn = api?.scripting?.registerContentScripts;
-    if (!api || !fn) {
+    const scripting = api?.scripting;
+    if (
+      !api ||
+      !scripting ||
+      typeof scripting.registerContentScripts !== 'function'
+    ) {
       return;
     }
-    await callApi<void>(api, (cb) => (cb ? fn(scripts, cb) : fn(scripts)));
+    await callApi<void>(api, (cb) =>
+      cb
+        ? scripting.registerContentScripts!(scripts, cb)
+        : scripting.registerContentScripts!(scripts),
+    );
+  },
+
+  async updateContentScripts(
+    scripts: RegisteredContentScript[],
+  ): Promise<boolean> {
+    const api = getRawApi();
+    const scripting = api?.scripting;
+    if (
+      !api ||
+      !scripting ||
+      typeof scripting.updateContentScripts !== 'function'
+    ) {
+      return false;
+    }
+    await callApi<void>(api, (cb) =>
+      cb
+        ? scripting.updateContentScripts!(scripts, cb)
+        : scripting.updateContentScripts!(scripts),
+    );
+    return true;
   },
 
   async unregisterContentScripts(filter?: ContentScriptFilter): Promise<void> {
     const api = getRawApi();
-    const fn = api?.scripting?.unregisterContentScripts;
-    if (!api || !fn) {
+    const scripting = api?.scripting;
+    if (
+      !api ||
+      !scripting ||
+      typeof scripting.unregisterContentScripts !== 'function'
+    ) {
       return;
     }
     await callApi<void>(api, (cb) =>
-      cb ? fn(filter, cb) : filter ? fn(filter) : fn(),
+      cb
+        ? scripting.unregisterContentScripts!(filter ?? {}, cb)
+        : filter
+          ? scripting.unregisterContentScripts!(filter)
+          : scripting.unregisterContentScripts!(),
     );
   },
 
@@ -665,24 +934,34 @@ export const scriptingApi = {
     filter?: ContentScriptFilter,
   ): Promise<RegisteredContentScript[]> {
     const api = getRawApi();
-    const fn = api?.scripting?.getRegisteredContentScripts;
-    if (!api || !fn) {
+    const scripting = api?.scripting;
+    if (
+      !api ||
+      !scripting ||
+      typeof scripting.getRegisteredContentScripts !== 'function'
+    ) {
       return [];
     }
     const result = await callApi<RegisteredContentScript[]>(api, (cb) =>
-      cb ? fn(filter, cb) : filter ? fn(filter) : fn(),
+      cb
+        ? scripting.getRegisteredContentScripts!(filter ?? {}, cb)
+        : filter
+          ? scripting.getRegisteredContentScripts!(filter)
+          : scripting.getRegisteredContentScripts!(),
     );
     return Array.isArray(result) ? result : [];
   },
 
   async executeScript(injection: ScriptingScriptExecution): Promise<void> {
     const api = getRawApi();
-    const fn = api?.scripting?.executeScript;
-    if (!api || !fn) {
+    const scripting = api?.scripting;
+    if (!api || !scripting || typeof scripting.executeScript !== 'function') {
       return;
     }
     await callApi<unknown[]>(api, (cb) =>
-      cb ? fn(injection, cb) : fn(injection),
+      cb
+        ? scripting.executeScript!(injection, cb)
+        : scripting.executeScript!(injection),
     );
   },
 };
@@ -782,4 +1061,43 @@ export const commandsApi = {
       event.removeListener(listener);
     };
   },
+
+  async getAll(): Promise<BrowserCommand[]> {
+    const api = getRawApi();
+    const commands = api?.commands;
+    if (!api || !commands || typeof commands.getAll !== 'function') {
+      return [];
+    }
+    const list = await callApi<BrowserCommand[]>(api, (cb) =>
+      cb ? commands.getAll!(cb) : commands.getAll!(),
+    );
+    return Array.isArray(list) ? list : [];
+  },
 };
+
+/**
+ * Query the active OS/user-remapped keyboard shortcut for `commandName` via
+ * `commands.getAll()`.
+ * - Returns the bound shortcut string (e.g. `'Alt+Shift+C'` or `'⌥⇧C'`).
+ * - Returns `''` when the command exists but the user explicitly unbound it.
+ * - Returns `null` when the `commands` API is unavailable or the command is unknown.
+ */
+export async function getCommandShortcut(
+  commandName: string,
+): Promise<string | null> {
+  const api = getRawApi();
+  const commands = api?.commands;
+  if (!api || !commands || typeof commands.getAll !== 'function') {
+    return null;
+  }
+  try {
+    const all = await commandsApi.getAll();
+    const found = all.find((cmd) => cmd.name === commandName);
+    if (!found) {
+      return null;
+    }
+    return typeof found.shortcut === 'string' ? found.shortcut.trim() : '';
+  } catch {
+    return null;
+  }
+}

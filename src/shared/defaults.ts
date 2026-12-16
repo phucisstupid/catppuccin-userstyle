@@ -6,7 +6,12 @@ import {
   cloneFileExplorerIconsConfig,
   createDefaultFileExplorerIconsConfig,
 } from './file-icons';
-import type { EngineMode, ExtensionSettings, SiteRule } from './types';
+import type {
+  DeepReadonly,
+  EngineMode,
+  ExtensionSettings,
+  SiteRule,
+} from './types';
 
 export const SETTINGS_VERSION = 1;
 
@@ -16,6 +21,7 @@ export const EXPORT_SCHEMA = 'catppuccin-web-theme-settings';
 
 export const MAX_CUSTOM_CSS_BYTES = 65_536; // 64 KiB per site rule
 export const MAX_IMPORT_JSON_BYTES = 524_288; // 512 KiB total settings file
+export const MAX_CUSTOM_ICON_DOMAINS = 128; // Max self-hosted domains for File Explorer Icons
 
 export const ENGINE_MODES: readonly EngineMode[] = [
   'auto',
@@ -30,7 +36,9 @@ export function isEngineMode(value: unknown): value is EngineMode {
   return typeof value === 'string' && ENGINE_MODE_SET.has(value);
 }
 
-export const DEFAULT_SETTINGS: Readonly<ExtensionSettings> = Object.freeze({
+const DEFAULT_FILE_EXPLORER_ICONS = createDefaultFileExplorerIconsConfig();
+
+export const DEFAULT_SETTINGS: DeepReadonly<ExtensionSettings> = Object.freeze({
   globalEnabled: true,
   flavor: 'mocha',
   autoSystemTheme: false,
@@ -43,14 +51,14 @@ export const DEFAULT_SETTINGS: Readonly<ExtensionSettings> = Object.freeze({
   adaptiveFallback: true,
   adaptiveContrastBoost: true,
   preserveMedia: true,
-  disabledAdapters: [],
-  siteRules: {},
+  disabledAdapters: Object.freeze([]),
+  siteRules: Object.freeze({}),
   fileExplorerIcons: Object.freeze({
-    ...createDefaultFileExplorerIconsConfig(),
+    ...DEFAULT_FILE_EXPLORER_ICONS,
     providers: Object.freeze({
-      ...createDefaultFileExplorerIconsConfig().providers,
+      ...DEFAULT_FILE_EXPLORER_ICONS.providers,
     }),
-    customDomains: Object.freeze([]) as unknown as string[],
+    customDomains: Object.freeze([]),
   }),
   version: SETTINGS_VERSION,
 });

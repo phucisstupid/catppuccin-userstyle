@@ -7,61 +7,292 @@ import {
   tabsApi,
   type BrowserMessageSender,
 } from './browser-api';
-import type {
-  AccentId,
-  ExtensionSettings,
-  ExtMessage,
-  ExtMessageType,
-  ExtResponse,
-  ExtResponseFor,
-  FlavorId,
+import { isEngineMode } from './defaults';
+import {
+  isContentIncomingMessage,
+  onContentRuntimeMessage,
+  requestClearWarmCache,
+  requestEnsureAdaptiveRuntime,
+  requestFileIconsPack,
+  requestInsertCssFallback,
+  requestRemoveCssFallback,
+  requestSettings,
+  requestStoreWarmCache,
+  requestStyleCss,
+  requestWarmCache,
+  sendRuntimeMessage,
+  type ContentIncomingMessage,
+  type ContentMessageHandler,
+} from './messaging-content';
+import { isAccentId, isFlavorId } from './palette';
+import {
+  isPlainRecord,
+  type ActiveEngine,
+  type ExtensionSettings,
+  type ExtMessage,
+  type ExtMessageType,
+  type ExtResponse,
+  type ExtResponseFor,
+  type SiteRule,
+  type WarmCachePayload,
 } from './types';
 
-const MESSAGE_TYPES: ReadonlySet<string> = new Set<ExtMessageType>([
-  'GET_SETTINGS',
-  'UPDATE_SETTINGS',
-  'GET_TAB_DIAGNOSTICS',
-  'REAPPLY_THEME',
-  'TOGGLE_SITE',
-  'GET_ADAPTERS',
-  'EXPORT_SETTINGS',
-  'IMPORT_SETTINGS',
-  'INSERT_CSS_FALLBACK',
-  'REMOVE_CSS_FALLBACK',
-  'GET_STYLE_CSS',
-  'GET_FILE_ICONS_PACK',
-]);
+export {
+  isContentIncomingMessage,
+  onContentRuntimeMessage,
+  requestClearWarmCache,
+  requestEnsureAdaptiveRuntime,
+  requestFileIconsPack,
+  requestInsertCssFallback,
+  requestRemoveCssFallback,
+  requestSettings,
+  requestStoreWarmCache,
+  requestStyleCss,
+  requestWarmCache,
+  sendRuntimeMessage,
+  type ContentIncomingMessage,
+  type ContentMessageHandler,
+};
+import {
+  exceedsUtf8ByteLimit,
+  WARM_CACHE_MAX_CSS_BYTES,
+} from './warm-cache-utils';
+
+const MAX_STYLE_ID_LENGTH = 80;
+const MAX_STYLE_IDS_PER_REQUEST = 32;
+const MAX_WARM_CACHE_BUCKET_LENGTH = 128;
+const MAX_WARM_CACHE_STRING_LENGTH = 256;
+// Allows lowercase alphanumeric segments separated by single `.` or `-`
+// (supporting dotted domain slugs like `chess.com`, `crates.io`, `go.dev`, `react.dev`)
+// while strictly blocking `..`, leading/trailing dots, slashes, and traversal.
+const SAFE_STYLE_ID_REGEX = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 
 /**
- * Runtime type guard checking whether an incoming payload is a recognized `ExtMessage`.
+ * Validate a compiled style bundle identifier against path traversal and malformed characters.
  */
-export function isExtMessage(value: unknown): value is ExtMessage {
-  if (typeof value !== 'object' || value === null || !('type' in value)) {
+export function isSafeStyleId(styleId: string): boolean {
+  return (
+    styleId.length > 0 &&
+    styleId.length <= MAX_STYLE_ID_LENGTH &&
+    SAFE_STYLE_ID_REGEX.test(styleId)
+  );
+}
+
+function isValidTabId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isValidCssOrigin(value: unknown): value is 'AUTHOR' | 'USER' {
+  return value === 'AUTHOR' || value === 'USER';
+}
+
+function isValidActiveEngine(value: unknown): value is ActiveEngine {
+  return value === 'curated' || value === 'adaptive' || value === 'off';
+}
+
+function isBoundedWarmBucket(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_WARM_CACHE_BUCKET_LENGTH
+  );
+}
+
+export function isValidSiteRulePayload(value: unknown): value is SiteRule {
+  if (!isPlainRecord(value)) {
     return false;
   }
-  const type = (value as { type?: unknown }).type;
-  return typeof type === 'string' && MESSAGE_TYPES.has(type);
+  if (
+    typeof value.hostname !== 'string' ||
+    typeof value.enabled !== 'boolean' ||
+    !isEngineMode(value.mode)
+  ) {
+    return false;
+  }
+  if (value.flavor !== undefined && !isFlavorId(value.flavor)) {
+    return false;
+  }
+  if (value.accent !== undefined && !isAccentId(value.accent)) {
+    return false;
+  }
+  if (value.customCss !== undefined && typeof value.customCss !== 'string') {
+    return false;
+  }
+  return true;
+}
+
+export function isValidWarmCachePayload(
+  value: unknown,
+  checkCssBytes = true,
+): value is WarmCachePayload {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  if (
+    value.v !== 2 ||
+    typeof value.hostname !== 'string' ||
+    value.hostname.length > 253 ||
+    typeof value.enabled !== 'boolean' ||
+    !isFlavorId(value.flavor) ||
+    !isAccentId(value.accent) ||
+    typeof value.oledCrust !== 'boolean' ||
+    typeof value.isDark !== 'boolean' ||
+    typeof value.baseBg !== 'string' ||
+    value.baseBg.length > 64 ||
+    !isValidActiveEngine(value.engine) ||
+    !Array.isArray(value.styleIds) ||
+    value.styleIds.length > MAX_STYLE_IDS_PER_REQUEST ||
+    !value.styleIds.every(
+      (id) => typeof id === 'string' && isSafeStyleId(id),
+    ) ||
+    !isBoundedWarmBucket(value.urlBucket) ||
+    typeof value.customCssHash !== 'string' ||
+    value.customCssHash.length > MAX_WARM_CACHE_STRING_LENGTH ||
+    typeof value.css !== 'string' ||
+    typeof value.savedAt !== 'number' ||
+    !Number.isFinite(value.savedAt)
+  ) {
+    return false;
+  }
+  if (
+    value.extVersion !== undefined &&
+    (typeof value.extVersion !== 'string' ||
+      value.extVersion.length > MAX_WARM_CACHE_STRING_LENGTH)
+  ) {
+    return false;
+  }
+  if (
+    value.adaptiveFlags !== undefined &&
+    (typeof value.adaptiveFlags !== 'number' ||
+      !Number.isInteger(value.adaptiveFlags) ||
+      value.adaptiveFlags < 0)
+  ) {
+    return false;
+  }
+  if (
+    checkCssBytes &&
+    exceedsUtf8ByteLimit(value.css, WARM_CACHE_MAX_CSS_BYTES)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**
- * Send a typed message to the extension background worker (or runtime listeners).
+ * Strict runtime type guard checking whether an incoming payload is a valid
+ * `ExtMessage` with validated payload field types (zero unvalidated casts).
  */
-export async function sendRuntimeMessage<T extends ExtMessage>(
-  message: T,
-): Promise<ExtResponseFor<T['type']>> {
-  try {
-    const response = await runtimeApi.sendMessage<ExtResponseFor<T['type']>>(
-      message,
-    );
-    if (!response || typeof response !== 'object') {
-      return { ok: false, error: 'Empty response from extension runtime.' };
-    }
-    return response;
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+export function isExtMessage(value: unknown): value is ExtMessage {
+  if (!isPlainRecord(value) || typeof value.type !== 'string') {
+    return false;
+  }
+
+  switch (value.type as ExtMessageType) {
+    case 'GET_SETTINGS':
+    case 'GET_ADAPTERS':
+    case 'EXPORT_SETTINGS':
+    case 'GET_FILE_ICONS_PACK':
+    case 'ENSURE_ADAPTIVE_RUNTIME':
+      return true;
+
+    case 'UPDATE_SETTINGS':
+      return (
+        isPlainRecord(value.patch) &&
+        (value.replace === undefined || typeof value.replace === 'boolean')
+      );
+
+    case 'GET_TAB_DIAGNOSTICS':
+      return value.tabId === undefined || isValidTabId(value.tabId);
+
+    case 'REAPPLY_THEME':
+      return (
+        (value.tabId === undefined || isValidTabId(value.tabId)) &&
+        (value.settings === undefined || isPlainRecord(value.settings))
+      );
+
+    case 'TOGGLE_SITE':
+      return (
+        (value.hostname === undefined || typeof value.hostname === 'string') &&
+        (value.tabId === undefined || isValidTabId(value.tabId)) &&
+        (value.enabled === undefined || typeof value.enabled === 'boolean')
+      );
+
+    case 'UPSERT_SITE_RULE':
+      return (
+        typeof value.hostname === 'string' &&
+        value.hostname.length > 0 &&
+        value.hostname.length <= 253 &&
+        isValidSiteRulePayload(value.rule) &&
+        (value.previousHostname === undefined ||
+          (typeof value.previousHostname === 'string' &&
+            value.previousHostname.length <= 253))
+      );
+
+    case 'REMOVE_SITE_RULE':
+      return (
+        typeof value.hostname === 'string' &&
+        value.hostname.length > 0 &&
+        value.hostname.length <= 253
+      );
+
+    case 'IMPORT_SETTINGS':
+      return typeof value.json === 'string';
+
+    case 'INSERT_CSS_FALLBACK':
+      return (
+        typeof value.css === 'string' &&
+        (value.previousCss === undefined ||
+          typeof value.previousCss === 'string') &&
+        (value.expectedWorkerSessionId === undefined ||
+          (typeof value.expectedWorkerSessionId === 'string' &&
+            value.expectedWorkerSessionId.length <= 128)) &&
+        (value.origin === undefined || isValidCssOrigin(value.origin))
+      );
+
+    case 'REMOVE_CSS_FALLBACK':
+      return (
+        (value.previousCss === undefined ||
+          typeof value.previousCss === 'string') &&
+        (value.origin === undefined || isValidCssOrigin(value.origin))
+      );
+
+    case 'GET_STYLE_CSS':
+      return (
+        Array.isArray(value.styleIds) &&
+        value.styleIds.length <= MAX_STYLE_IDS_PER_REQUEST &&
+        value.styleIds.every(
+          (id) => typeof id === 'string' && isSafeStyleId(id),
+        ) &&
+        typeof value.url === 'string' &&
+        isFlavorId(value.flavor) &&
+        isAccentId(value.accent) &&
+        (value.oledCrust === undefined || typeof value.oledCrust === 'boolean')
+      );
+
+    case 'GET_WARM_CACHE':
+      return (
+        isBoundedWarmBucket(value.urlBucket) &&
+        (value.expectedExtVersion === undefined ||
+          (typeof value.expectedExtVersion === 'string' &&
+            value.expectedExtVersion.length <= MAX_WARM_CACHE_STRING_LENGTH))
+      );
+
+    case 'SET_WARM_CACHE':
+      return (
+        isBoundedWarmBucket(value.urlBucket) &&
+        isValidWarmCachePayload(value.entry, false)
+      );
+
+    case 'CLEAR_WARM_CACHE':
+      return (
+        value.urlBucket === undefined || isBoundedWarmBucket(value.urlBucket)
+      );
+
+    case 'URL_CHANGED':
+      return typeof value.url === 'string' && value.url.length <= 8192;
+
+    default:
+      return false;
   }
 }
 
@@ -108,12 +339,8 @@ export function onRuntimeMessage(handler: TypedMessageHandler): () => void {
 }
 
 // ---------------------------------------------------------------------------
-// Ergonomic Typed Client Helpers (for Popup, Options, and Content Scripts)
+// Ergonomic Typed Client Helpers (for Popup & Options Pages)
 // ---------------------------------------------------------------------------
-
-export function requestSettings(): Promise<ExtResponseFor<'GET_SETTINGS'>> {
-  return sendRuntimeMessage({ type: 'GET_SETTINGS' });
-}
 
 export function requestUpdateSettings(
   patch: Partial<ExtensionSettings>,
@@ -149,6 +376,30 @@ export function requestToggleSite(
   });
 }
 
+export function requestUpsertSiteRule(params: {
+  hostname: string;
+  rule: SiteRule;
+  previousHostname?: string;
+}): Promise<ExtResponseFor<'UPSERT_SITE_RULE'>> {
+  return sendRuntimeMessage({
+    type: 'UPSERT_SITE_RULE',
+    hostname: params.hostname,
+    rule: params.rule,
+    ...(params.previousHostname !== undefined
+      ? { previousHostname: params.previousHostname }
+      : {}),
+  });
+}
+
+export function requestRemoveSiteRule(
+  hostname: string,
+): Promise<ExtResponseFor<'REMOVE_SITE_RULE'>> {
+  return sendRuntimeMessage({
+    type: 'REMOVE_SITE_RULE',
+    hostname,
+  });
+}
+
 export function requestAdapters(): Promise<ExtResponseFor<'GET_ADAPTERS'>> {
   return sendRuntimeMessage({ type: 'GET_ADAPTERS' });
 }
@@ -163,49 +414,4 @@ export function requestImportSettings(
   json: string,
 ): Promise<ExtResponseFor<'IMPORT_SETTINGS'>> {
   return sendRuntimeMessage({ type: 'IMPORT_SETTINGS', json });
-}
-
-export function requestInsertCssFallback(
-  css: string,
-  options: { previousCss?: string; origin?: 'AUTHOR' | 'USER' } = {},
-): Promise<ExtResponseFor<'INSERT_CSS_FALLBACK'>> {
-  return sendRuntimeMessage({
-    type: 'INSERT_CSS_FALLBACK',
-    css,
-    previousCss: options.previousCss,
-    origin: options.origin ?? 'AUTHOR',
-  });
-}
-
-export function requestRemoveCssFallback(
-  options: { previousCss?: string; origin?: 'AUTHOR' | 'USER' } = {},
-): Promise<ExtResponseFor<'REMOVE_CSS_FALLBACK'>> {
-  return sendRuntimeMessage({
-    type: 'REMOVE_CSS_FALLBACK',
-    previousCss: options.previousCss,
-    origin: options.origin ?? 'AUTHOR',
-  });
-}
-
-export function requestStyleCss(params: {
-  styleIds: readonly string[];
-  url: string;
-  flavor: FlavorId;
-  accent: AccentId;
-  oledCrust?: boolean;
-}): Promise<ExtResponseFor<'GET_STYLE_CSS'>> {
-  return sendRuntimeMessage({
-    type: 'GET_STYLE_CSS',
-    styleIds: params.styleIds,
-    url: params.url,
-    flavor: params.flavor,
-    accent: params.accent,
-    oledCrust: params.oledCrust,
-  });
-}
-
-export function requestFileIconsPack(): Promise<
-  ExtResponseFor<'GET_FILE_ICONS_PACK'>
-> {
-  return sendRuntimeMessage({ type: 'GET_FILE_ICONS_PACK' });
 }

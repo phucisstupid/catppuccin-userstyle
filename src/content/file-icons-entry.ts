@@ -24,15 +24,14 @@ import { matchFileExplorerProvider } from '../shared/file-icons';
 import {
   requestInsertCssFallback,
   requestRemoveCssFallback,
-} from '../shared/messaging';
+} from '../shared/messaging-content';
 import {
   findMatchingSiteRule,
-  loadSettings,
-  migrateSettings,
+  loadContentSettings,
   normalizeHostname,
   resolveEffectiveConfig,
-  subscribeSettings,
-} from '../shared/storage';
+  subscribeContentSettings,
+} from '../shared/storage-light';
 import type {
   ExtensionSettings,
   FileExplorerProviderId,
@@ -42,19 +41,30 @@ import {
   type FileIconsPackFetcher,
 } from './file-explorer-icons';
 
-export const FILE_ICONS_RUNTIME_KEY = '__ctpFileIconsRuntime';
-export const FILE_ICONS_CSP_FALLBACK_KEY = '__ctpFileIconsCspFallback';
+import {
+  CONTENT_OBSERVERS_ACTIVE_KEY,
+  CONTENT_SETTINGS_ACTIVE_KEY,
+  FILE_ICONS_CSP_FALLBACK_KEY,
+  FILE_ICONS_RUNTIME_KEY,
+  type FileIconsRuntimeBridge,
+} from './file-icons-bridge';
+import {
+  getSystemPrefersDark,
+  watchSystemColorScheme,
+  type SystemColorSchemeWatcher,
+} from './media-query';
+import {
+  createRuntimeLivenessGuard,
+  type RuntimeLivenessCheck,
+} from './runtime-liveness';
 
-export interface FileIconsRuntimeBridge {
-  getStyledCount(): number;
-  getActiveProvider(): FileExplorerProviderId | 'custom' | null;
-  hasPending(): boolean;
-  flushPending(): Promise<void>;
-  rescanSync(): number;
-  ensureIntact?(): void;
-  syncFromSettings(settings: ExtensionSettings, prefersDark: boolean): void;
-  teardown(): void;
-}
+export {
+  CONTENT_OBSERVERS_ACTIVE_KEY,
+  CONTENT_SETTINGS_ACTIVE_KEY,
+  FILE_ICONS_CSP_FALLBACK_KEY,
+  FILE_ICONS_RUNTIME_KEY,
+  type FileIconsRuntimeBridge,
+} from './file-icons-bridge';
 
 export interface FileIconsRuntimeOptions {
   readonly doc?: Document;
@@ -67,6 +77,7 @@ export interface FileIconsRuntimeOptions {
   readonly fetchFileIconsPackFn?: FileIconsPackFetcher;
   readonly disableObserver?: boolean;
   readonly disableMediaWatcher?: boolean;
+  readonly isRuntimeAlive?: RuntimeLivenessCheck;
 }
 
 function isTopWindow(win?: Window): boolean {
@@ -81,17 +92,6 @@ function isTopWindow(win?: Window): boolean {
   }
 }
 
-function getPrefersDark(win: Window): boolean {
-  try {
-    if (typeof win.matchMedia === 'function') {
-      return win.matchMedia('(prefers-color-scheme: dark)').matches;
-    }
-  } catch {
-    // Ignore environments without matchMedia support.
-  }
-  return true;
-}
-
 export function getFileIconsRuntimeBridge(
   win?: Window,
 ): FileIconsRuntimeBridge | null {
@@ -99,12 +99,8 @@ export function getFileIconsRuntimeBridge(
   if (!target) {
     return null;
   }
-  const bridge = (target as unknown as Record<string, unknown>)[
-    FILE_ICONS_RUNTIME_KEY
-  ];
-  return bridge && typeof bridge === 'object'
-    ? (bridge as FileIconsRuntimeBridge)
-    : null;
+  const bridge = target[FILE_ICONS_RUNTIME_KEY];
+  return bridge && typeof bridge === 'object' ? bridge : null;
 }
 
 export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
@@ -118,6 +114,7 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
     listener: (settings: ExtensionSettings) => void,
   ) => () => void;
   private readonly disableMediaWatcher: boolean;
+  private readonly isRuntimeAlive: RuntimeLivenessCheck;
   private readonly engine: FileExplorerIconsEngine;
 
   private started = false;
@@ -126,8 +123,7 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
   private currentSettings: ExtensionSettings | null = null;
 
   private unsubSettings: (() => void) | null = null;
-  private mediaQuery: MediaQueryList | null = null;
-  private mediaListener: ((event: MediaQueryListEvent) => void) | null = null;
+  private mediaWatcher: SystemColorSchemeWatcher | null = null;
   private turboNavHandler: (() => void) | null = null;
   private pageshowHandler: ((event: PageTransitionEvent) => void) | null = null;
 
@@ -140,16 +136,19 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
     this.explicitHostname = options.hostname
       ? normalizeHostname(options.hostname)
       : undefined;
-    this.loadSettingsFn = options.loadSettingsFn ?? loadSettings;
-    this.subscribeSettingsFn = options.subscribeSettingsFn ?? subscribeSettings;
+    this.loadSettingsFn = options.loadSettingsFn ?? loadContentSettings;
+    this.subscribeSettingsFn =
+      options.subscribeSettingsFn ?? subscribeContentSettings;
     this.disableMediaWatcher = Boolean(options.disableMediaWatcher);
-    this.prefersDark = getPrefersDark(this.win);
+    this.isRuntimeAlive = createRuntimeLivenessGuard(options.isRuntimeAlive);
+    this.prefersDark = getSystemPrefersDark(this.win);
 
     this.engine = new FileExplorerIconsEngine({
       doc: this.doc,
       win: this.win,
       fetchPackFn: options.fetchFileIconsPackFn,
       disableObserver: options.disableObserver,
+      isRuntimeAlive: this.isRuntimeAlive,
       onCspFallbackCss: (css) => {
         this.handleCspFallbackCss(css);
       },
@@ -166,11 +165,16 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
     if (!this.started) {
       this.started = true;
       this.unsubSettings = this.subscribeSettingsFn((nextSettings) => {
-        if (!this.destroyed) {
-          this.syncFromSettings(nextSettings, this.prefersDark);
+        if (!this.isRuntimeAlive()) {
+          this.detachAsOrphan();
+          return;
         }
+        if (this.destroyed || this.isSettingsDelegatedToContent()) {
+          return;
+        }
+        this.syncFromSettings(nextSettings, this.prefersDark);
       });
-      if (!this.disableMediaWatcher) {
+      if (!this.disableMediaWatcher && !this.isObserversDelegatedToContent()) {
         this.attachMediaWatcher();
       }
       this.attachNavigationListeners();
@@ -192,14 +196,17 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
   }
 
   public syncFromSettings(
-    rawSettings: ExtensionSettings,
+    settings: ExtensionSettings,
     prefersDark?: boolean,
   ): void {
+    if (!this.isRuntimeAlive()) {
+      this.detachAsOrphan();
+      return;
+    }
     if (this.destroyed || !isTopWindow(this.win)) {
       return;
     }
 
-    const settings = migrateSettings(rawSettings);
     this.currentSettings = settings;
     if (typeof prefersDark === 'boolean') {
       this.prefersDark = prefersDark;
@@ -270,6 +277,29 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
     return this.engine;
   }
 
+  /**
+   * Disconnect all local listeners, watchers, and observers WITHOUT touching
+   * host DOM `<style>` elements or row attributes (used when orphaned after
+   * a Chrome MV3 extension update/reload).
+   */
+  public detachAsOrphan(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.started = false;
+    this.engine.detachAsOrphan();
+    this.detachNavigationListeners();
+    this.detachMediaWatcher();
+    if (this.unsubSettings) {
+      this.unsubSettings();
+      this.unsubSettings = null;
+    }
+    if (this.win[FILE_ICONS_RUNTIME_KEY] === this) {
+      delete this.win[FILE_ICONS_RUNTIME_KEY];
+    }
+  }
+
   public teardown(): void {
     this.engine.teardown();
   }
@@ -287,9 +317,8 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
       this.unsubSettings();
       this.unsubSettings = null;
     }
-    const bag = this.win as unknown as Record<string, unknown>;
-    if (bag[FILE_ICONS_RUNTIME_KEY] === this) {
-      delete bag[FILE_ICONS_RUNTIME_KEY];
+    if (this.win[FILE_ICONS_RUNTIME_KEY] === this) {
+      delete this.win[FILE_ICONS_RUNTIME_KEY];
     }
   }
 
@@ -308,10 +337,9 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
   }
 
   private handleCspFallbackCss(css: string): void {
-    const bag = this.win as unknown as Record<string, unknown>;
-    const sharedHandler = bag[FILE_ICONS_CSP_FALLBACK_KEY];
+    const sharedHandler = this.win[FILE_ICONS_CSP_FALLBACK_KEY];
     if (typeof sharedHandler === 'function') {
-      (sharedHandler as (payload: string) => void)(css);
+      sharedHandler(css);
       return;
     }
 
@@ -346,10 +374,26 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
       });
   }
 
+  private isObserversDelegatedToContent(): boolean {
+    return this.win[CONTENT_OBSERVERS_ACTIVE_KEY] === true;
+  }
+
+  private isSettingsDelegatedToContent(): boolean {
+    return this.win[CONTENT_SETTINGS_ACTIVE_KEY] === true;
+  }
+
   private attachNavigationListeners(): void {
     if (this.turboNavHandler === null) {
       this.turboNavHandler = () => {
-        if (this.destroyed || this.engine.getActiveProvider() === null) {
+        if (!this.isRuntimeAlive()) {
+          this.detachAsOrphan();
+          return;
+        }
+        if (
+          this.destroyed ||
+          this.isObserversDelegatedToContent() ||
+          this.engine.getActiveProvider() === null
+        ) {
           return;
         }
         this.engine.ensureIntact();
@@ -361,14 +405,26 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
 
     if (this.pageshowHandler === null) {
       this.pageshowHandler = (event) => {
-        if (this.destroyed || !event.persisted) {
+        if (!this.isRuntimeAlive()) {
+          this.detachAsOrphan();
+          return;
+        }
+        if (
+          this.destroyed ||
+          !event.persisted ||
+          this.isObserversDelegatedToContent()
+        ) {
           return;
         }
         this.engine.ensureIntact();
         void this.loadSettingsFn(true)
           .then((freshSettings) => {
+            if (!this.isRuntimeAlive()) {
+              this.detachAsOrphan();
+              return;
+            }
             if (!this.destroyed) {
-              this.syncFromSettings(freshSettings, getPrefersDark(this.win));
+              this.syncFromSettings(freshSettings, getSystemPrefersDark(this.win));
             }
           })
           .catch(() => {
@@ -392,43 +448,34 @@ export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
   }
 
   private attachMediaWatcher(): void {
-    try {
-      if (typeof this.win.matchMedia !== 'function') {
+    if (this.isObserversDelegatedToContent()) {
+      return;
+    }
+    this.mediaWatcher = watchSystemColorScheme(this.win, (matches) => {
+      if (!this.isRuntimeAlive()) {
+        this.detachAsOrphan();
         return;
       }
-      const mql = this.win.matchMedia('(prefers-color-scheme: dark)');
-      this.mediaQuery = mql;
-      this.prefersDark = mql.matches;
-      const listener = (event: MediaQueryListEvent): void => {
-        if (this.destroyed || this.prefersDark === event.matches) {
-          return;
-        }
-        this.prefersDark = event.matches;
-        if (this.currentSettings?.autoSystemTheme) {
-          this.syncFromSettings(this.currentSettings, this.prefersDark);
-        }
-      };
-      this.mediaListener = listener;
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', listener);
+      if (
+        this.destroyed ||
+        this.isObserversDelegatedToContent() ||
+        this.prefersDark === matches
+      ) {
+        return;
       }
-    } catch {
-      // Ignore matchMedia limitations in synthetic environments.
-    }
+      this.prefersDark = matches;
+      if (this.currentSettings?.autoSystemTheme) {
+        this.syncFromSettings(this.currentSettings, this.prefersDark);
+      }
+    });
+    this.prefersDark = this.mediaWatcher.getMatches();
   }
 
   private detachMediaWatcher(): void {
-    if (this.mediaQuery && this.mediaListener) {
-      try {
-        if (typeof this.mediaQuery.removeEventListener === 'function') {
-          this.mediaQuery.removeEventListener('change', this.mediaListener);
-        }
-      } catch {
-        // Ignore cleanup errors.
-      }
+    if (this.mediaWatcher) {
+      this.mediaWatcher.stop();
+      this.mediaWatcher = null;
     }
-    this.mediaQuery = null;
-    this.mediaListener = null;
   }
 }
 
@@ -450,8 +497,7 @@ export function mountFileIconsRuntime(
   }
 
   const controller = new FileIconsRuntimeController({ ...options, win });
-  (win as unknown as Record<string, unknown>)[FILE_ICONS_RUNTIME_KEY] =
-    controller;
+  win[FILE_ICONS_RUNTIME_KEY] = controller;
   return controller;
 }
 
@@ -478,15 +524,15 @@ if (isThemeableTopDocument() && isExtensionContext()) {
   if (existing) {
     // Idempotent re-injection (e.g. via scripting.executeScript on open tab):
     // trigger a fresh sync without duplicating observers or <style> elements.
-    void loadSettings()
+    void loadContentSettings()
       .then((settings) => {
-        existing.syncFromSettings(settings, getPrefersDark(window));
+        existing.syncFromSettings(settings, getSystemPrefersDark(window));
       })
       .catch(() => {
         // Never surface unhandled promise rejections inside host page contexts.
       });
   } else {
-    const initialSettingsPromise = loadSettings();
+    const initialSettingsPromise = loadContentSettings();
     const runtime = mountFileIconsRuntime();
     if (runtime) {
       void runtime.start(initialSettingsPromise);

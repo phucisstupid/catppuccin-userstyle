@@ -15,6 +15,10 @@ import {
 } from '../src/adapters/index';
 import { createDefaultSettings } from '../src/shared/defaults';
 import {
+  CURATED_IFRAME_PATTERNS_BY_ADAPTER,
+  computeCuratedFramesMatchPatterns,
+} from '../src/shared/prepaint';
+import {
   FLAVOR_IDS,
   getFlavorPalette,
   getPaletteCssVariables,
@@ -145,6 +149,70 @@ describe('130-entry curated catalog & custom adapter registry', () => {
     expect(getCustomAdapterById('gitlab')?.source).toBe('custom');
     expect(getAdapterById('discord')).toBe(getCustomAdapterById('discord'));
     expect(getCustomAdapterById('github')).toBeUndefined();
+
+    // Every key in CURATED_IFRAME_PATTERNS_BY_ADAPTER must exist in ADAPTER_METADATA
+    const validIds = new Set(ADAPTER_METADATA.map((m) => m.id));
+    const iframeAdapterIds = Object.keys(CURATED_IFRAME_PATTERNS_BY_ADAPTER);
+    expect(iframeAdapterIds.length).toBeGreaterThan(0);
+    for (const adapterId of iframeAdapterIds) {
+      expect(
+        validIds.has(adapterId),
+        `Nonexistent adapter ID "${adapterId}" in CURATED_IFRAME_PATTERNS_BY_ADAPTER`,
+      ).toBe(true);
+    }
+
+    // Default curated-frame patterns MUST be strictly the 11 dedicated iframe host/path patterns
+    // (zero top-frame double-eval wildcards like *://github.com/* or *://*.google.com/*, zero unmatched hosts)
+    const defaultCuratedFrames = computeCuratedFramesMatchPatterns(createDefaultSettings());
+    expect(defaultCuratedFrames).toEqual([
+      '*://discord.com/widget*',
+      '*://discuss.dev.twitch.com/embed/topics*',
+      '*://interactive-examples.mdn.mozilla.net/*',
+      '*://notebooks.githubusercontent.com/*',
+      '*://ogs.google.com/*',
+      '*://open.spotify.com/embed/*',
+      '*://viewscreen.githubusercontent.com/*',
+      '*://youtube.com/embed/*',
+      '*://*.youtube.com/embed/*',
+      '*://youtube.com/live_chat*',
+      '*://*.youtube.com/live_chat*',
+    ].sort());
+
+    // Behavioral proof: disabling every adapter in ADAPTER_METADATA yields 0 curated-frame match patterns
+    const allDisabledSettings = {
+      ...createDefaultSettings(),
+      disabledAdapters: ADAPTER_METADATA.map((m) => m.id),
+    };
+    expect(computeCuratedFramesMatchPatterns(allDisabledSettings)).toEqual([]);
+
+    // Disabling all Google adapters removes ogs.google.com cleanly
+    const googleDisabled = {
+      ...createDefaultSettings(),
+      disabledAdapters: ['google', 'gmail', 'google-drive', 'google-gemini', 'google-photos'],
+    };
+    const nonGoogleFrames = computeCuratedFramesMatchPatterns(googleDisabled);
+    expect(nonGoogleFrames.some((p) => p.includes('ogs.google.com'))).toBe(false);
+    // Disabling youtube removes embed & live_chat; disabling mdn removes interactive-examples; disabling twitch removes discuss.dev.twitch.com
+    const ymtDisabled = computeCuratedFramesMatchPatterns({
+      ...createDefaultSettings(),
+      disabledAdapters: ['youtube', 'mdn', 'twitch'],
+    });
+    for (const removed of [
+      'youtube.com/embed',
+      'youtube.com/live_chat',
+      'interactive-examples.mdn.mozilla.net',
+      'discuss.dev.twitch.com',
+    ]) {
+      expect(ymtDisabled.some((p) => p.includes(removed))).toBe(false);
+    }
+    for (const unmatched of [
+      'render.githubusercontent.com',
+      'contacts.google.com',
+      'calendar.google.com',
+      'docs.google.com',
+    ]) {
+      expect(defaultCuratedFrames.some((p) => p.includes(unmatched))).toBe(false);
+    }
   });
 });
 

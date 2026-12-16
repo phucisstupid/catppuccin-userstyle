@@ -47,12 +47,14 @@ import {
   readFastThemeCache,
   writeFastThemeCache,
   type FastThemeCacheEntry,
+  type WarmCacheTransport,
 } from '../src/content/fast-cache';
 import {
   FileExplorerIconsEngine,
   resetFileIconsPackCache,
 } from '../src/content/file-explorer-icons';
 import { ContentThemeController } from '../src/content/index';
+import { createMemoryWarmCacheTransport } from '../src/content/testing';
 import { createDefaultSettings } from '../src/shared/defaults';
 import { getFlavorPalette } from '../src/shared/palette';
 import { resolveEffectiveConfig } from '../src/shared/storage';
@@ -62,7 +64,6 @@ import type {
   EffectiveSiteConfig,
   ExtensionSettings,
   FileIconsPack,
-  FlavorId,
   SiteAdapterMetadata,
 } from '../src/shared/types';
 
@@ -171,12 +172,19 @@ async function auditBundles(target: 'chrome' | 'firefox'): Promise<EntryBundleAu
   const entries = [
     { name: 'background', src: 'src/background/index.ts', outfile: 'background.js' },
     { name: 'content', src: 'src/content/index.ts', outfile: 'content.js' },
+    { name: 'adaptive', src: 'src/content/adaptive-entry.ts', outfile: 'adaptive.js' },
     { name: 'file-icons', src: 'src/content/file-icons-entry.ts', outfile: 'file-icons.js' },
     { name: 'popup', src: 'src/ui/popup/popup.ts', outfile: 'ui/popup/popup.js' },
     { name: 'options', src: 'src/ui/options/options.ts', outfile: 'ui/options/options.js' },
   ];
 
   const results: EntryBundleAudit[] = [];
+
+  const extVersion = (
+    JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
+      version?: string;
+    }
+  ).version ?? '1.2.0';
 
   for (const entry of entries) {
     const absSrc = path.join(ROOT, entry.src);
@@ -188,7 +196,7 @@ async function auditBundles(target: 'chrome' | 'firefox'): Promise<EntryBundleAu
       write: false,
       format: 'iife',
       platform: 'browser',
-      target: target === 'chrome' ? ['chrome109'] : ['firefox109'],
+      target: target === 'chrome' ? ['chrome112'] : ['firefox121'],
       minify: true,
       sourcemap: false,
       treeShaking: true,
@@ -197,6 +205,8 @@ async function auditBundles(target: 'chrome' | 'firefox'): Promise<EntryBundleAu
       define: {
         __TARGET_BROWSER__: JSON.stringify(target),
         __DEV__: JSON.stringify(false),
+        __EXT_VERSION__: JSON.stringify(extVersion),
+        __STANDALONE_PREVIEW__: JSON.stringify(false),
       },
     });
 
@@ -465,21 +475,41 @@ function benchmarkStyleInstantiation() {
 // 3. Runtime Microbenchmark: fast-cache read/write on YouTube & GitHub CSS
 // ---------------------------------------------------------------------------
 
-function benchmarkFastCache(
+async function benchmarkFastCache(
   youtubeCss: string,
   githubCss: string,
 ) {
-  const win = new Window({ url: 'https://www.youtube.com/watch?v=1' });
-  const browserWin = win as unknown as globalThis.Window;
+  const createMockTransport = (): WarmCacheTransport => {
+    const store = new Map<string, FastThemeCacheEntry>();
+    return {
+      async read({ url, urlBucket }) {
+        return store.get(`${new URL(url).origin}:${urlBucket}`) ?? null;
+      },
+      async write({ url, urlBucket, entry }) {
+        store.set(`${new URL(url).origin}:${urlBucket}`, entry);
+        return true;
+      },
+      async clear(urlBucket?: string) {
+        if (!urlBucket) {
+          store.clear();
+          return;
+        }
+        for (const key of Array.from(store.keys())) {
+          if (key.endsWith(`:${urlBucket}`)) store.delete(key);
+        }
+      },
+    };
+  };
 
-  const benchSite = (
+  const benchSite = async (
     site: string,
     url: string,
     hostname: string,
     css: string,
   ) => {
+    const transport = createMockTransport();
     const entry: FastThemeCacheEntry = {
-      v: 1,
+      v: 2,
       hostname,
       enabled: true,
       flavor: 'mocha',
@@ -512,31 +542,32 @@ function benchmarkFastCache(
       30,
     );
 
-    const writeDualStats = benchmarkSync(
-      () => {
-        writeFastThemeCache(browserWin, entry);
-      },
-      5,
-      30,
-    );
+    const writeSamples: number[] = [];
+    for (let i = 0; i < 35; i++) {
+      const t0 = performance.now();
+      await writeFastThemeCache(url, entry, transport);
+      if (i >= 5) writeSamples.push(performance.now() - t0);
+    }
+    const writeDualStats = computeStats(writeSamples);
 
-    const readSessionHitStats = benchmarkSync(
-      () => {
-        readFastThemeCache(browserWin, url, hostname);
-      },
-      5,
-      30,
-    );
+    const readSamples: number[] = [];
+    for (let i = 0; i < 35; i++) {
+      const t0 = performance.now();
+      await readFastThemeCache(url, { hostname, transport });
+      if (i >= 5) readSamples.push(performance.now() - t0);
+    }
+    const readSessionHitStats = computeStats(readSamples);
 
-    // Clear sessionStorage so read falls through to localStorage
-    browserWin.sessionStorage.clear();
-    const readLocalFallbackStats = benchmarkSync(
-      () => {
-        readFastThemeCache(browserWin, url, hostname);
-      },
-      5,
-      30,
-    );
+    // Fallback in-memory read path via test-only memory transport
+    const memTransport = createMemoryWarmCacheTransport();
+    await writeFastThemeCache(url, entry, memTransport);
+    const readMemSamples: number[] = [];
+    for (let i = 0; i < 35; i++) {
+      const t0 = performance.now();
+      await readFastThemeCache(url, { hostname, transport: memTransport });
+      if (i >= 5) readMemSamples.push(performance.now() - t0);
+    }
+    const readLocalFallbackStats = computeStats(readMemSamples);
 
     return {
       cssBytes: Buffer.byteLength(css, 'utf8'),
@@ -549,20 +580,19 @@ function benchmarkFastCache(
     };
   };
 
-  const yt = benchSite(
+  const yt = await benchSite(
     'youtube',
     'https://www.youtube.com/watch?v=1',
     'www.youtube.com',
     youtubeCss,
   );
-  const gh = benchSite(
+  const gh = await benchSite(
     'github',
     'https://github.com/catppuccin/userstyles',
     'github.com',
     githubCss,
   );
 
-  win.close();
   return { youtube: yt, github: gh };
 }
 
@@ -1306,6 +1336,7 @@ async function auditSettingsChangeRedundancy() {
   ];
 
   const counts = {
+    prepaintUpdateCalls: 0,
     prepaintRegisterCalls: 0,
     prepaintUnregisterCalls: 0,
     setBadgeTextCalls: 0,
@@ -1388,6 +1419,9 @@ async function auditSettingsChangeRedundancy() {
     },
     scripting: {
       getRegisteredContentScripts: async () => [{ id: 'ctp-prepaint' }],
+      updateContentScripts: async () => {
+        counts.prepaintUpdateCalls++;
+      },
       unregisterContentScripts: async () => {
         counts.prepaintUnregisterCalls++;
       },
@@ -1406,6 +1440,7 @@ async function auditSettingsChangeRedundancy() {
     initBackground();
 
     // Reset counters before measuring a single UPDATE_SETTINGS call
+    counts.prepaintUpdateCalls = 0;
     counts.prepaintRegisterCalls = 0;
     counts.prepaintUnregisterCalls = 0;
     counts.setBadgeTextCalls = 0;
@@ -1416,10 +1451,17 @@ async function auditSettingsChangeRedundancy() {
     counts.tabApplyCallsViaStorageChanged = 0;
     counts.tabApplyCallsViaReapplyMsg = 0;
 
-    await handleRuntimeMessage(
+    const popupSender = {
+      id: mockChrome.runtime.id,
+      url: mockChrome.runtime.getURL('ui/popup/popup.html'),
+    };
+    const updateRes = await handleRuntimeMessage(
       { type: 'UPDATE_SETTINGS', patch: { flavor: 'frappe' } },
-      {},
+      popupSender,
     );
+    if (!updateRes || !(updateRes as { ok?: boolean }).ok) {
+      throw new Error(`UPDATE_SETTINGS unexpectedly failed in perf-audit: ${JSON.stringify(updateRes)}`);
+    }
     // Allow async subscribeSettings callback inside background to settle
     await new Promise((r) => setTimeout(r, 25));
 
@@ -1451,7 +1493,11 @@ async function auditSettingsChangeRedundancy() {
           url: 'https://www.youtube.com/watch?v=1',
           oledCrust: false,
         },
-        {},
+        {
+          id: mockChrome.runtime.id,
+          tab: { id: 1, url: 'https://www.youtube.com/watch?v=1' },
+          url: 'https://www.youtube.com/watch?v=1',
+        },
       );
       getStyleSamples.push(performance.now() - t0);
     }
@@ -1496,7 +1542,7 @@ async function main(): Promise<void> {
   const firefoxBundles = await auditBundles('firefox');
   const distAssets = auditDistAssets();
   const styleInstantiation = benchmarkStyleInstantiation();
-  const fastCache = benchmarkFastCache(
+  const fastCache = await benchmarkFastCache(
     styleInstantiation.youtube!.sampleCss,
     styleInstantiation.github!.sampleCss,
   );
@@ -1623,7 +1669,7 @@ async function main(): Promise<void> {
   console.log('\n--- Settings-Change IPC & Redundancy (5 open tabs, 1 UPDATE_SETTINGS) ---');
   const eff = settingsRedundancy.singleUpdateSettingsEffects;
   console.log(
-    `  prepaint register/unregister: ${eff.prepaintRegisterCalls} / ${eff.prepaintUnregisterCalls} (expected 1 / 1)`,
+    `  prepaint update/register/unregister: ${eff.prepaintUpdateCalls} / ${eff.prepaintRegisterCalls} / ${eff.prepaintUnregisterCalls}`,
   );
   console.log(
     `  tabs.query calls: ${eff.tabsQueryCalls} | setBadgeText: ${eff.setBadgeTextCalls} (${eff.badgeUpdatesPerTab}/tab) | setTitle: ${eff.setTitleCalls}`,

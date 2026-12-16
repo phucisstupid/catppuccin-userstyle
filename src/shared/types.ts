@@ -59,6 +59,45 @@ export type EngineMode = 'auto' | 'curated' | 'adaptive' | 'off';
 
 export type ActiveEngine = 'curated' | 'adaptive' | 'off';
 
+/**
+ * Recursive deeply-readonly object/array utility type for frozen default constants.
+ */
+export type DeepReadonly<T> = T extends readonly (infer U)[]
+  ? readonly DeepReadonly<U>[]
+  : T extends object
+    ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+    : T;
+
+/**
+ * Runtime type guard for non-null, non-array plain objects.
+ */
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Origin-isolated warm theme CSS cache payload persisted solely in trusted
+ * background `storage.session` (never accessible to host page JS or other origins).
+ */
+export interface WarmCachePayload {
+  readonly v: 2;
+  readonly extVersion?: string;
+  readonly hostname: string;
+  readonly enabled: boolean;
+  readonly flavor: FlavorId;
+  readonly accent: AccentId;
+  readonly oledCrust: boolean;
+  readonly isDark: boolean;
+  readonly baseBg: string;
+  readonly engine: ActiveEngine;
+  readonly styleIds: readonly string[];
+  readonly urlBucket: string;
+  readonly customCssHash: string;
+  readonly adaptiveFlags?: number;
+  readonly css: string;
+  readonly savedAt: number;
+}
+
 export interface SiteRule {
   hostname: string;
   enabled: boolean;
@@ -262,6 +301,16 @@ export type ExtMessage =
       readonly tabId?: number;
       readonly enabled?: boolean;
     }
+  | {
+      readonly type: 'UPSERT_SITE_RULE';
+      readonly hostname: string;
+      readonly rule: SiteRule;
+      readonly previousHostname?: string;
+    }
+  | {
+      readonly type: 'REMOVE_SITE_RULE';
+      readonly hostname: string;
+    }
   | { readonly type: 'GET_ADAPTERS' }
   | { readonly type: 'EXPORT_SETTINGS' }
   | { readonly type: 'IMPORT_SETTINGS'; readonly json: string }
@@ -269,6 +318,7 @@ export type ExtMessage =
       readonly type: 'INSERT_CSS_FALLBACK';
       readonly css: string;
       readonly previousCss?: string;
+      readonly expectedWorkerSessionId?: string;
       readonly origin?: 'AUTHOR' | 'USER';
     }
   | {
@@ -284,7 +334,23 @@ export type ExtMessage =
       readonly accent: AccentId;
       readonly oledCrust?: boolean;
     }
-  | { readonly type: 'GET_FILE_ICONS_PACK' };
+  | { readonly type: 'GET_FILE_ICONS_PACK' }
+  | {
+      readonly type: 'GET_WARM_CACHE';
+      readonly urlBucket: string;
+      readonly expectedExtVersion?: string;
+    }
+  | {
+      readonly type: 'SET_WARM_CACHE';
+      readonly urlBucket: string;
+      readonly entry: WarmCachePayload;
+    }
+  | {
+      readonly type: 'CLEAR_WARM_CACHE';
+      readonly urlBucket?: string;
+    }
+  | { readonly type: 'ENSURE_ADAPTIVE_RUNTIME' }
+  | { readonly type: 'URL_CHANGED'; readonly url: string };
 
 export type ExtMessageType = ExtMessage['type'];
 
@@ -294,7 +360,11 @@ export interface ExtErrorResponse {
 }
 
 export interface ExtResponseSuccessMap {
-  GET_SETTINGS: { readonly ok: true; readonly settings: ExtensionSettings };
+  GET_SETTINGS: {
+    readonly ok: true;
+    readonly settings: ExtensionSettings;
+    readonly topFrameHostname?: string;
+  };
   UPDATE_SETTINGS: { readonly ok: true; readonly settings: ExtensionSettings };
   GET_TAB_DIAGNOSTICS: {
     readonly ok: true;
@@ -308,6 +378,16 @@ export interface ExtResponseSuccessMap {
     readonly ok: true;
     readonly hostname: string;
     readonly enabled: boolean;
+    readonly settings: ExtensionSettings;
+  };
+  UPSERT_SITE_RULE: {
+    readonly ok: true;
+    readonly hostname: string;
+    readonly settings: ExtensionSettings;
+  };
+  REMOVE_SITE_RULE: {
+    readonly ok: true;
+    readonly hostname: string;
     readonly settings: ExtensionSettings;
   };
   GET_ADAPTERS: {
@@ -326,6 +406,8 @@ export interface ExtResponseSuccessMap {
   INSERT_CSS_FALLBACK: {
     readonly ok: true;
     readonly bytes: number;
+    readonly workerSessionId?: string;
+    readonly previousCssUnknown?: boolean;
   };
   REMOVE_CSS_FALLBACK: {
     readonly ok: true;
@@ -341,6 +423,25 @@ export interface ExtResponseSuccessMap {
     readonly ok: true;
     readonly pack: FileIconsPack;
   };
+  GET_WARM_CACHE: {
+    readonly ok: true;
+    readonly entry: WarmCachePayload | null;
+  };
+  SET_WARM_CACHE: {
+    readonly ok: true;
+    readonly stored: boolean;
+  };
+  CLEAR_WARM_CACHE: {
+    readonly ok: true;
+    readonly cleared: boolean;
+  };
+  ENSURE_ADAPTIVE_RUNTIME: {
+    readonly ok: true;
+    readonly injected: boolean;
+  };
+  URL_CHANGED: {
+    readonly ok: true;
+  };
 }
 
 export type ExtResponseFor<T extends ExtMessageType> =
@@ -352,4 +453,6 @@ export type ExtResponse = ExtResponseFor<ExtMessageType>;
 declare global {
   /** Build-time extension version injected by `scripts/build.ts` via esbuild `define`. */
   const __EXT_VERSION__: string | undefined;
+  /** Build-time flag enabling standalone non-extension UI preview fixtures (dev only). */
+  const __STANDALONE_PREVIEW__: boolean | undefined;
 }

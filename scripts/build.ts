@@ -8,10 +8,11 @@
  *   --target=<name>   Build only `chrome` or `firefox` (default: both).
  */
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import * as esbuild from 'esbuild';
+import { ADAPTER_METADATA } from '../src/adapters/metadata';
 import { getPrepaintVariants } from '../src/shared/prepaint';
 
 type BrowserTarget = 'chrome' | 'firefox';
@@ -31,6 +32,7 @@ interface StaticAssetGroup {
 }
 
 const ROOT = process.cwd();
+const MAX_STRICT_CONTENT_JS_BYTES = 85 * 1024;
 const DIST_ROOT = path.join(ROOT, 'dist');
 const MANIFESTS_DIR = path.join(ROOT, 'manifests');
 const PUBLIC_ICONS_DIR = path.join(ROOT, 'public', 'icons');
@@ -41,7 +43,24 @@ const GENERATED_FILE_ICONS_FILE = path.join(
   'icons',
   'file-explorer-icons.json',
 );
-const MIN_STRICT_STYLE_BUNDLES = 128;
+const LICENSE_FILES: readonly {
+  readonly srcRel: string;
+  readonly destName: string;
+}[] = [
+  { srcRel: 'LICENSE', destName: 'LICENSE' },
+  {
+    srcRel: 'vendor/catppuccin-userstyles/LICENSE',
+    destName: 'catppuccin-userstyles-LICENSE',
+  },
+  {
+    srcRel: 'vendor/catppuccin-file-explorer-icons/LICENSE',
+    destName: 'catppuccin-file-explorer-icons-LICENSE',
+  },
+  {
+    srcRel: 'vendor/catppuccin-file-explorer-icons/vscode-icons-LICENSE',
+    destName: 'vscode-icons-LICENSE',
+  },
+];
 
 const ENTRIES: readonly EntrySpec[] = [
   {
@@ -54,6 +73,12 @@ const ENTRIES: readonly EntrySpec[] = [
     name: 'content',
     src: 'src/content/index.ts',
     outfile: 'content.js',
+    requiredAlways: false,
+  },
+  {
+    name: 'adaptive',
+    src: 'src/content/adaptive-entry.ts',
+    outfile: 'adaptive.js',
     requiredAlways: false,
   },
   {
@@ -116,6 +141,10 @@ function parseArgs(argv: readonly string[]): {
     else if (arg === '--target=firefox') singleTarget = 'firefox';
     else if (arg.startsWith('--target=')) {
       throw new Error(`Unsupported target "${arg}". Use chrome or firefox.`);
+    } else {
+      throw new Error(
+        `Unknown CLI argument "${arg}". Supported flags: --dev, --strict, --zip, --target=chrome|firefox.`,
+      );
     }
   }
 
@@ -234,7 +263,7 @@ function copyUiAssets(
   for (const group of UI_ASSET_GROUPS) {
     const absSrcDir = path.join(ROOT, group.srcDir);
     if (!fs.existsSync(absSrcDir)) {
-      if (isStrict && group.srcDir !== 'src/ui/shared') {
+      if (isStrict) {
         missingStrict.push(group.srcDir);
       } else {
         logs.push(`  [skip] ${group.name} (${group.srcDir} not present yet)`);
@@ -247,8 +276,8 @@ function copyUiAssets(
       .filter((f) => group.extensions.some((ext) => f.endsWith(ext)));
 
     if (files.length === 0) {
-      if (isStrict && group.srcDir !== 'src/ui/shared') {
-        missingStrict.push(`${group.srcDir}/*.html`);
+      if (isStrict) {
+        missingStrict.push(`${group.srcDir} (${group.extensions.join('/')})`);
       }
       continue;
     }
@@ -283,11 +312,41 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024).toFixed(2)} KiB`;
 }
 
+function copyLicenses(
+  outDir: string,
+  isStrict: boolean,
+  logs: string[],
+): string[] {
+  const destDir = path.join(outDir, 'licenses');
+  const missing: string[] = [];
+  let copied = 0;
+
+  for (const entry of LICENSE_FILES) {
+    const absSrc = path.join(ROOT, entry.srcRel);
+    if (!fs.existsSync(absSrc)) {
+      if (isStrict) {
+        missing.push(entry.srcRel);
+      }
+      continue;
+    }
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(absSrc, path.join(destDir, entry.destName));
+    copied++;
+  }
+
+  if (copied > 0) {
+    logs.push(`  [ok]   licenses/* (${copied} MIT license files)`);
+  }
+  return missing;
+}
+
 function copyCompiledStyles(outDir: string, isStrict: boolean, logs: string[]): string[] {
+  const expectedFiles = new Set(ADAPTER_METADATA.map((entry) => `${entry.id}.json`));
+
   if (!fs.existsSync(GENERATED_STYLES_DIR)) {
     if (isStrict) {
       return [
-        `generated/styles/*.json (missing — run "npm run compile:styles" first; expected >= ${MIN_STRICT_STYLE_BUNDLES} bundles)`,
+        `generated/styles/*.json (missing — run "npm run compile:styles" first; expected ${expectedFiles.size} bundles)`,
       ];
     }
     logs.push(
@@ -301,16 +360,29 @@ function copyCompiledStyles(outDir: string, isStrict: boolean, logs: string[]): 
     .filter((f) => f.endsWith('.json'))
     .sort();
 
-  if (files.length < MIN_STRICT_STYLE_BUNDLES) {
-    if (isStrict) {
-      return [
-        `generated/styles/*.json (found ${files.length} bundles, expected >= ${MIN_STRICT_STYLE_BUNDLES})`,
-      ];
+  if (isStrict) {
+    const actualFiles = new Set(files);
+    const missingBundles = [...expectedFiles]
+      .filter((name) => !actualFiles.has(name))
+      .sort();
+    const strayBundles = files.filter((name) => !expectedFiles.has(name));
+    if (missingBundles.length > 0 || strayBundles.length > 0) {
+      const issues: string[] = [];
+      if (missingBundles.length > 0) {
+        issues.push(
+          `generated/styles/*.json missing ${missingBundles.length} catalog bundle(s): ${missingBundles.slice(0, 8).join(', ')}`,
+        );
+      }
+      if (strayBundles.length > 0) {
+        issues.push(
+          `generated/styles/*.json contains ${strayBundles.length} stray non-catalog bundle(s): ${strayBundles.slice(0, 8).join(', ')}`,
+        );
+      }
+      return issues;
     }
-    if (files.length === 0) {
-      logs.push('  [skip] compiled upstream styles (0 bundles in generated/styles)');
-      return [];
-    }
+  } else if (files.length === 0) {
+    logs.push('  [skip] compiled upstream styles (0 bundles in generated/styles)');
+    return [];
   }
 
   const dest = path.join(outDir, 'styles');
@@ -383,13 +455,14 @@ async function buildTarget(
   copyIcons(outDir);
   emitPrepaintCss(outDir, logs);
   const missingAssets = [
+    ...copyLicenses(outDir, options.isStrict, logs),
     ...copyUiAssets(outDir, options.isStrict, options.isDev, logs),
     ...copyCompiledStyles(outDir, options.isStrict, logs),
     ...copyFileIconsPack(outDir, options.isStrict, logs),
   ];
 
   const missingEntries: string[] = [];
-  const esbuildTarget = target === 'chrome' ? ['chrome109'] : ['firefox109'];
+  const esbuildTarget = target === 'chrome' ? ['chrome112'] : ['firefox121'];
 
   for (const entry of ENTRIES) {
     const absSrc = path.join(ROOT, entry.src);
@@ -423,6 +496,7 @@ async function buildTarget(
         __TARGET_BROWSER__: JSON.stringify(target),
         __DEV__: JSON.stringify(options.isDev),
         __EXT_VERSION__: JSON.stringify(extVersion),
+        __STANDALONE_PREVIEW__: JSON.stringify(options.isDev),
       },
     });
 
@@ -432,6 +506,16 @@ async function buildTarget(
         logs.push(
           `  [ok]   ${path.relative(outDir, path.resolve(ROOT, outPath))} (${formatSize(meta.bytes)})`,
         );
+        if (
+          options.isStrict &&
+          !options.isDev &&
+          entry.name === 'content' &&
+          meta.bytes > MAX_STRICT_CONTENT_JS_BYTES
+        ) {
+          throw new Error(
+            `Strict build failed for ${target}: content.js (${formatSize(meta.bytes)}) exceeds ${formatSize(MAX_STRICT_CONTENT_JS_BYTES)} budget.`,
+          );
+        }
       }
     }
   }
@@ -445,6 +529,129 @@ async function buildTarget(
   return logs;
 }
 
+// ---------------------------------------------------------------------------
+// Cross-Platform Deterministic Pure-Node ZIP Emitter (DEFLATE-9, Zero CLI Deps)
+// ---------------------------------------------------------------------------
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function computeCrc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]!) & 0xff]! ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function collectFilesRecursive(baseDir: string, relPrefix = ''): string[] {
+  const entries = fs.readdirSync(baseDir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    const abs = path.join(baseDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectFilesRecursive(abs, rel));
+    } else if (entry.isFile()) {
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+// Fixed deterministic DOS timestamp (2026-01-01 00:00:00) for reproducible builds
+const FIXED_DOS_TIME = 0x0000;
+const FIXED_DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
+const UTF8_FLAG = 0x0800;
+const UNIX_FILE_ATTRS = (0o100644 << 16) >>> 0;
+
+function writeZipArchive(sourceDir: string, archivePath: string): void {
+  const relPaths = collectFilesRecursive(sourceDir).sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  const localChunks: Buffer[] = [];
+  const centralChunks: Buffer[] = [];
+  let offset = 0;
+
+  for (const relPath of relPaths) {
+    const absPath = path.join(sourceDir, ...relPath.split('/'));
+    const raw = fs.readFileSync(absPath);
+    const nameBuf = Buffer.from(relPath, 'utf8');
+    const crc = computeCrc32(raw);
+
+    const deflated = zlib.deflateRawSync(raw, { level: 9 });
+    const useDeflate = deflated.length < raw.length;
+    const payload = useDeflate ? deflated : raw;
+    const method = useDeflate ? 8 : 0;
+
+    // Local File Header (30 bytes + filename)
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0); // Local file header signature
+    localHeader.writeUInt16LE(20, 4); // Version needed to extract (2.0)
+    localHeader.writeUInt16LE(UTF8_FLAG, 6); // General purpose bit flag (UTF-8)
+    localHeader.writeUInt16LE(method, 8); // Compression method (0=STORE, 8=DEFLATE)
+    localHeader.writeUInt16LE(FIXED_DOS_TIME, 10);
+    localHeader.writeUInt16LE(FIXED_DOS_DATE, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28); // Extra field length
+
+    localChunks.push(localHeader, nameBuf, payload);
+
+    // Central Directory File Header (46 bytes + filename)
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0); // Central directory signature
+    centralHeader.writeUInt16LE(0x0314, 4); // Version made by (Unix, 2.0)
+    centralHeader.writeUInt16LE(20, 6); // Version needed to extract (2.0)
+    centralHeader.writeUInt16LE(UTF8_FLAG, 8);
+    centralHeader.writeUInt16LE(method, 10);
+    centralHeader.writeUInt16LE(FIXED_DOS_TIME, 12);
+    centralHeader.writeUInt16LE(FIXED_DOS_DATE, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(payload.length, 20);
+    centralHeader.writeUInt32LE(raw.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30); // Extra field length
+    centralHeader.writeUInt16LE(0, 32); // File comment length
+    centralHeader.writeUInt16LE(0, 34); // Disk number start
+    centralHeader.writeUInt16LE(0, 36); // Internal file attributes
+    centralHeader.writeUInt32LE(UNIX_FILE_ATTRS, 38); // External file attributes
+    centralHeader.writeUInt32LE(offset, 42); // Relative offset of local header
+
+    centralChunks.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + payload.length;
+  }
+
+  const centralDirBuf = Buffer.concat(centralChunks);
+
+  // End of Central Directory Record (22 bytes)
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); // EOCD signature
+  eocd.writeUInt16LE(0, 4); // Number of this disk
+  eocd.writeUInt16LE(0, 6); // Disk where central directory starts
+  eocd.writeUInt16LE(relPaths.length, 8); // Entries on this disk
+  eocd.writeUInt16LE(relPaths.length, 10); // Total entries
+  eocd.writeUInt32LE(centralDirBuf.length, 12); // Size of central directory
+  eocd.writeUInt32LE(offset, 16); // Offset of central directory
+  eocd.writeUInt16LE(0, 20); // Comment length
+
+  fs.writeFileSync(
+    archivePath,
+    Buffer.concat([...localChunks, centralDirBuf, eocd]),
+  );
+}
+
 function packageTarget(target: BrowserTarget): string {
   const sourceDir = path.join(DIST_ROOT, target);
   const archiveName =
@@ -452,7 +659,7 @@ function packageTarget(target: BrowserTarget): string {
   const archivePath = path.join(DIST_ROOT, archiveName);
 
   fs.rmSync(archivePath, { force: true });
-  execFileSync('zip', ['-9rq', archivePath, '.'], { cwd: sourceDir });
+  writeZipArchive(sourceDir, archivePath);
 
   const stats = fs.statSync(archivePath);
   return `Packaged ${path.relative(ROOT, archivePath)} (${formatSize(stats.size)})`;

@@ -2,6 +2,7 @@ node_modules/
 dist/
 /generated/
 .cache/
+.tmp/
 coverage/
 *.tsbuildinfo
 .DS_Store

@@ -1,6 +1,15 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  collectRelativeFilesRecursive,
+  computeGlobalCompilerHash,
+} from '../scripts/compiler/less-pipeline';
+import {
+  FILE_EXPLORER_PROVIDERS,
+  FILE_ICON_PREVIEW_SAMPLES,
+} from '../src/shared/file-icons-meta';
 import { getPrepaintVariants } from '../src/shared/prepaint';
 
 const ROOT = process.cwd();
@@ -74,7 +83,7 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
     expect(fs.existsSync(firefoxManifestPath)).toBe(true);
   });
 
-  it('satisfies shared MV3 manifest requirements (all_frames: true, no styles/* in web_accessible_resources)', () => {
+  it('satisfies shared MV3 manifest requirements (all_frames: false, no styles/* in web_accessible_resources)', () => {
     for (const [browser, distDir, manifestPath] of [
       ['chrome', CHROME_DIST, chromeManifestPath],
       ['firefox', FIREFOX_DIST, firefoxManifestPath],
@@ -91,13 +100,13 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
         expect.arrayContaining(['http://*/*', 'https://*/*']),
       );
 
-      // Zero-FOUC content script configuration with iframe support for curated embeds (e.g. GitHub Mermaid)
+      // Zero-FOUC content script configuration: top-frame only in manifest (curated iframes handled dynamically)
       expect(m.content_scripts).toBeDefined();
       expect(m.content_scripts?.length).toBe(1);
       const cs = m.content_scripts![0]!;
       expect(cs.run_at).toBe('document_start');
       expect(cs.js).toEqual(['content.js']);
-      expect(cs.all_frames).toBe(true);
+      expect(cs.all_frames).toBe(false);
       expect(cs.matches).toEqual(expect.arrayContaining(['http://*/*', 'https://*/*']));
 
       // Anti-fingerprinting: styles/*, icons-pack/*, and prepaint/* must NEVER be exposed in web_accessible_resources
@@ -131,7 +140,10 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
     expect(chrome.background?.service_worker).toBe('background.js');
     expect(chrome.background?.scripts).toBeUndefined();
     expect(chrome.browser_specific_settings).toBeUndefined();
-    expect(chrome.minimum_chrome_version).toBeTruthy();
+    expect(chrome.minimum_chrome_version).toBe('121');
+
+    const srcChrome = readJson<ManifestShape>(path.join(ROOT, 'manifests', 'chrome.json'));
+    expect(srcChrome.minimum_chrome_version).toBe('121');
 
     const bgPath = path.join(CHROME_DIST, chrome.background!.service_worker!);
     expect(fs.existsSync(bgPath)).toBe(true);
@@ -147,8 +159,12 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
     const gecko = firefox.browser_specific_settings?.gecko;
     expect(gecko).toBeDefined();
     expect(gecko?.id).toMatch(/^[^@\s]+@[^@\s]+\.[^@\s]+$/);
-    expect(parseFloat(gecko?.strict_min_version ?? '0')).toBeGreaterThanOrEqual(109.0);
+    expect(gecko?.strict_min_version).toBe('140.0');
     expect(gecko?.data_collection_permissions?.required).toEqual(['none']);
+
+    // Source manifest also pinned to 140.0 (Firefox ESR + WebDriver BiDi userActivation)
+    const srcFirefox = readJson<ManifestShape>(path.join(ROOT, 'manifests', 'firefox.json'));
+    expect(srcFirefox.browser_specific_settings?.gecko?.strict_min_version).toBe('140.0');
 
     for (const script of firefox.background!.scripts!) {
       const scriptPath = path.join(FIREFOX_DIST, script);
@@ -253,11 +269,156 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
         contentJsText,
         `[${browser}] content.js must have __EXT_VERSION__ replaced at build time`,
       ).not.toContain('__EXT_VERSION__');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must have ZERO host localStorage access (extension-private storage.session only)`,
+      ).not.toContain('localStorage');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must have ZERO host sessionStorage access (extension-private storage.session only)`,
+      ).not.toContain('sessionStorage');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must not ship Node-only process.execArgv hack`,
+      ).not.toContain('execArgv');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must never alter scrollbar layout geometry with width:10px`,
+      ).not.toContain('width:10px');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must never touch storage.session directly (TRUSTED_CONTEXTS only)`,
+      ).not.toContain('storage.session');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must never reference TRUSTED_AND_UNTRUSTED`,
+      ).not.toContain('TRUSTED_AND_UNTRUSTED');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must never reference setAccessLevel`,
+      ).not.toContain('setAccessLevel');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must not bundle dead storage.session LRU index code`,
+      ).not.toContain('ctp_warm_v2:__index');
+      // Verify dynamic `adaptive.js` split: adaptive engine tokens MUST be present in `adaptive.js`
+      // and strictly ABSENT from `content.js` (0 bytes parsed on curated/disabled sites!)
+      const adaptiveJsPath = path.join(distDir, 'adaptive.js');
+      expect(fs.existsSync(adaptiveJsPath), `[${browser}] Missing adaptive.js`).toBe(true);
+      const adaptiveJsText = fs.readFileSync(adaptiveJsPath, 'utf8');
+      expect(
+        adaptiveJsText,
+        `[${browser}] adaptive.js must contain AdaptiveHarmonizer marker data-ctp-border-edges`,
+      ).toContain('data-ctp-border-edges');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must NOT bundle AdaptiveHarmonizer (data-ctp-border-edges)`,
+      ).not.toContain('data-ctp-border-edges');
 
+      // Lean production content.js budget & zero-dead-code checks (Round 11):
+      // <= 85 KiB raw minified, 0 bytes of css-sanitize (`stripRemoteCssImports`) or test memory warm-cache backend
+      const contentJsBytes = Buffer.byteLength(contentJsText, 'utf8');
+      expect(
+        contentJsBytes,
+        `[${browser}] content.js raw size (${contentJsBytes} B) must stay <= 85 KiB`,
+      ).toBeLessThanOrEqual(85 * 1024);
+      expect(
+        contentJsText,
+        `[${browser}] content.js must NOT bundle css-sanitize.ts (stripRemoteCssImports / stripRemoteCssUrls)`,
+      ).not.toContain('stripRemoteCssImports');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must NOT bundle test-only in-memory warm cache backend (readMemoryFastThemeCache)`,
+      ).not.toContain('readMemoryFastThemeCache');
+
+      // Round 12 lean-bundle negative checks:
+      // 0 bytes of background-only message validators or test-only controller methods in content.js
+      for (const forbidden of [
+        'UPDATE_SETTINGS',
+        'IMPORT_SETTINGS',
+        'UPSERT_SITE_RULE',
+        'flushAdaptiveSync',
+        'getInjector',
+        'rescanFileIconsSync',
+        'getAdaptiveHarmonizer',
+      ]) {
+        expect(
+          contentJsText,
+          `[${browser}] content.js must NOT bundle background/test symbol "${forbidden}"`,
+        ).not.toContain(forbidden);
+      }
+
+      // Non-vacuous UI icon metadata leak check: derive exact real strings from `file-icons-meta.ts`
+      // and assert POSITIVE presence in `options.js` AND NEGATIVE absence in `content.js`, `background.js`, `popup.js`!
+      const bgJsText = fs.readFileSync(path.join(distDir, 'background.js'), 'utf8');
       const popupJsText = fs.readFileSync(path.join(path.dirname(popupHtml), 'popup.js'), 'utf8');
+      expect(
+        popupJsText,
+        `[${browser}] popup.js must NOT bundle css-sanitize.ts (stripRemoteCssImports)`,
+      ).not.toContain('stripRemoteCssImports');
+      expect(
+        popupJsText,
+        `[${browser}] popup.js must NOT bundle css-sanitize.ts (stripRemoteCssUrls)`,
+      ).not.toContain('stripRemoteCssUrls');
+      expect(
+        Buffer.byteLength(popupJsText, 'utf8'),
+        `[${browser}] popup.js raw size must stay <= 40 KiB after storage-light split`,
+      ).toBeLessThanOrEqual(40 * 1024);
+      const optionsJsText = fs.readFileSync(
+        path.join(path.dirname(optionsHtml), 'options.js'),
+        'utf8',
+      );
+      const providerDescriptionSamples = FILE_EXPLORER_PROVIDERS.map((p) => p.description);
+      const uniquePreviewSample = FILE_ICON_PREVIEW_SAMPLES[0]!; // 'folder_src_open'
+      expect(providerDescriptionSamples.length).toBeGreaterThan(0);
+      expect(uniquePreviewSample).toBeTruthy();
+
+      for (const desc of providerDescriptionSamples) {
+        expect(
+          optionsJsText,
+          `[${browser}] options.js must contain FILE_EXPLORER_PROVIDERS description "${desc}"`,
+        ).toContain(desc);
+        for (const [bundleName, bundleText] of [
+          ['content.js', contentJsText],
+          ['background.js', bgJsText],
+          ['popup.js', popupJsText],
+        ] as const) {
+          expect(
+            bundleText,
+            `[${browser}] ${bundleName} must not bundle FILE_EXPLORER_PROVIDERS description "${desc}"`,
+          ).not.toContain(desc);
+        }
+      }
+      expect(
+        optionsJsText,
+        `[${browser}] options.js must contain FILE_ICON_PREVIEW_SAMPLES entry "${uniquePreviewSample}"`,
+      ).toContain(uniquePreviewSample);
+      for (const [bundleName, bundleText] of [
+        ['content.js', contentJsText],
+        ['background.js', bgJsText],
+        ['popup.js', popupJsText],
+      ] as const) {
+        expect(
+          bundleText,
+          `[${browser}] ${bundleName} must not bundle FILE_ICON_PREVIEW_SAMPLES entry "${uniquePreviewSample}"`,
+        ).not.toContain(uniquePreviewSample);
+      }
+
       expect(popupJsText, `[${browser}] popup.js must not inline UI catalog descriptions`).not.toContain(
         'Soothing pastel theme for',
       );
+      expect(
+        popupJsText,
+        `[${browser}] prod popup.js must tree-shake standalone preview fixtures`,
+      ).not.toContain('PR #2341 + 2026 v2_0 Fix');
+      expect(
+        popupJsText,
+        `[${browser}] prod popup.js must tree-shake standalone Twitch overlay fixture`,
+      ).not.toContain('7TV (Twitch Overlay)');
+      expect(
+        optionsJsText,
+        `[${browser}] options.js must not make redundant GET_ADAPTERS IPC calls`,
+      ).not.toContain('GET_ADAPTERS');
 
       // All 38 native MV3 pre-paint CSS assets emitted in dist/<browser>/prepaint/
       const expectedPrepaint = getPrepaintVariants();
@@ -283,13 +444,129 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
     }
   });
 
-  it('verifies packaged dist/catppuccin-chrome.zip and dist/catppuccin-firefox.xpi archives exist and are valid ZIPs', () => {
+  it('verifies packaged dist/catppuccin-chrome.zip and dist/catppuccin-firefox.xpi archives exist, are valid ZIPs, and ship all 4 MIT license files', () => {
+    const expectedLicenses = [
+      'licenses/LICENSE',
+      'licenses/catppuccin-userstyles-LICENSE',
+      'licenses/catppuccin-file-explorer-icons-LICENSE',
+      'licenses/vscode-icons-LICENSE',
+    ];
+
+    const listZipEntryNames = (buf: Buffer): Set<string> => {
+      const names = new Set<string>();
+      // Parse ZIP Central Directory headers (PK\x01\x02) cleanly without external CLI dependencies
+      let offset = 0;
+      while (offset + 46 <= buf.byteLength) {
+        const idx = buf.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), offset);
+        if (idx === -1 || idx + 46 > buf.byteLength) break;
+        const nameLen = buf.readUInt16LE(idx + 28);
+        const extraLen = buf.readUInt16LE(idx + 30);
+        const commentLen = buf.readUInt16LE(idx + 32);
+        const nameStart = idx + 46;
+        const nameEnd = nameStart + nameLen;
+        if (nameEnd <= buf.byteLength) {
+          names.add(buf.subarray(nameStart, nameEnd).toString('utf8'));
+        }
+        offset = nameEnd + extraLen + commentLen;
+      }
+      return names;
+    };
+
     for (const archive of ['catppuccin-chrome.zip', 'catppuccin-firefox.xpi']) {
       const absPath = path.join(ROOT, 'dist', archive);
       expect(fs.existsSync(absPath), `Missing packaged archive ${archive}`).toBe(true);
       const buf = fs.readFileSync(absPath);
-      expect(buf.byteLength).toBeGreaterThan(500_000); // Contains all 128 upstream bundles + extension assets
+      expect(buf.byteLength).toBeGreaterThan(500_000); // Contains all 130 compiled style bundles + extension assets
       expect(buf.subarray(0, 4).equals(ZIP_SIGNATURE), `${archive} valid ZIP magic`).toBe(true);
+
+      const entries = listZipEntryNames(buf);
+      for (const licensePath of expectedLicenses) {
+        expect(entries.has(licensePath), `${archive} must contain ${licensePath}`).toBe(true);
+      }
+    }
+
+    // Strict build in scripts/build.ts must enforce exact 1-to-1 ADAPTER_METADATA bundle coverage (all 130)
+    const buildSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'build.ts'), 'utf8');
+    expect(buildSrc).toContain('new Set(ADAPTER_METADATA.map(');
+  });
+
+  it('recursively hashes nested vendor/catppuccin-userstyles/lib subdirectories in computeGlobalCompilerHash()', () => {
+    const vendorLibDir = path.join(ROOT, 'vendor', 'catppuccin-userstyles', 'lib');
+    const relFiles = collectRelativeFilesRecursive(vendorLibDir);
+    expect(relFiles).toContain('std/v1.less');
+    expect(relFiles).toContain('mediawiki/v1.less');
+
+    const tmpLibDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctp-lib-hash-test-'));
+    try {
+      fs.cpSync(vendorLibDir, tmpLibDir, { recursive: true });
+      const baseHash = computeGlobalCompilerHash(vendorLibDir);
+      expect(computeGlobalCompilerHash(tmpLibDir)).toBe(baseHash);
+
+      // Mutating a nested file under lib/std/ MUST invalidate the global compiler hash
+      const nestedStd = path.join(tmpLibDir, 'std', 'v1.less');
+      fs.appendFileSync(nestedStd, '\n/* cache-invalidation-probe */\n', 'utf8');
+      expect(computeGlobalCompilerHash(tmpLibDir)).not.toBe(baseHash);
+
+      // Mutating transitive src/shared/storage-light.ts MUST also invalidate computeGlobalCompilerHash() (Round 12 P2 #7)
+      const storageLightPath = path.join(ROOT, 'src', 'shared', 'storage-light.ts');
+      const origReadFileSync = fs.readFileSync.bind(fs);
+      const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((
+        p: fs.PathOrFileDescriptor,
+        options?: unknown,
+      ) => {
+        const res = origReadFileSync(p, options as BufferEncoding);
+        if (typeof p === 'string' && path.resolve(p) === path.resolve(storageLightPath)) {
+          if (Buffer.isBuffer(res)) {
+            return Buffer.concat([res, Buffer.from('\n/* storage-light-probe */\n')]);
+          }
+          return `${String(res)}\n/* storage-light-probe */\n`;
+        }
+        return res;
+      }) as typeof fs.readFileSync);
+      try {
+        expect(computeGlobalCompilerHash(vendorLibDir)).not.toBe(baseHash);
+      } finally {
+        readSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpLibDir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies built dist/chrome/manifest.json is fresh relative to manifests/ and src/', () => {
+    const builtMtime = fs.statSync(chromeManifestPath).mtimeMs;
+    const newestMtimeIn = (dir: string): number => {
+      let max = 0;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          max = Math.max(max, newestMtimeIn(full));
+        } else {
+          max = Math.max(max, fs.statSync(full).mtimeMs);
+        }
+      }
+      return max;
+    };
+    const latestManifestSrc = newestMtimeIn(path.join(ROOT, 'manifests'));
+    const latestSrc = newestMtimeIn(path.join(ROOT, 'src'));
+    expect(
+      builtMtime + 2000,
+      'dist/chrome/manifest.json appears stale — run `npm run package` before `npm test`',
+    ).toBeGreaterThanOrEqual(Math.max(latestManifestSrc, latestSrc));
+  });
+
+  it('includes required legal, privacy, contributor, and vendored MIT license files', () => {
+    const requiredDocs = [
+      'LICENSE',
+      'PRIVACY.md',
+      'CONTRIBUTING.md',
+      path.join('vendor', 'catppuccin-userstyles', 'LICENSE'),
+      path.join('vendor', 'catppuccin-file-explorer-icons', 'LICENSE'),
+    ];
+    for (const relPath of requiredDocs) {
+      const absPath = path.join(ROOT, relPath);
+      expect(fs.existsSync(absPath), `Missing required legal/store doc: ${relPath}`).toBe(true);
+      expect(fs.readFileSync(absPath, 'utf8').trim().length).toBeGreaterThan(100);
     }
   });
 });

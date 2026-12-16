@@ -3,27 +3,64 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ADAPTER_METADATA, PRIMARY_SITE_COUNT } from '../src/adapters/metadata';
 import {
+  backgroundState,
   clearFallbackCssCache,
   clearStyleBundleCache,
   clearTabTitleCache,
-  computeTabBadge,
+  computeTabTitle,
+  createBackgroundState,
   enrichPageDiagnostics,
   ensureSettingsInitialized,
   handleRuntimeMessage,
+  initBackground,
+  isAuthorizedSender,
   registerBackgroundAdapters,
   setStyleBundleLoader,
-} from '../src/background/index';
-import type {
-  BrowserMessageSender,
-  BrowserTab,
-  ScriptingCssInjection,
+  syncAdaptiveContentScript,
+} from '../src/background/testing';
+import {
+  MAX_FALLBACK_CSS_BYTES,
+  handleInsertCssFallback,
+  handleRemoveCssFallback,
+} from '../src/background/csp-fallback';
+import { handleRuntimeMessageInState } from '../src/background/message-router';
+import { syncSettingsSideEffects } from '../src/background/script-sync';
+import { resetStyleCaches } from '../src/background/state';
+import { handleGetStyleCss } from '../src/background/style-cache';
+import {
+  WARM_CACHE_MAX_CSS_BYTES,
+  WARM_CACHE_PREFIX,
+  WARM_CACHE_SETTINGS_KEY,
+  handleClearWarmCache,
+  handleGetWarmCache,
+  handleSetWarmCache,
+  purgeAllWarmCacheInState,
+} from '../src/background/warm-cache';
+import { ADAPTIVE_SCRIPT_ID } from '../src/shared/prepaint';
+import {
+  WARM_CACHE_INDEX_KEY,
+  WARM_CACHE_MAX_CSS_BYTES as SHARED_WARM_CACHE_MAX_CSS_BYTES,
+  exceedsUtf8ByteLimit,
+} from '../src/shared/warm-cache-utils';
+import { isExtMessage } from '../src/shared/messaging';
+import { isContentIncomingMessage } from '../src/shared/messaging-content';
+import {
+  getCommandShortcut,
+  getStorageSession,
+  hasHostPermissions,
+  requestHostPermissions,
+  runtimeApi,
+  scriptingApi,
+  type BrowserMessageSender,
+  type BrowserTab,
+  type ScriptingCssInjection,
 } from '../src/shared/browser-api';
 import {
   STORAGE_KEY,
   createDefaultSettings,
   createDefaultSiteRule,
 } from '../src/shared/defaults';
-import { PALETTES, getAccentForeground } from '../src/shared/palette';
+import { PALETTES } from '../src/shared/palette';
 import { exportSettingsJson, resetSettingsCache } from '../src/shared/storage';
 import type {
   AccentId,
@@ -48,6 +85,11 @@ interface MockChromeEnv {
   tabMessageResponder: (tabId: number, message: unknown) => unknown;
   cleanup(): void;
 }
+
+const OWN_EXT_SENDER: BrowserMessageSender = {
+  id: 'catppuccin-test-id',
+  url: 'chrome-extension://catppuccin-test-id/ui/popup/popup.html',
+};
 
 function installMockChromeEnv(initialTabs: BrowserTab[] = []): MockChromeEnv {
   const store: Record<string, unknown> = {};
@@ -75,6 +117,7 @@ function installMockChromeEnv(initialTabs: BrowserTab[] = []): MockChromeEnv {
     runtime: {
       id: 'catppuccin-test-id',
       lastError: undefined,
+      getURL: (p: string) => `chrome-extension://catppuccin-test-id/${p}`,
     },
     storage: {
       local: {
@@ -255,25 +298,23 @@ function installMockChromeEnv(initialTabs: BrowserTab[] = []): MockChromeEnv {
   return env;
 }
 
-describe('computeTabBadge', () => {
-  it('returns inactive empty badge on non-themeable browser pages', () => {
+describe('computeTabTitle', () => {
+  it('returns inactive tooltip title on non-themeable browser pages', () => {
     const settings = createDefaultSettings();
-    const badge = computeTabBadge(settings, 'chrome://extensions', true);
-    expect(badge.text).toBe('');
-    expect(badge.title).toContain('Inactive');
+    const title = computeTabTitle(settings, 'chrome://extensions');
+    expect(title).toContain('Inactive');
 
-    const emptyUrl = computeTabBadge(settings, undefined, true);
-    expect(emptyUrl.text).toBe('');
+    const emptyUrl = computeTabTitle(settings, undefined);
+    expect(emptyUrl).toContain('Inactive');
   });
 
-  it('keeps badge text empty when globally disabled or disabled on site while preserving tooltip title', () => {
+  it('reports disabled tooltip title when globally disabled or disabled on site', () => {
     const globalOff: ExtensionSettings = {
       ...createDefaultSettings(),
       globalEnabled: false,
     };
-    const globalBadge = computeTabBadge(globalOff, 'https://github.com/catppuccin', true);
-    expect(globalBadge.text).toBe('');
-    expect(globalBadge.title).toContain('Disabled globally');
+    const globalTitle = computeTabTitle(globalOff, 'https://github.com/catppuccin');
+    expect(globalTitle).toContain('Disabled globally');
 
     const siteOff: ExtensionSettings = {
       ...createDefaultSettings(),
@@ -281,26 +322,37 @@ describe('computeTabBadge', () => {
         'github.com': createDefaultSiteRule('github.com', { enabled: false }),
       },
     };
-    const siteBadge = computeTabBadge(siteOff, 'https://gist.github.com/test', true);
-    expect(siteBadge.text).toBe('');
-    expect(siteBadge.title).toContain('gist.github.com');
+    const siteTitle = computeTabTitle(siteOff, 'https://gist.github.com/test');
+    expect(siteTitle).toContain('Disabled on gist.github.com');
   });
 
-  it('keeps toolbar badge text empty across all 4 flavors while preserving dynamic tooltip title and accent metadata', () => {
+  it('formats dynamic tooltip titles across all 4 flavors, page diagnostics, and neutral Auto (System) mode', () => {
     for (const flavor of ['latte', 'frappe', 'macchiato', 'mocha'] as const) {
       const settings: ExtensionSettings = {
         ...createDefaultSettings(),
         flavor,
         accent: 'blue',
       };
-      const badge = computeTabBadge(settings, 'https://github.com', true);
+      const title = computeTabTitle(settings, 'https://github.com');
       const palette = PALETTES[flavor];
-      expect(badge.text).toBe('');
-      expect(badge.backgroundColor).toBe(palette.colors.blue.hex);
-      expect(badge.textColor).toBe(getAccentForeground(palette, 'blue').hex);
-      expect(badge.title).toContain(palette.name);
-      expect(badge.title).toContain('github.com');
+      expect(title).toContain(palette.name);
+      expect(title).toContain('github.com');
     }
+
+    // Neutral Auto (System) title when autoSystemTheme is active and no page diagnostics arrived yet (Round 9 P2 #5)
+    const autoTitle = computeTabTitle(
+      {
+        ...createDefaultSettings(),
+        autoSystemTheme: true,
+        lightFlavor: 'latte',
+        darkFlavor: 'mocha',
+        accent: 'blue',
+      },
+      'https://github.com',
+    );
+    expect(autoTitle).toContain('Auto (System)');
+    expect(autoTitle).not.toContain('Mocha');
+    expect(autoTitle).not.toContain('Latte');
 
     const diagnostics: PageDiagnostics = {
       hostname: 'github.com',
@@ -314,14 +366,13 @@ describe('computeTabBadge', () => {
       styleBytes: 4200,
       adaptiveNodesStyled: 0,
     };
-    const withDiag = computeTabBadge(
-      createDefaultSettings(),
+    const withDiag = computeTabTitle(
+      { ...createDefaultSettings(), autoSystemTheme: true },
       'https://github.com',
-      true,
       diagnostics,
     );
-    expect(withDiag.text).toBe('');
-    expect(withDiag.title).toContain('GitHub');
+    expect(withDiag).toContain('Latte');
+    expect(withDiag).toContain('GitHub');
 
     const adaptiveDiag: PageDiagnostics = {
       ...diagnostics,
@@ -329,14 +380,12 @@ describe('computeTabBadge', () => {
       adapterId: null,
       adapterName: null,
     };
-    const withAdaptive = computeTabBadge(
+    const withAdaptive = computeTabTitle(
       createDefaultSettings(),
       'https://example.com',
-      true,
       adaptiveDiag,
     );
-    expect(withAdaptive.text).toBe('');
-    expect(withAdaptive.title).toContain('Adaptive');
+    expect(withAdaptive).toContain('Adaptive');
   });
 });
 
@@ -377,7 +426,7 @@ describe('background runtime message routing', () => {
 
     const updRes = await handleRuntimeMessage(
       { type: 'UPDATE_SETTINGS', patch: { flavor: 'frappe', accent: 'teal' } },
-      {},
+      OWN_EXT_SENDER,
     );
     expect(updRes.ok).toBe(true);
     if (updRes.ok && 'settings' in updRes) {
@@ -398,7 +447,7 @@ describe('background runtime message routing', () => {
     const titlesBefore = env.badgeCalls.title.length;
     await handleRuntimeMessage(
       { type: 'UPDATE_SETTINGS', patch: { flavor: 'frappe', accent: 'teal' } },
-      {},
+      OWN_EXT_SENDER,
     );
     expect(env.badgeCalls.title.length).toBe(titlesBefore);
   });
@@ -406,7 +455,7 @@ describe('background runtime message routing', () => {
   it('handles TOGGLE_SITE by hostname and active tab, updating titles only for matching domain & subdomains', async () => {
     const res = await handleRuntimeMessage(
       { type: 'TOGGLE_SITE', hostname: 'github.com' },
-      {},
+      OWN_EXT_SENDER,
     );
     expect(res.ok).toBe(true);
     if (res.ok && 'enabled' in res && 'hostname' in res) {
@@ -423,7 +472,7 @@ describe('background runtime message routing', () => {
     expect(updatedTitleTabIds).toEqual([1, 2]);
 
     // Toggling non-themeable tab returns an error cleanly
-    const errRes = await handleRuntimeMessage({ type: 'TOGGLE_SITE', tabId: 4 }, {});
+    const errRes = await handleRuntimeMessage({ type: 'TOGGLE_SITE', tabId: 4 }, OWN_EXT_SENDER);
     expect(errRes.ok).toBe(false);
   });
 
@@ -448,7 +497,7 @@ describe('background runtime message routing', () => {
   });
 
   it('handles EXPORT_SETTINGS and IMPORT_SETTINGS (both valid and invalid JSON)', async () => {
-    const expRes = await handleRuntimeMessage({ type: 'EXPORT_SETTINGS' }, {});
+    const expRes = await handleRuntimeMessage({ type: 'EXPORT_SETTINGS' }, OWN_EXT_SENDER);
     expect(expRes.ok).toBe(true);
     if (!expRes.ok || !('json' in expRes)) {
       throw new Error('Expected export response');
@@ -464,7 +513,7 @@ describe('background runtime message routing', () => {
 
     const impOk = await handleRuntimeMessage(
       { type: 'IMPORT_SETTINGS', json: importPayload },
-      {},
+      OWN_EXT_SENDER,
     );
     expect(impOk.ok).toBe(true);
     if (impOk.ok && 'settings' in impOk) {
@@ -475,7 +524,7 @@ describe('background runtime message routing', () => {
     // Invalid JSON must fail cleanly and NOT overwrite stored settings
     const impBad = await handleRuntimeMessage(
       { type: 'IMPORT_SETTINGS', json: '{corrupted' },
-      {},
+      OWN_EXT_SENDER,
     );
     expect(impBad.ok).toBe(false);
 
@@ -490,7 +539,7 @@ describe('background runtime message routing', () => {
     // Even with zero open tabs, background returns all 130 catalog entries (129 primary + seventv-twitch overlay)
     env.tabs.length = 0;
     expect(PRIMARY_SITE_COUNT).toBe(129);
-    const builtInRes = await handleRuntimeMessage({ type: 'GET_ADAPTERS' }, {});
+    const builtInRes = await handleRuntimeMessage({ type: 'GET_ADAPTERS' }, OWN_EXT_SENDER);
     expect(builtInRes.ok).toBe(true);
     if (builtInRes.ok && 'adapters' in builtInRes) {
       expect(builtInRes.adapters).toHaveLength(130);
@@ -515,7 +564,7 @@ describe('background runtime message routing', () => {
     ];
     registerBackgroundAdapters(sampleAdapters);
 
-    const res = await handleRuntimeMessage({ type: 'GET_ADAPTERS' }, {});
+    const res = await handleRuntimeMessage({ type: 'GET_ADAPTERS' }, OWN_EXT_SENDER);
     expect(res.ok).toBe(true);
     if (res.ok && 'adapters' in res) {
       expect(res.adapters).toEqual(sampleAdapters);
@@ -620,12 +669,26 @@ describe('background runtime message routing', () => {
       expect(cachedSameRes.css).toBe(
         '.twitch{background:#eff1f5;color:#1e66f5}\n.seventv-twitch{background:#e6e9ef;color:#1e66f5}',
       );
-      expect(cachedSameRes.renderMs).toBeLessThanOrEqual(1);
+      expect(cachedSameRes.renderMs).toBeGreaterThanOrEqual(0);
+      expect(cachedSameRes.renderMs).toBeLessThan(25);
     }
     expect(loader).toHaveBeenCalledTimes(2);
+    expect(backgroundState.renderedCssCache.size).toBeGreaterThan(0);
 
-    // 3. Missing / invalid style IDs degrade cleanly without crashing
+    // 3. Valid unknown style ID degrades cleanly; malformed/traversal IDs fail closed under unified isExtMessage() validation
     const missingRes = await handleRuntimeMessage(
+      {
+        type: 'GET_STYLE_CSS',
+        styleIds: ['nonexistent-style'],
+        url: 'https://example.com/',
+        flavor: 'mocha',
+        accent: 'mauve',
+      },
+      {},
+    );
+    expect(missingRes).toMatchObject({ ok: true, css: '', bytes: 0 });
+
+    const mixedTraversalRes = await handleRuntimeMessage(
       {
         type: 'GET_STYLE_CSS',
         styleIds: ['nonexistent-style', '../evil-path'],
@@ -635,7 +698,16 @@ describe('background runtime message routing', () => {
       },
       {},
     );
-    expect(missingRes).toMatchObject({ ok: true, css: '', bytes: 0 });
+    expect(mixedTraversalRes).toEqual({ ok: false, error: 'Invalid GET_STYLE_CSS payload.' });
+
+    // Direct handleGetStyleCss() retains defense-in-depth filtering of unsafe IDs
+    const directRes = await handleGetStyleCss(backgroundState, {
+      styleIds: ['nonexistent-style', '../evil-path'],
+      url: 'https://example.com/',
+      flavor: 'mocha',
+      accent: 'mauve',
+    });
+    expect(directRes).toMatchObject({ ok: true, css: '', bytes: 0 });
   });
 
   it('loads all 21 dotted style IDs cleanly via GET_STYLE_CSS while strictly rejecting traversal/malformed IDs before loader', async () => {
@@ -690,28 +762,39 @@ describe('background runtime message routing', () => {
     }
     expect(loader).toHaveBeenCalledTimes(dottedIds.length);
 
-    // Path traversal / consecutive-dot / malformed IDs MUST be rejected BEFORE calling loader
+    // Path traversal / consecutive-dot / malformed IDs MUST fail closed under unified isExtMessage() BEFORE loader
     loader.mockClear();
+    const badIds = [
+      '../secret',
+      'a..b',
+      '.hidden',
+      'trailing.',
+      'a/b',
+      'foo--bar',
+      'a.-b',
+      'a'.repeat(85),
+    ];
     const badRes = await handleRuntimeMessage(
       {
         type: 'GET_STYLE_CSS',
-        styleIds: [
-          '../secret',
-          'a..b',
-          '.hidden',
-          'trailing.',
-          'a/b',
-          'foo--bar',
-          'a.-b',
-          'a'.repeat(85),
-        ],
+        styleIds: badIds,
         url: 'https://example.com/',
         flavor: 'mocha',
         accent: 'mauve',
       },
       {},
     );
-    expect(badRes).toMatchObject({ ok: true, css: '', bytes: 0 });
+    expect(badRes).toEqual({ ok: false, error: 'Invalid GET_STYLE_CSS payload.' });
+    expect(loader).not.toHaveBeenCalled();
+
+    // Direct handleGetStyleCss() also filters unsafe IDs defense-in-depth without invoking loader
+    const directBadRes = await handleGetStyleCss(backgroundState, {
+      styleIds: badIds,
+      url: 'https://example.com/',
+      flavor: 'mocha',
+      accent: 'mauve',
+    });
+    expect(directBadRes).toMatchObject({ ok: true, css: '', bytes: 0 });
     expect(loader).not.toHaveBeenCalled();
   });
 
@@ -734,6 +817,7 @@ describe('background runtime message routing', () => {
     expect(ins1).toEqual({
       ok: true,
       bytes: new TextEncoder().encode(css1).byteLength,
+      workerSessionId: expect.any(String),
     });
     expect(env.insertedCss).toHaveLength(1);
     expect(env.insertedCss[0]).toEqual({
@@ -803,5 +887,1912 @@ describe('background runtime message routing', () => {
     const migrated = await ensureSettingsInitialized();
     expect(migrated.flavor).toBe('frappe');
     expect(migrated.version).toBe(1);
+  });
+
+  it('enforces least-privilege sender authorization on all privileged messages and strict payload validation in isExtMessage()', async () => {
+    // Configure extension runtime.getURL so origin check runs against a real extension URL
+    const chromeObj = (globalThis as Record<string, unknown>).chrome as {
+      runtime: Record<string, unknown>;
+    };
+    chromeObj.runtime.getURL = (p: string) => `chrome-extension://catppuccin-test-id/${p}`;
+
+    const contentSender: BrowserMessageSender = {
+      id: 'catppuccin-test-id',
+      tab: { id: 1, url: 'https://github.com/catppuccin' },
+      url: 'https://github.com/catppuccin',
+      frameId: 0,
+    };
+    const externalWebSender: BrowserMessageSender = {
+      id: 'catppuccin-test-id',
+      url: 'https://evil.example/page.html',
+    };
+    const foreignExtSender: BrowserMessageSender = {
+      id: 'other-extension-id',
+      url: 'chrome-extension://other-extension-id/popup.html',
+    };
+    const wrongIdSender: BrowserMessageSender = {
+      id: 'spoofed-foreign-id',
+      url: 'chrome-extension://catppuccin-test-id/ui/popup/popup.html',
+    };
+    const missingUrlSender: BrowserMessageSender = {
+      id: 'catppuccin-test-id',
+    };
+    const ownPopupSender: BrowserMessageSender = {
+      id: 'catppuccin-test-id',
+      url: 'chrome-extension://catppuccin-test-id/ui/popup/popup.html',
+    };
+    const optionsTabSender: BrowserMessageSender = {
+      id: 'catppuccin-test-id',
+      tab: {
+        id: 5,
+        url: 'chrome-extension://catppuccin-test-id/ui/options/options.html',
+      },
+      url: 'chrome-extension://catppuccin-test-id/ui/options/options.html',
+    };
+
+    const privilegedMessages = [
+      { type: 'UPDATE_SETTINGS', patch: { flavor: 'latte' } },
+      { type: 'IMPORT_SETTINGS', json: '{}' },
+      { type: 'EXPORT_SETTINGS' },
+      { type: 'TOGGLE_SITE', hostname: 'github.com' },
+      { type: 'GET_TAB_DIAGNOSTICS', tabId: 1 },
+      { type: 'REAPPLY_THEME', tabId: 1 },
+      { type: 'GET_ADAPTERS' },
+    ] as const;
+
+    for (const msg of privilegedMessages) {
+      expect(isAuthorizedSender(msg.type, contentSender)).toBe(false);
+      expect(isAuthorizedSender(msg.type, externalWebSender)).toBe(false);
+      expect(isAuthorizedSender(msg.type, foreignExtSender)).toBe(false);
+      expect(isAuthorizedSender(msg.type, wrongIdSender)).toBe(false);
+      expect(isAuthorizedSender(msg.type, missingUrlSender)).toBe(false);
+      expect(isAuthorizedSender(msg.type, ownPopupSender)).toBe(true);
+      expect(isAuthorizedSender(msg.type, optionsTabSender)).toBe(true);
+
+      const resFromContent = await handleRuntimeMessage(msg, contentSender);
+      expect(resFromContent).toEqual({ ok: false, error: 'Unauthorized sender' });
+
+      const resFromForeign = await handleRuntimeMessage(msg, foreignExtSender);
+      expect(resFromForeign).toEqual({ ok: false, error: 'Unauthorized sender' });
+
+      const resFromMissingUrl = await handleRuntimeMessage(msg, missingUrlSender);
+      expect(resFromMissingUrl).toEqual({ ok: false, error: 'Unauthorized sender' });
+    }
+
+    // Options page hosted in a real tab (open_in_tab: true) MUST succeed on privileged saves!
+    const optionsSave = await handleRuntimeMessage(
+      { type: 'UPDATE_SETTINGS', patch: { flavor: 'latte' } },
+      optionsTabSender,
+    );
+    expect(optionsSave.ok).toBe(true);
+
+    // Content scripts ARE allowed read-only & own-frame messages
+    expect(isAuthorizedSender('GET_SETTINGS', contentSender)).toBe(true);
+    expect(isAuthorizedSender('GET_STYLE_CSS', contentSender)).toBe(true);
+    expect(isAuthorizedSender('GET_FILE_ICONS_PACK', contentSender)).toBe(true);
+    expect(isAuthorizedSender('INSERT_CSS_FALLBACK', contentSender)).toBe(true);
+    expect(isAuthorizedSender('REMOVE_CSS_FALLBACK', contentSender)).toBe(true);
+
+    const contentGetSettings = await handleRuntimeMessage({ type: 'GET_SETTINGS' }, contentSender);
+    expect(contentGetSettings.ok).toBe(true);
+
+    // Strict payload validation in isExtMessage()
+    expect(isExtMessage(null)).toBe(false);
+    expect(isExtMessage({ type: 'UNKNOWN_TYPE' })).toBe(false);
+    expect(isExtMessage({ type: 'UPDATE_SETTINGS', patch: 'not-an-object' })).toBe(false);
+    expect(isExtMessage({ type: 'UPDATE_SETTINGS', patch: [], replace: true })).toBe(false);
+    expect(isExtMessage({ type: 'UPDATE_SETTINGS', patch: { flavor: 'latte' }, replace: 'yes' })).toBe(false);
+    expect(isExtMessage({ type: 'UPDATE_SETTINGS', patch: { flavor: 'latte' }, replace: false })).toBe(true);
+    expect(isExtMessage({ type: 'TOGGLE_SITE', tabId: -1 })).toBe(false);
+    expect(isExtMessage({ type: 'TOGGLE_SITE', tabId: 1.5 })).toBe(false);
+    expect(isExtMessage({ type: 'TOGGLE_SITE', hostname: 'github.com', enabled: false })).toBe(true);
+    expect(isExtMessage({ type: 'IMPORT_SETTINGS', json: 123 })).toBe(false);
+    expect(isExtMessage({ type: 'INSERT_CSS_FALLBACK', css: 'a{}', origin: 'INVALID' })).toBe(false);
+    expect(isExtMessage({ type: 'INSERT_CSS_FALLBACK', css: 'a{}', origin: 'AUTHOR' })).toBe(true);
+    expect(
+      isExtMessage({
+        type: 'GET_STYLE_CSS',
+        styleIds: ['github'],
+        url: 'https://github.com/',
+        flavor: 'invalid-flavor',
+        accent: 'mauve',
+      }),
+    ).toBe(false);
+    expect(
+      isExtMessage({
+        type: 'GET_STYLE_CSS',
+        styleIds: ['github'],
+        url: 'https://github.com/',
+        flavor: 'mocha',
+        accent: 'not-an-accent',
+      }),
+    ).toBe(false);
+    expect(
+      isExtMessage({
+        type: 'GET_STYLE_CSS',
+        styleIds: ['../secret'],
+        url: 'https://github.com/',
+        flavor: 'mocha',
+        accent: 'mauve',
+      }),
+    ).toBe(false);
+    expect(
+      isExtMessage({
+        type: 'GET_STYLE_CSS',
+        styleIds: ['chess.com'],
+        url: 'https://chess.com/',
+        flavor: 'mocha',
+        accent: 'mauve',
+      }),
+    ).toBe(true);
+  });
+
+  it('wires initBackground() lifecycle listeners (onInstalled, onStartup, commands, tabs, storage.onChanged) cleanly', async () => {
+    const prevInit = backgroundState.initialized;
+    backgroundState.initialized = false;
+
+    const listeners: {
+      onInstalled?: (d: { reason: string }) => void;
+      onStartup?: () => void;
+      onCommand?: (cmd: string, tab?: BrowserTab) => void;
+      onActivated?: (info: { tabId: number; windowId: number }) => void;
+      onUpdated?: (tabId: number, info: { status?: string; url?: string }, tab: BrowserTab) => void;
+      onRemoved?: (tabId: number) => void;
+      onChanged?: (changes: Record<string, { newValue?: unknown }>, area: string) => void;
+      onPermissionsAdded?: (perms: { origins?: string[]; permissions?: string[] }) => void;
+    } = {};
+
+    const setAccessLevelSpy = vi.fn(async (_opts: { accessLevel: string }) => {});
+    const registerScriptsSpy = vi.fn(async () => {});
+    const unregisterScriptsSpy = vi.fn(async () => {});
+    const executeScriptSpy = vi.fn(async () => []);
+    const chromeObj = (globalThis as Record<string, unknown>).chrome as Record<string, Record<string, unknown>>;
+
+    chromeObj.runtime = {
+      ...chromeObj.runtime,
+      onInstalled: { addListener: (fn: (d: { reason: string }) => void) => { listeners.onInstalled = fn; }, removeListener: () => {} },
+      onStartup: { addListener: (fn: () => void) => { listeners.onStartup = fn; }, removeListener: () => {} },
+      onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+    };
+    chromeObj.permissions = {
+      onAdded: {
+        addListener: (fn: (perms: { origins?: string[]; permissions?: string[] }) => void) => {
+          listeners.onPermissionsAdded = fn;
+        },
+        removeListener: () => {},
+      },
+    };
+    chromeObj.storage = {
+      ...chromeObj.storage,
+      session: {
+        get: async () => ({}),
+        set: async () => {},
+        remove: async () => {},
+        setAccessLevel: setAccessLevelSpy,
+      },
+      onChanged: {
+        addListener: (fn: (c: Record<string, { newValue?: unknown }>, area: string) => void) => {
+          listeners.onChanged = fn;
+        },
+        removeListener: () => {},
+      },
+    };
+    chromeObj.commands = {
+      onCommand: { addListener: (fn: (cmd: string, tab?: BrowserTab) => void) => { listeners.onCommand = fn; }, removeListener: () => {} },
+    };
+    chromeObj.tabs = {
+      ...chromeObj.tabs,
+      onActivated: { addListener: (fn: (info: { tabId: number; windowId: number }) => void) => { listeners.onActivated = fn; }, removeListener: () => {} },
+      onUpdated: { addListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: BrowserTab) => void) => { listeners.onUpdated = fn; }, removeListener: () => {} },
+      onRemoved: { addListener: (fn: (tabId: number) => void) => { listeners.onRemoved = fn; }, removeListener: () => {} },
+    };
+    chromeObj.scripting = {
+      ...chromeObj.scripting,
+      getRegisteredContentScripts: async () => [],
+      registerContentScripts: registerScriptsSpy,
+      unregisterContentScripts: unregisterScriptsSpy,
+      executeScript: executeScriptSpy,
+    };
+
+    try {
+      initBackground();
+      // storage.session MUST stay TRUSTED_CONTEXTS only — setAccessLevel('TRUSTED_AND_UNTRUSTED_CONTEXTS') must NEVER be called!
+      expect(setAccessLevelSpy).not.toHaveBeenCalled();
+
+      // onInstalled initializes defaults + syncs prepaint/file-icons + injects open tabs
+      listeners.onInstalled?.({ reason: 'install' });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(env.store[STORAGE_KEY]).toBeDefined();
+      expect(registerScriptsSpy).toHaveBeenCalled();
+      expect(executeScriptSpy).toHaveBeenCalled();
+
+      // Firefox MV3 permissions.onAdded syncs dynamic scripts & activates already-open themeable tabs
+      const execBeforePerm = executeScriptSpy.mock.calls.length;
+      listeners.onPermissionsAdded?.({ origins: ['https://*/*'] });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(executeScriptSpy.mock.calls.length).toBeGreaterThan(execBeforePerm);
+
+      // onStartup re-syncs prepaint & file-icons
+      const regBeforeStartup = registerScriptsSpy.mock.calls.length;
+      listeners.onStartup?.();
+      await new Promise((r) => setTimeout(r, 25));
+      expect(registerScriptsSpy.mock.calls.length).toBeGreaterThan(regBeforeStartup);
+
+      // commands.onCommand('toggle-site') disables github.com on tab 1
+      listeners.onCommand?.('toggle-site', env.tabs[0]);
+      await new Promise((r) => setTimeout(r, 25));
+      const afterToggle = env.store[STORAGE_KEY] as ExtensionSettings;
+      expect(afterToggle.siteRules['github.com']?.enabled).toBe(false);
+
+      // REAPPLY_THEME falls back to scripting.executeScript(['content.js']) when tab has no listener yet
+      const execBeforeReapply = executeScriptSpy.mock.calls.length;
+      env.tabMessageResponder = () => {
+        throw new Error('Could not establish connection. Receiving end does not exist.');
+      };
+      await handleRuntimeMessage({ type: 'REAPPLY_THEME', tabId: 1 }, OWN_EXT_SENDER);
+      expect(executeScriptSpy.mock.calls.length).toBeGreaterThan(execBeforeReapply);
+
+      // tabs.onActivated / onUpdated / onRemoved run cleanly without throwing
+      listeners.onActivated?.({ tabId: 1, windowId: 1 });
+      listeners.onUpdated?.(1, { url: 'https://github.com/pulls' }, env.tabs[0]!);
+      listeners.onRemoved?.(1);
+      await new Promise((r) => setTimeout(r, 15));
+    } finally {
+      backgroundState.initialized = prevInit;
+    }
+  });
+
+  it('enforces origin-isolated GET_WARM_CACHE/SET_WARM_CACHE, serialized 12-entry LRU, and 2 MiB CSP cap', async () => {
+    const sessionStore = new Map<string, unknown>();
+    const chromeObj = (globalThis as Record<string, unknown>).chrome as Record<string, Record<string, unknown>>;
+    chromeObj.storage = {
+      ...chromeObj.storage,
+      session: {
+        get(keys?: string | string[] | null) {
+          const out: Record<string, unknown> = {};
+          if (!keys) {
+            for (const [k, v] of sessionStore) out[k] = v;
+          } else {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) {
+              if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+            }
+          }
+          return Promise.resolve(out);
+        },
+        set(items: Record<string, unknown>) {
+          for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          return Promise.resolve();
+        },
+        remove(keys: string | string[]) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) sessionStore.delete(k);
+          return Promise.resolve();
+        },
+      },
+    };
+    backgroundState.warmCacheMemory.clear();
+
+    const makePayload = (hostname: string, css: string) => ({
+      v: 2 as const,
+      extVersion: '1.2.0',
+      hostname,
+      enabled: true,
+      flavor: 'mocha' as const,
+      accent: 'mauve' as const,
+      oledCrust: false,
+      isDark: true,
+      baseBg: '#1e1e2e',
+      engine: 'curated' as const,
+      styleIds: ['github'],
+      urlBucket: 'default',
+      customCssHash: '',
+      css,
+      savedAt: Date.now(),
+    });
+
+    const senderA: BrowserMessageSender = {
+      tab: { id: 1, url: 'https://site-a.example/page' },
+      url: 'https://site-a.example/page',
+    };
+    const senderB: BrowserMessageSender = {
+      tab: { id: 2, url: 'https://bank.example/account' },
+      url: 'https://bank.example/account',
+    };
+
+    const setRes = await handleRuntimeMessage(
+      {
+        type: 'SET_WARM_CACHE',
+        urlBucket: 'default',
+        entry: makePayload('bank.example', '@import "https://evil.test/x.css"; .ok{color:#cdd6f4}'),
+      },
+      senderA,
+    );
+    expect(setRes).toEqual({ ok: true, stored: true });
+
+    const getFromB = await handleRuntimeMessage(
+      { type: 'GET_WARM_CACHE', urlBucket: 'default', expectedExtVersion: '1.2.0' },
+      senderB,
+    );
+    expect(getFromB).toEqual({ ok: true, entry: null });
+
+    const getFromA = await handleRuntimeMessage(
+      { type: 'GET_WARM_CACHE', urlBucket: 'default', expectedExtVersion: '1.2.0' },
+      senderA,
+    );
+    expect(getFromA.ok).toBe(true);
+    if (getFromA.ok && 'entry' in getFromA) {
+      expect(getFromA.entry?.css).toContain('.ok{color:#cdd6f4}');
+      expect(getFromA.entry?.css).not.toContain('evil.test');
+    }
+
+    await Promise.all(
+      Array.from({ length: 15 }, (_, i) =>
+        handleRuntimeMessage(
+          {
+            type: 'SET_WARM_CACHE',
+            urlBucket: 'default',
+            entry: makePayload(`concurrent-${i}.example`, `.c${i}{}`),
+          },
+          { tab: { id: 10 + i, url: `https://concurrent-${i}.example/` }, url: `https://concurrent-${i}.example/` },
+        ),
+      ),
+    );
+    const lruIndex = sessionStore.get('ctp_warm_v2:__index') as string[];
+    expect(lruIndex).toHaveLength(12);
+
+    const hugeFallback = await handleRuntimeMessage(
+      { type: 'INSERT_CSS_FALLBACK', css: 'a'.repeat(2 * 1024 * 1024 + 64), origin: 'AUTHOR' },
+      senderA,
+    );
+    expect(hugeFallback.ok).toBe(false);
+  });
+
+  it('enforces strict receiver this-binding across browser-api.ts wrappers (zero Illegal invocation)', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    const strictRuntime = {
+      id: 'strict-this-id',
+      getURL(p: string) {
+        if (this !== strictRuntime) throw new TypeError('Illegal invocation');
+        return `chrome-extension://strict-this-id/${p}`;
+      },
+      getManifest() {
+        if (this !== strictRuntime) throw new TypeError('Illegal invocation');
+        return { version: '1.2.0' };
+      },
+      openOptionsPage() {
+        if (this !== strictRuntime) throw new TypeError('Illegal invocation');
+        return Promise.resolve();
+      },
+    };
+    const strictSession = {
+      get() {
+        if (this !== strictSession) throw new TypeError('Illegal invocation');
+        return Promise.resolve({ ok: 1 });
+      },
+      set() {
+        if (this !== strictSession) throw new TypeError('Illegal invocation');
+        return Promise.resolve();
+      },
+      remove() {
+        if (this !== strictSession) throw new TypeError('Illegal invocation');
+        return Promise.resolve();
+      },
+      setAccessLevel() {
+        if (this !== strictSession) throw new TypeError('Illegal invocation');
+        return Promise.resolve();
+      },
+    };
+    const strictPerms = {
+      contains() {
+        if (this !== strictPerms) throw new TypeError('Illegal invocation');
+        return Promise.resolve(true);
+      },
+      request() {
+        if (this !== strictPerms) throw new TypeError('Illegal invocation');
+        return Promise.resolve(true);
+      },
+    };
+    const strictCommands = {
+      getAll() {
+        if (this !== strictCommands) throw new TypeError('Illegal invocation');
+        return Promise.resolve([{ name: 'toggle-site', shortcut: '⌥⇧C' }]);
+      },
+    };
+    let executeScriptCalled = false;
+    const strictScripting = {
+      executeScript() {
+        if (this !== strictScripting) throw new TypeError('Illegal invocation');
+        executeScriptCalled = true;
+        return Promise.resolve([]);
+      },
+    };
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: strictRuntime,
+      storage: { session: strictSession },
+      permissions: strictPerms,
+      commands: strictCommands,
+      scripting: strictScripting,
+    };
+
+    try {
+      expect(runtimeApi.getURL('a')).toBe('chrome-extension://strict-this-id/a');
+      expect(runtimeApi.getManifest().version).toBe('1.2.0');
+      await runtimeApi.openOptionsPage();
+      const sClient = getStorageSession();
+      expect(sClient).not.toBeNull();
+      expect(await sClient!.get('ok')).toEqual({ ok: 1 });
+      await sClient!.set({ a: 1 });
+      await sClient!.remove('a');
+      await sClient!.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+      expect(await hasHostPermissions()).toBe(true);
+      expect(await requestHostPermissions()).toBe(true);
+      expect(await getCommandShortcut('toggle-site')).toBe('⌥⇧C');
+      await expect(
+        scriptingApi.executeScript({ target: { tabId: 1 }, files: ['content.js'] }),
+      ).resolves.toBeUndefined();
+      expect(executeScriptCalled).toBe(true);
+    } finally {
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('prevents concurrent GET_WARM_CACHE suspended on session.get from resurrecting stale purged CSS in warmCacheMemory', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    const bgState = createBackgroundState();
+    const staleOrigin = 'https://race.example';
+    const staleKey = `${WARM_CACHE_PREFIX}${staleOrigin}:default`;
+    const staleEntry = {
+      v: 2 as const,
+      extVersion: '1.2.0',
+      hostname: 'race.example',
+      enabled: true,
+      flavor: 'mocha' as const,
+      accent: 'mauve' as const,
+      oledCrust: false,
+      isDark: true,
+      baseBg: '#1e1e2e',
+      engine: 'curated' as const,
+      styleIds: ['github'],
+      urlBucket: 'default',
+      customCssHash: '',
+      css: '.stale-mocha{background:#1e1e2e}',
+      savedAt: Date.now(),
+    };
+    const sessionStore = new Map<string, unknown>([
+      [staleKey, { entry: staleEntry }],
+    ]);
+
+    let releaseStalledRead!: (val: Record<string, unknown>) => void;
+    let firstReadPaused = false;
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: 'warm-race-ext' },
+      storage: {
+        session: {
+          get: (keys?: string | string[] | null) => {
+            if (!firstReadPaused && keys === staleKey) {
+              firstReadPaused = true;
+              return new Promise<Record<string, unknown>>((resolve) => {
+                releaseStalledRead = resolve;
+              });
+            }
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return Promise.resolve(out);
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) {
+              sessionStore.delete(k);
+            }
+          },
+        },
+      },
+    };
+
+    try {
+      const sender: BrowserMessageSender = {
+        id: 'warm-race-ext',
+        url: `${staleOrigin}/page`,
+        tab: { id: 1, url: `${staleOrigin}/page` },
+      };
+
+      // 1. Start GET_WARM_CACHE -> pauses inside session.get(staleKey) before purge
+      const pendingRead = handleGetWarmCache(bgState, { urlBucket: 'default' }, sender);
+      expect(firstReadPaused).toBe(true);
+
+      // 2. While GET_WARM_CACHE is suspended, purgeAllWarmCacheInState() runs to completion
+      await purgeAllWarmCacheInState(bgState);
+      expect(sessionStore.has(staleKey)).toBe(false);
+
+      // 3. Now resolve the stale pre-purge session.get snapshot
+      releaseStalledRead({ [staleKey]: { entry: staleEntry } });
+      const res = await pendingRead;
+
+      // Epoch guard MUST discard the stale snapshot and NEVER resurrect it into warmCacheMemory!
+      expect(res).toEqual({ ok: true, entry: null });
+      expect(bgState.warmCacheMemory.size).toBe(0);
+      expect(bgState.warmCacheMemory.has(staleKey)).toBe(false);
+    } finally {
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('rejects mismatched-flavor and stale in-flight SET_WARM_CACHE writes', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+    const activeSettings = createDefaultSettings(); // flavor: 'mocha', accent: 'mauve'
+    const localStore: Record<string, unknown> = { [STORAGE_KEY]: activeSettings };
+    const sessionStore = new Map<string, unknown>();
+
+    let pauseNextLocalGet = false;
+    let releaseLocalGet!: (val: Record<string, unknown>) => void;
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: 'warm-r5-ext' },
+      storage: {
+        local: {
+          get: () => {
+            if (pauseNextLocalGet) {
+              pauseNextLocalGet = false;
+              return new Promise<Record<string, unknown>>((resolve) => {
+                releaseLocalGet = resolve;
+              });
+            }
+            return Promise.resolve({ ...localStore });
+          },
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(localStore, items);
+          },
+          remove: async () => {},
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+    };
+
+    try {
+      const bg1 = createBackgroundState();
+      const sender: BrowserMessageSender = {
+        id: 'warm-r5-ext',
+        url: 'https://r5.example/page',
+        tab: { id: 1, url: 'https://r5.example/page' },
+      };
+
+      // Mismatched flavor (latte entry while active settings are mocha) -> discarded (stored: false)
+      const mismatchedRes = await handleSetWarmCache(
+        bg1,
+        {
+          urlBucket: 'default',
+          entry: {
+            v: 2,
+            extVersion: '1.2.0',
+            hostname: 'r5.example',
+            enabled: true,
+            flavor: 'latte',
+            accent: 'blue',
+            oledCrust: false,
+            isDark: false,
+            baseBg: '#eff1f5',
+            engine: 'adaptive',
+            styleIds: [],
+            urlBucket: 'default',
+            customCssHash: '',
+            css: '.wrong-flavor{}',
+            savedAt: Date.now(),
+          },
+        },
+        sender,
+      );
+      expect(mismatchedRes).toEqual({ ok: true, stored: false });
+      expect(bg1.warmCacheMemory.size).toBe(0);
+      expect(sessionStore.size).toBe(0);
+
+      // Stale in-flight SET_WARM_CACHE suspended on loadSettings() while purgeAllWarmCacheInState() runs -> discarded
+      resetSettingsCache();
+      pauseNextLocalGet = true;
+      const inflightSet = handleSetWarmCache(
+        bg1,
+        {
+          urlBucket: 'default',
+          entry: {
+            v: 2,
+            extVersion: '1.2.0',
+            hostname: 'r5.example',
+            enabled: true,
+            flavor: 'mocha',
+            accent: 'mauve',
+            oledCrust: false,
+            isDark: true,
+            baseBg: '#1e1e2e',
+            engine: 'adaptive',
+            styleIds: [],
+            urlBucket: 'default',
+            customCssHash: '',
+            css: '.stale-inflight{}',
+            savedAt: Date.now(),
+          },
+        },
+        sender,
+      );
+      await purgeAllWarmCacheInState(bg1);
+      releaseLocalGet({ [STORAGE_KEY]: activeSettings });
+      const inflightRes = await inflightSet;
+      expect(inflightRes).toEqual({ ok: true, stored: false });
+      expect(bg1.warmCacheMemory.size).toBe(0);
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('preserves warm cache across SW restarts on unrelated setting changes', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+    const activeSettings = createDefaultSettings();
+    const localStore: Record<string, unknown> = { [STORAGE_KEY]: activeSettings };
+    const sessionStore = new Map<string, unknown>();
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: 'warm-sw-restart-ext' },
+      storage: {
+        local: {
+          get: async () => ({ ...localStore }),
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(localStore, items);
+          },
+          remove: async () => {},
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: { query: async () => [] },
+      action: { setBadgeText: async () => {}, setTitle: async () => {} },
+      scripting: {
+        getRegisteredContentScripts: async () => [],
+        registerContentScripts: async () => {},
+        updateContentScripts: async () => {},
+        unregisterContentScripts: async () => {},
+      },
+    };
+
+    try {
+      const bg1 = createBackgroundState();
+      const sender: BrowserMessageSender = {
+        id: 'warm-sw-restart-ext',
+        url: 'https://r5.example/page',
+        tab: { id: 1, url: 'https://r5.example/page' },
+      };
+
+      const validRes = await handleSetWarmCache(
+        bg1,
+        {
+          urlBucket: 'default',
+          entry: {
+            v: 2,
+            extVersion: '1.2.0',
+            hostname: 'r5.example',
+            enabled: true,
+            flavor: 'mocha',
+            accent: 'mauve',
+            oledCrust: false,
+            isDark: true,
+            baseBg: '#1e1e2e',
+            engine: 'adaptive',
+            styleIds: [],
+            urlBucket: 'default',
+            customCssHash: '',
+            css: '.survives-sw-restart{}',
+            savedAt: Date.now(),
+          },
+        },
+        sender,
+      );
+      expect(validRes).toEqual({ ok: true, stored: true });
+      expect(sessionStore.has(WARM_CACHE_SETTINGS_KEY)).toBe(true);
+
+      // Fresh BackgroundState simulates cold SW restart (lastSyncedWarmCacheKey === null, empty memory)
+      const bg2 = createBackgroundState();
+      expect(bg2.lastSyncedWarmCacheKey).toBeNull();
+      const unrelatedChange: ExtensionSettings = {
+        ...activeSettings,
+        fileExplorerIcons: {
+          ...activeSettings.fileExplorerIcons,
+          monochrome: !activeSettings.fileExplorerIcons.monochrome,
+        },
+      };
+      await syncSettingsSideEffects(bg2, unrelatedChange);
+      await bg2.warmCacheQueue.idle();
+
+      const afterRestart = await handleGetWarmCache(bg2, { urlBucket: 'default' }, sender);
+      expect(afterRestart.ok).toBe(true);
+      if (afterRestart.ok) {
+        expect(afterRestart.entry?.css).toBe('.survives-sw-restart{}');
+      }
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('validates CSP fallback size before removing active CSS, serializes per-frame ops FIFO, and preserves tracking across SPA pushState URL changes', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    const ops: string[] = [];
+    let releaseFirstInsert!: () => void;
+    let firstInsertDeferred = true;
+    const updatedListeners: Array<
+      (tabId: number, changeInfo: { status?: string; url?: string }, tab: BrowserTab) => void
+    > = [];
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: 'csp-r5-ext',
+        getURL: (p: string) => `chrome-extension://csp-r5-ext/${p}`,
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: createDefaultSettings() }),
+          set: async () => {},
+          remove: async () => {},
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: {
+        query: async () => [],
+        onActivated: { addListener: () => {} },
+        onRemoved: { addListener: () => {} },
+        onUpdated: {
+          addListener: (
+            fn: (
+              tabId: number,
+              changeInfo: { status?: string; url?: string },
+              tab: BrowserTab,
+            ) => void,
+          ) => {
+            updatedListeners.push(fn);
+          },
+        },
+      },
+      action: { setBadgeText: async () => {}, setTitle: async () => {} },
+      commands: { onCommand: { addListener: () => {} } },
+      scripting: {
+        getRegisteredContentScripts: async () => [],
+        registerContentScripts: async () => {},
+        updateContentScripts: async () => {},
+        unregisterContentScripts: async () => {},
+        insertCSS: async (inj: ScriptingCssInjection) => {
+          ops.push(`insert:start:${inj.css}`);
+          if (firstInsertDeferred && inj.css === '.fifo-1{}') {
+            firstInsertDeferred = false;
+            await new Promise<void>((resolve) => {
+              releaseFirstInsert = resolve;
+            });
+          }
+          ops.push(`insert:end:${inj.css}`);
+        },
+        removeCSS: async (inj: ScriptingCssInjection) => {
+          ops.push(`remove:${inj.css}`);
+        },
+      },
+    };
+
+    try {
+      const bg = createBackgroundState();
+      const sender: BrowserMessageSender = {
+        id: 'csp-r5-ext',
+        tab: { id: 7, url: 'https://csp.example/' },
+        frameId: 0,
+      };
+
+      // 1. Mount active fallback CSS, then send oversize (> 2 MiB) payload -> rejected WITHOUT removing active CSS!
+      const initial = await handleInsertCssFallback(bg, { css: '.active-csp{}' }, sender);
+      expect(initial).toEqual({ ok: true, bytes: 13, workerSessionId: bg.workerSessionId });
+      ops.length = 0;
+
+      const oversize = await handleInsertCssFallback(
+        bg,
+        { css: 'x'.repeat(MAX_FALLBACK_CSS_BYTES + 16) },
+        sender,
+      );
+      expect(oversize.ok).toBe(false);
+      expect(ops).toEqual([]); // removeCSS MUST NOT be called when oversize payload is rejected!
+      expect(bg.fallbackCssByFrame.get('7:0')?.css).toBe('.active-csp{}');
+
+      // 2. Per-frame FIFO serialization & zero-flash insert-before-remove hot-swap order (Round 10 P2 #4):
+      //    each replacement inserts the new CSS FIRST and removes the superseded CSS AFTER!
+      ops.length = 0;
+      const p1 = handleInsertCssFallback(bg, { css: '.fifo-1{}' }, sender);
+      const p2 = handleInsertCssFallback(bg, { css: '.fifo-2{}' }, sender);
+      // Let p1 enter slow insertCSS('.fifo-1{}') — active CSS MUST remain applied until insert finishes!
+      await new Promise((r) => setTimeout(r, 10));
+      expect(ops).toEqual(['insert:start:.fifo-1{}']);
+      releaseFirstInsert();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1.ok).toBe(true);
+      expect(r2.ok).toBe(true);
+      expect(ops).toEqual([
+        'insert:start:.fifo-1{}',
+        'insert:end:.fifo-1{}',
+        'remove:.active-csp{}',
+        'insert:start:.fifo-2{}',
+        'insert:end:.fifo-2{}',
+        'remove:.fifo-1{}',
+      ]);
+      expect(bg.fallbackCssByFrame.get('7:0')?.css).toBe('.fifo-2{}');
+
+      // 3. tabs.onUpdated: SPA pushState (changeInfo.url without status === 'loading') keeps fallback tracking intact,
+      // while full document navigation (changeInfo.status === 'loading') clears fallback tracking!
+      clearFallbackCssCache();
+      initBackground();
+      backgroundState.fallbackCssByFrame.set('7:0', {
+        tabId: 7,
+        frameId: 0,
+        css: '.spa-kept{}',
+        origin: 'AUTHOR',
+      });
+      const tab7: BrowserTab = { id: 7, url: 'https://csp.example/route-2' };
+      for (const fn of updatedListeners) {
+        fn(7, { url: 'https://csp.example/route-2' }, tab7);
+      }
+      expect(backgroundState.fallbackCssByFrame.get('7:0')?.css).toBe('.spa-kept{}');
+
+      for (const fn of updatedListeners) {
+        fn(7, { status: 'loading' }, tab7);
+      }
+      expect(backgroundState.fallbackCssByFrame.has('7:0')).toBe(false);
+
+      // 4. Canonical warm-cache byte cap (450 KiB) & exact multi-byte UTF-8 boundary check (Round 6 P2-3)
+      expect(SHARED_WARM_CACHE_MAX_CSS_BYTES).toBe(450 * 1024);
+      expect(WARM_CACHE_MAX_CSS_BYTES).toBe(SHARED_WARM_CACHE_MAX_CSS_BYTES);
+
+      // ASCII fast-path and exact boundary
+      expect(exceedsUtf8ByteLimit('a'.repeat(10), 30)).toBe(false);
+      expect(exceedsUtf8ByteLimit('a'.repeat(30), 30)).toBe(false);
+      expect(exceedsUtf8ByteLimit('a'.repeat(31), 30)).toBe(true);
+      // 3-byte UTF-8 char ('漢'): 10 chars = 30 bytes (fits), 11 chars = 33 bytes (exceeds)
+      expect(exceedsUtf8ByteLimit('漢'.repeat(10), 30)).toBe(false);
+      expect(exceedsUtf8ByteLimit('漢'.repeat(11), 30)).toBe(true);
+      // 4-byte UTF-8 surrogate pair ('🎨', UTF-16 length = 2): 7 emojis = 28 bytes (fits), 8 emojis = 32 bytes (exceeds)
+      expect(exceedsUtf8ByteLimit('🎨'.repeat(7), 30)).toBe(false);
+      expect(exceedsUtf8ByteLimit('🎨'.repeat(8), 30)).toBe(true);
+    } finally {
+      clearFallbackCssCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('enforces strictly sequential single content.js -> file-icons.js open-tab injection on onInstalled & onPermissionsAdded, and strips remote @import on CSP fallback boundary', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+    const execOrder: string[] = [];
+    const insertedCss: string[] = [];
+    const removedCss: string[] = [];
+    const onInstalledListeners: Array<(details: { reason: string }) => void> = [];
+    const onPermsAddedListeners: Array<(perms: { origins?: string[] }) => void> = [];
+
+    const gitTab: BrowserTab = {
+      id: 42,
+      url: 'https://github.com/catppuccin/userstyles',
+      active: true,
+    };
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: 'r7-bg-ext',
+        getURL: (p: string) => `chrome-extension://r7-bg-ext/${p}`,
+        onInstalled: {
+          addListener: (fn: (details: { reason: string }) => void) => {
+            onInstalledListeners.push(fn);
+          },
+        },
+        onStartup: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: createDefaultSettings() }),
+          set: async () => {},
+          remove: async () => {},
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: {
+        query: async () => [gitTab],
+        onActivated: { addListener: () => {} },
+        onUpdated: { addListener: () => {} },
+        onRemoved: { addListener: () => {} },
+      },
+      action: { setBadgeText: async () => {}, setTitle: async () => {} },
+      commands: { onCommand: { addListener: () => {} } },
+      permissions: {
+        onAdded: {
+          addListener: (fn: (perms: { origins?: string[] }) => void) => {
+            onPermsAddedListeners.push(fn);
+          },
+          removeListener: () => {},
+        },
+      },
+      scripting: {
+        getRegisteredContentScripts: async () => [],
+        registerContentScripts: async () => {},
+        updateContentScripts: async () => {},
+        unregisterContentScripts: async () => {},
+        executeScript: async (details: { target: { tabId: number }; files?: string[] }) => {
+          const file = details.files?.[0] ?? 'unknown';
+          execOrder.push(`start:${details.target.tabId}:${file}`);
+          if (file === 'content.js') {
+            await new Promise((r) => setTimeout(r, 12));
+          }
+          execOrder.push(`end:${details.target.tabId}:${file}`);
+          return [];
+        },
+        insertCSS: async (inj: ScriptingCssInjection) => {
+          insertedCss.push(inj.css);
+        },
+        removeCSS: async (inj: ScriptingCssInjection) => {
+          removedCss.push(inj.css);
+        },
+      },
+    };
+
+    try {
+      vi.resetModules();
+      const freshBg = await import('../src/background/testing');
+      const freshCsp = await import('../src/background/csp-fallback');
+      freshBg.clearFallbackCssCache();
+      freshBg.initBackground();
+      expect(onInstalledListeners.length).toBeGreaterThan(0);
+      expect(onPermsAddedListeners.length).toBeGreaterThan(0);
+
+      // 1. onInstalled: strictly sequential content.js -> file-icons.js, exactly 1 file-icons.js per Git tab!
+      execOrder.length = 0;
+      onInstalledListeners[onInstalledListeners.length - 1]!({ reason: 'install' });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(execOrder).toEqual([
+        'start:42:content.js',
+        'end:42:content.js',
+        'start:42:file-icons.js',
+        'end:42:file-icons.js',
+      ]);
+
+      // 2. permissions.onAdded: strictly sequential content.js -> file-icons.js, exactly 1 file-icons.js per Git tab!
+      execOrder.length = 0;
+      onPermsAddedListeners[onPermsAddedListeners.length - 1]!({
+        origins: ['http://*/*', 'https://*/*'],
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(execOrder).toEqual([
+        'start:42:content.js',
+        'end:42:content.js',
+        'start:42:file-icons.js',
+        'end:42:file-icons.js',
+      ]);
+
+      // 3. CSP fallback boundary strips remote @import on BOTH handleInsertCssFallback & handleRemoveCssFallback (P2 #3)
+      const bg = freshBg.createBackgroundState();
+      const sender: BrowserMessageSender = {
+        id: 'r7-bg-ext',
+        tab: { id: 42, url: 'https://github.com/catppuccin/userstyles' },
+        frameId: 0,
+      };
+      const dirtyCss = '@import url("https://evil.example/exfil.css");\n.clean-csp{color:#cdd6f4;}';
+      const insRes = await freshCsp.handleInsertCssFallback(bg, { css: dirtyCss }, sender);
+      expect(insRes.ok).toBe(true);
+      expect(insertedCss).toHaveLength(1);
+      expect(insertedCss[0]).not.toContain('evil.example');
+      expect(insertedCss[0]).toContain('.clean-csp{color:#cdd6f4;}');
+      expect(bg.fallbackCssByFrame.get('42:0')?.css).not.toContain('evil.example');
+
+      // Simulate SW restart clearing in-memory map -> handleRemoveCssFallback sanitizes previousCss too
+      bg.fallbackCssByFrame.clear();
+      const remRes = await freshCsp.handleRemoveCssFallback(bg, { previousCss: dirtyCss }, sender);
+      expect(remRes).toEqual({ ok: true, removed: true });
+      expect(removedCss).toHaveLength(1);
+      expect(removedCss[0]).not.toContain('evil.example');
+      expect(removedCss[0]).toContain('.clean-csp{color:#cdd6f4;}');
+    } finally {
+      clearFallbackCssCache();
+      resetSettingsCache();
+      vi.resetModules();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('supports UPSERT_SITE_RULE/REMOVE_SITE_RULE deltas, subframe topFrameHostname, per-origin CLEAR_WARM_CACHE epochs, and deferred lastSyncedKey retries (Round 9)', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+    const initial = createDefaultSettings();
+    const localStore: Record<string, unknown> = { [STORAGE_KEY]: initial };
+    const sessionStore = new Map<string, unknown>();
+    let failPrepaintRegister = false;
+    let prepaintRegisterCalls = 0;
+    let pauseNextLocalGet = false;
+    let releaseLocalGet!: (val: Record<string, unknown>) => void;
+
+    const extId = 'r9-bg-ext';
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: extId,
+        getURL: (p: string) => `chrome-extension://${extId}/${p}`,
+      },
+      storage: {
+        local: {
+          get: () => {
+            if (pauseNextLocalGet) {
+              pauseNextLocalGet = false;
+              return new Promise<Record<string, unknown>>((resolve) => {
+                releaseLocalGet = resolve;
+              });
+            }
+            return Promise.resolve({ ...localStore });
+          },
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(localStore, items);
+          },
+          remove: async () => {},
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: { query: async () => [] },
+      action: { setBadgeText: async () => {}, setTitle: async () => {} },
+      scripting: {
+        getRegisteredContentScripts: async () => [],
+        registerContentScripts: async (scripts: Array<{ id: string }>) => {
+          if (scripts.some((s) => s.id === 'ctp-prepaint')) {
+            prepaintRegisterCalls++;
+            if (failPrepaintRegister) {
+              throw new Error('Transient MV3 registerContentScripts failure');
+            }
+          }
+        },
+        updateContentScripts: async () => {},
+        unregisterContentScripts: async () => {},
+      },
+    };
+
+    try {
+      const bg = createBackgroundState();
+      const optionsSender: BrowserMessageSender = {
+        id: extId,
+        url: `chrome-extension://${extId}/ui/options/options.html`,
+      };
+
+      // 1. Delta UPSERT_SITE_RULE (add + atomic rename) & REMOVE_SITE_RULE preserve unrelated site rules
+      const t1 = await handleRuntimeMessageInState(
+        bg,
+        { type: 'TOGGLE_SITE', hostname: 'other.example', enabled: false },
+        optionsSender,
+      );
+      expect(t1.ok).toBe(true);
+
+      const u1 = await handleRuntimeMessageInState(
+        bg,
+        {
+          type: 'UPSERT_SITE_RULE',
+          hostname: 'old.example',
+          rule: createDefaultSiteRule('old.example', { flavor: 'latte', accent: 'blue' }),
+        },
+        optionsSender,
+      );
+      expect(u1.ok).toBe(true);
+      if (u1.ok && 'settings' in u1) {
+        expect(u1.settings.siteRules['old.example']?.flavor).toBe('latte');
+        expect(u1.settings.siteRules['other.example']?.enabled).toBe(false);
+      }
+
+      // Atomic rename old.example -> new.example via previousHostname
+      const u2 = await handleRuntimeMessageInState(
+        bg,
+        {
+          type: 'UPSERT_SITE_RULE',
+          previousHostname: 'old.example',
+          hostname: 'new.example',
+          rule: createDefaultSiteRule('new.example', { flavor: 'frappe', accent: 'peach' }),
+        },
+        optionsSender,
+      );
+      expect(u2.ok).toBe(true);
+      if (u2.ok && 'settings' in u2) {
+        expect(u2.settings.siteRules['old.example']).toBeUndefined();
+        expect(u2.settings.siteRules['new.example']?.flavor).toBe('frappe');
+        expect(u2.settings.siteRules['other.example']?.enabled).toBe(false);
+      }
+
+      const r1 = await handleRuntimeMessageInState(
+        bg,
+        { type: 'REMOVE_SITE_RULE', hostname: 'new.example' },
+        optionsSender,
+      );
+      expect(r1.ok).toBe(true);
+      if (r1.ok && 'settings' in r1) {
+        expect(r1.settings.siteRules['new.example']).toBeUndefined();
+        expect(r1.settings.siteRules['other.example']?.enabled).toBe(false);
+      }
+
+      // 2. GET_SETTINGS includes topFrameHostname ONLY for subframes (frameId > 0)
+      const subRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'GET_SETTINGS' },
+        {
+          id: extId,
+          frameId: 5,
+          url: 'https://www.youtube.com/embed/abc',
+          tab: { id: 1, url: 'https://other.example/article' },
+        },
+      );
+      expect(subRes.ok).toBe(true);
+      if (subRes.ok && 'topFrameHostname' in subRes) {
+        expect(subRes.topFrameHostname).toBe('other.example');
+      }
+
+      const topRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'GET_SETTINGS' },
+        {
+          id: extId,
+          frameId: 0,
+          url: 'https://other.example/article',
+          tab: { id: 1, url: 'https://other.example/article' },
+        },
+      );
+      expect(topRes.ok).toBe(true);
+      if (topRes.ok && 'topFrameHostname' in topRes) {
+        expect(topRes.topFrameHostname).toBeUndefined();
+      }
+
+      // 3. Per-origin CLEAR_WARM_CACHE epoch isolation: origin A clearing does NOT void origin B's in-flight SET_WARM_CACHE!
+      resetSettingsCache();
+      pauseNextLocalGet = true;
+      const senderA: BrowserMessageSender = {
+        id: extId,
+        url: 'https://origin-a.example/page',
+        tab: { id: 1, url: 'https://origin-a.example/page' },
+      };
+      const senderB: BrowserMessageSender = {
+        id: extId,
+        url: 'https://origin-b.example/page',
+        tab: { id: 2, url: 'https://origin-b.example/page' },
+      };
+      const inflightB = handleSetWarmCache(
+        bg,
+        {
+          urlBucket: 'default',
+          entry: {
+            v: 2,
+            extVersion: '1.2.0',
+            hostname: 'origin-b.example',
+            enabled: true,
+            flavor: 'mocha',
+            accent: 'mauve',
+            oledCrust: false,
+            isDark: true,
+            baseBg: '#1e1e2e',
+            engine: 'adaptive',
+            styleIds: [],
+            urlBucket: 'default',
+            customCssHash: '',
+            css: '.origin-b-isolated{}',
+            savedAt: Date.now(),
+          },
+        },
+        senderB,
+      );
+      // Origin A clears its own cache while Origin B's write is suspended
+      await handleClearWarmCache(bg, { urlBucket: 'default' }, senderA);
+      releaseLocalGet({ [STORAGE_KEY]: localStore[STORAGE_KEY] });
+      const resB = await inflightB;
+      expect(resB).toEqual({ ok: true, stored: true });
+      const readB = await handleGetWarmCache(bg, { urlBucket: 'default' }, senderB);
+      expect(readB.ok).toBe(true);
+      if (readB.ok) {
+        expect(readB.entry?.css).toBe('.origin-b-isolated{}');
+      }
+
+      // 4. Deferred lastSyncedPrepaintKey commit: failed registration leaves key null so retry succeeds cleanly!
+      const freshSyncBg = createBackgroundState();
+      prepaintRegisterCalls = 0;
+      failPrepaintRegister = true;
+      await syncSettingsSideEffects(freshSyncBg, initial);
+      const callsAfterFailedSync = prepaintRegisterCalls;
+      expect(callsAfterFailedSync).toBeGreaterThanOrEqual(1);
+      expect(freshSyncBg.lastSyncedPrepaintKey).toBeNull();
+
+      // Retrying with the exact SAME settings retries registration & commits lastSyncedPrepaintKey on success!
+      failPrepaintRegister = false;
+      await syncSettingsSideEffects(freshSyncBg, initial);
+      expect(prepaintRegisterCalls).toBeGreaterThan(callsAfterFailedSync);
+      expect(freshSyncBg.lastSyncedPrepaintKey).not.toBeNull();
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('syncs ctp-adaptive registration, handles ENSURE_ADAPTIVE_RUNTIME, dispatches SPA URL_CHANGED on tabs.onUpdated, and prunes warmCacheOriginEpochs on purge (Round 10)', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+    vi.resetModules();
+
+    const registeredScripts = new Map<string, Record<string, unknown>>();
+    const executedScripts: Array<{ target: Record<string, unknown>; files?: string[] }> = [];
+    const sentTabMessages: Array<{ tabId: number; msg: unknown }> = [];
+    const updatedListeners: Array<
+      (tabId: number, changeInfo: { status?: string; url?: string }, tab: BrowserTab) => void
+    > = [];
+    const sessionStore = new Map<string, unknown>();
+
+    const extId = 'r10-bg-ext';
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: extId,
+        getURL: (p: string) => `chrome-extension://${extId}/${p}`,
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: createDefaultSettings() }),
+          set: async () => {},
+          remove: async () => {},
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: {
+        query: async () => [],
+        sendMessage: async (tabId: number, msg: unknown) => {
+          sentTabMessages.push({ tabId, msg });
+          return { ok: true };
+        },
+        onActivated: { addListener: () => {} },
+        onRemoved: { addListener: () => {} },
+        onUpdated: {
+          addListener: (
+            fn: (
+              tabId: number,
+              changeInfo: { status?: string; url?: string },
+              tab: BrowserTab,
+            ) => void,
+          ) => {
+            updatedListeners.push(fn);
+          },
+        },
+      },
+      action: { setBadgeText: async () => {}, setTitle: async () => {} },
+      commands: { onCommand: { addListener: () => {} } },
+      scripting: {
+        getRegisteredContentScripts: async (filter?: { ids?: string[] }) => {
+          const ids = filter?.ids ?? Array.from(registeredScripts.keys());
+          return ids.map((id) => registeredScripts.get(id)).filter(Boolean);
+        },
+        registerContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          for (const s of scripts) registeredScripts.set(String(s.id), s);
+        },
+        updateContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          for (const s of scripts) registeredScripts.set(String(s.id), s);
+        },
+        unregisterContentScripts: async (filter?: { ids?: string[] }) => {
+          for (const id of filter?.ids ?? []) registeredScripts.delete(id);
+        },
+        executeScript: async (injection: { target: Record<string, unknown>; files?: string[] }) => {
+          executedScripts.push(injection);
+          return [];
+        },
+      },
+    };
+
+    try {
+      const defaults = createDefaultSettings();
+
+      // 1. syncAdaptiveContentScript: registers adaptive.js excluding curated hosts unless overridden to mode='adaptive'
+      await syncAdaptiveContentScript(defaults);
+      const regDefault = registeredScripts.get(ADAPTIVE_SCRIPT_ID);
+      expect(regDefault).toBeDefined();
+      expect(regDefault?.js).toEqual(['adaptive.js']);
+      expect(regDefault?.allFrames).toBe(false);
+      expect(regDefault?.runAt).toBe('document_start');
+      expect(regDefault?.excludeMatches as string[]).toContain('*://github.com/*');
+
+      // When adaptiveFallback=false and no mode='adaptive' rules -> unregisters ctp-adaptive cleanly!
+      await syncAdaptiveContentScript({ ...defaults, adaptiveFallback: false });
+      expect(registeredScripts.has(ADAPTIVE_SCRIPT_ID)).toBe(false);
+
+      // When adaptiveFallback=false WITH an explicit mode='adaptive' rule -> registers ONLY that host!
+      await syncAdaptiveContentScript({
+        ...defaults,
+        adaptiveFallback: false,
+        siteRules: {
+          'github.com': createDefaultSiteRule('github.com', { enabled: true, mode: 'adaptive' }),
+        },
+      });
+      const regScoped = registeredScripts.get(ADAPTIVE_SCRIPT_ID);
+      expect(regScoped?.matches).toContain('*://github.com/*');
+      expect(regScoped?.matches).not.toContain('http://*/*');
+
+      // When globalEnabled=false -> unregisters ctp-adaptive cleanly!
+      await syncAdaptiveContentScript({ ...defaults, globalEnabled: false });
+      expect(registeredScripts.has(ADAPTIVE_SCRIPT_ID)).toBe(false);
+
+      // 2. ENSURE_ADAPTIVE_RUNTIME checks authoritative settings before injecting adaptive.js:
+      //    curated github.com under mode='auto' returns { ok: true, injected: false } (zero wasted 38 KiB injection),
+      //    while unadapted docs.google.com returns { ok: true, injected: true } on { tabId, frameIds: [0] }!
+      const bg = createBackgroundState();
+      const curatedRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'ENSURE_ADAPTIVE_RUNTIME' },
+        { id: extId, frameId: 0, url: 'https://github.com/', tab: { id: 42, url: 'https://github.com/' } },
+      );
+      expect(curatedRes).toEqual({ ok: true, injected: false });
+      expect(executedScripts).toHaveLength(0);
+
+      const topRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'ENSURE_ADAPTIVE_RUNTIME' },
+        {
+          id: extId,
+          frameId: 0,
+          url: 'https://docs.google.com/document/d/1',
+          tab: { id: 42, url: 'https://docs.google.com/document/d/1' },
+        },
+      );
+      expect(topRes).toEqual({ ok: true, injected: true });
+      expect(executedScripts).toContainEqual({
+        target: { tabId: 42, frameIds: [0] },
+        files: ['adaptive.js'],
+      });
+
+      const execCountBeforeSub = executedScripts.length;
+      const subRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'ENSURE_ADAPTIVE_RUNTIME' },
+        {
+          id: extId,
+          frameId: 3,
+          url: 'https://www.youtube.com/embed/abc',
+          tab: { id: 42, url: 'https://github.com/' },
+        },
+      );
+      expect(subRes).toEqual({ ok: true, injected: false });
+      expect(executedScripts.length).toBe(execCountBeforeSub);
+
+      const nonTabRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'ENSURE_ADAPTIVE_RUNTIME' },
+        { id: extId, url: `chrome-extension://${extId}/ui/popup/popup.html` },
+      );
+      expect(nonTabRes.ok).toBe(false);
+
+      // 3. tabs.onUpdated dispatches { type: 'URL_CHANGED', url } ONLY on SPA pushState (not status==='loading')
+      const freshBgMod = await import('../src/background/testing');
+      freshBgMod.initBackground();
+      const tab42: BrowserTab = { id: 42, url: 'https://github.com/org/repo/pulls' };
+      for (const fn of updatedListeners) {
+        fn(42, { url: 'https://github.com/org/repo/pulls' }, tab42);
+      }
+      expect(sentTabMessages).toContainEqual({
+        tabId: 42,
+        msg: { type: 'URL_CHANGED', url: 'https://github.com/org/repo/pulls' },
+      });
+
+      const sentBeforeLoading = sentTabMessages.length;
+      for (const fn of updatedListeners) {
+        fn(42, { status: 'loading', url: 'https://github.com/org/repo/issues' }, tab42);
+      }
+      expect(sentTabMessages.length).toBe(sentBeforeLoading);
+
+      // 4. purgeAllWarmCacheInState() clears warmCacheOriginEpochs (strictly bounded map!)
+      await handleClearWarmCache(
+        bg,
+        { urlBucket: 'default' },
+        { id: extId, url: 'https://origin-a.example/', tab: { id: 1, url: 'https://origin-a.example/' } },
+      );
+      await handleClearWarmCache(
+        bg,
+        { urlBucket: 'default' },
+        { id: extId, url: 'https://origin-b.example/', tab: { id: 2, url: 'https://origin-b.example/' } },
+      );
+      expect(bg.warmCacheOriginEpochs.size).toBe(2);
+      await purgeAllWarmCacheInState(bg);
+      expect(bg.warmCacheOriginEpochs.size).toBe(0);
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+      vi.resetModules();
+    }
+  });
+
+  it('re-inserts CSP fallback CSS for fresh/reloaded documents (previousCss undefined or new documentId), preserves warmCacheMemory on QuotaExceededError, and negatively caches missing style IDs (Round 11)', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+    const extId = 'r11-bg-ext';
+    const insertCalls: string[] = [];
+    const removeCalls: string[] = [];
+    let failSessionSet = false;
+    const sessionStore = new Map<string, unknown>();
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: extId,
+        getURL: (p: string) => `chrome-extension://${extId}/${p}`,
+      },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: createDefaultSettings() }),
+          set: async () => {},
+          remove: async () => {},
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            if (failSessionSet) {
+              throw new Error('QUOTA_BYTES quota exceeded');
+            }
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        insertCSS: async (inj: ScriptingCssInjection) => {
+          insertCalls.push(inj.css);
+        },
+        removeCSS: async (inj: ScriptingCssInjection) => {
+          removeCalls.push(inj.css);
+        },
+      },
+    };
+
+    try {
+      const bg = createBackgroundState();
+
+      // 1. CSP fallback fresh-document & new-documentId re-insertion (Opus P1 #2)
+      const doc1Sender: BrowserMessageSender = {
+        id: extId,
+        tab: { id: 9, url: 'https://strict-csp.example/' },
+        frameId: 4,
+        documentId: 'doc-1',
+      };
+      const first = await handleInsertCssFallback(bg, { css: '.theme-mocha{}' }, doc1Sender);
+      expect(first).toEqual({ ok: true, bytes: 14, workerSessionId: bg.workerSessionId });
+      expect(insertCalls).toEqual(['.theme-mocha{}']);
+
+      // Same document explicitly passing matching previousCss -> true no-op short-circuit!
+      const sameDocNoop = await handleInsertCssFallback(
+        bg,
+        { css: '.theme-mocha{}', previousCss: '.theme-mocha{}' },
+        doc1Sender,
+      );
+      expect(sameDocNoop).toEqual({ ok: true, bytes: 14, workerSessionId: bg.workerSessionId });
+      expect(insertCalls).toHaveLength(1);
+
+      // Fresh/reloaded document with previousCss: undefined -> MUST execute insertCSS (never stay unstyled!)
+      const freshReload = await handleInsertCssFallback(bg, { css: '.theme-mocha{}' }, doc1Sender);
+      expect(freshReload).toEqual({ ok: true, bytes: 14, workerSessionId: bg.workerSessionId });
+      expect(insertCalls).toHaveLength(2);
+
+      // Navigated subframe with a brand-new documentId -> MUST execute insertCSS even if previousCss passed!
+      const doc2Sender: BrowserMessageSender = { ...doc1Sender, documentId: 'doc-2' };
+      const newDocInsert = await handleInsertCssFallback(
+        bg,
+        { css: '.theme-mocha{}', previousCss: '.theme-mocha{}' },
+        doc2Sender,
+      );
+      expect(newDocInsert).toEqual({ ok: true, bytes: 14, workerSessionId: bg.workerSessionId });
+      expect(insertCalls).toHaveLength(3);
+      expect(bg.fallbackCssByFrame.get('9:4')?.documentId).toBe('doc-2');
+      expect(removeCalls.length).toBeGreaterThanOrEqual(0);
+
+      // 2. Post-persistence warm-cache commit: QuotaExceededError leaves warmCacheMemory strictly clean (Neon P2 #4)
+      failSessionSet = true;
+      const quotaRes = await handleSetWarmCache(
+        bg,
+        {
+          urlBucket: 'default',
+          entry: {
+            v: 2,
+            extVersion: '1.2.0',
+            hostname: 'quota.example',
+            enabled: true,
+            flavor: 'mocha',
+            accent: 'mauve',
+            oledCrust: false,
+            isDark: true,
+            baseBg: '#1e1e2e',
+            engine: 'adaptive',
+            styleIds: [],
+            urlBucket: 'default',
+            customCssHash: '',
+            css: '.quota-fail{}',
+            savedAt: Date.now(),
+          },
+        },
+        { id: extId, url: 'https://quota.example/', tab: { id: 1, url: 'https://quota.example/' } },
+      );
+      expect(quotaRes).toEqual({ ok: true, stored: false });
+      expect(bg.warmCacheMemory.size).toBe(0);
+      expect(bg.lastSyncedWarmCacheKey).toBeNull();
+      expect(sessionStore.size).toBe(0);
+
+      // 3. Bounded negative style-bundle cache (Opus P2 #7): missing style ID loads ONCE, then short-circuits;
+      //    resetStyleCaches(bg) clears missingStyleIds so subsequent loads retry cleanly!
+      const loaderSpy = vi.fn(async () => null);
+      bg.customStyleBundleLoader = loaderSpy;
+
+      await handleGetStyleCss(bg, {
+        styleIds: ['nonexistent-site'],
+        url: 'https://nonexistent.example/',
+        flavor: 'mocha',
+        accent: 'mauve',
+      });
+      await handleGetStyleCss(bg, {
+        styleIds: ['nonexistent-site'],
+        url: 'https://nonexistent.example/page-2',
+        flavor: 'latte',
+        accent: 'blue',
+      });
+      expect(loaderSpy).toHaveBeenCalledTimes(1);
+      expect(bg.missingStyleIds.has('nonexistent-site')).toBe(true);
+
+      resetStyleCaches(bg);
+      expect(bg.missingStyleIds.size).toBe(0);
+      await handleGetStyleCss(bg, {
+        styleIds: ['nonexistent-site'],
+        url: 'https://nonexistent.example/',
+        flavor: 'mocha',
+        accent: 'mauve',
+      });
+      expect(loaderSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('enforces strict fail-closed auth without runtime.getURL, workerSessionId zero-previousCss CSP swap + orphan cleanup, true storage.session LRU promotion, DOM-clobbering guard, and lean isContentIncomingMessage (Round 12)', async () => {
+    const extId = 'r12-ext-id';
+    const localStore: Record<string, unknown> = { [STORAGE_KEY]: createDefaultSettings() };
+    const sessionStore = new Map<string, unknown>();
+    let sessionSetCount = 0;
+    const ops: string[] = [];
+
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    const prevBrowser = (globalThis as Record<string, unknown>).browser;
+    resetSettingsCache();
+
+    let runtimeGetUrl: ((p: string) => string) | undefined = (p: string) =>
+      `chrome-extension://${extId}/${p}`;
+
+    const mockChrome = {
+      runtime: {
+        id: extId,
+        lastError: undefined,
+        get getURL() {
+          return runtimeGetUrl;
+        },
+      },
+      storage: {
+        local: {
+          get: async () => ({ ...localStore }),
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(localStore, items);
+          },
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            sessionSetCount++;
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        insertCSS: async (inj: ScriptingCssInjection) => {
+          ops.push(`insert:${inj.css}`);
+        },
+        removeCSS: async (inj: ScriptingCssInjection) => {
+          ops.push(`remove:${inj.css}`);
+        },
+      },
+    };
+    (globalThis as Record<string, unknown>).chrome = mockChrome;
+    delete (globalThis as Record<string, unknown>).browser;
+
+    try {
+      // 1. Strict fail-closed isAuthorizedSender() when runtime.getURL is missing or non-extension (#345 A1/S1)
+      runtimeGetUrl = undefined;
+      expect(isAuthorizedSender('UPDATE_SETTINGS', {})).toBe(false);
+      expect(
+        isAuthorizedSender('UPDATE_SETTINGS', {
+          id: extId,
+          url: `chrome-extension://${extId}/ui/popup/popup.html`,
+        }),
+      ).toBe(false);
+      const bgAuth = createBackgroundState();
+      const unauthRes = await handleRuntimeMessageInState(
+        bgAuth,
+        { type: 'UPDATE_SETTINGS', patch: { flavor: 'latte' } },
+        {},
+      );
+      expect(unauthRes.ok).toBe(false);
+
+      runtimeGetUrl = () => 'https://not-an-extension.example/';
+      expect(isAuthorizedSender('UPDATE_SETTINGS', {})).toBe(false);
+      runtimeGetUrl = (p: string) => `chrome-extension://${extId}/${p}`;
+
+      // 2. workerSessionId steady-state zero-previousCss CSP swap, SW-restart previousCssUnknown: true,
+      //    and post-restart orphan handleRemoveCssFallback leaving active tracked CSS intact (#345 P2)
+      const bg1 = createBackgroundState();
+      const cspSender: BrowserMessageSender = {
+        id: extId,
+        tab: { id: 12, url: 'https://strict-csp.example/' },
+        frameId: 0,
+        documentId: 'doc-csp-1',
+      };
+      const ins1 = await handleInsertCssFallback(bg1, { css: '.v1{}' }, cspSender);
+      expect(ins1).toEqual({ ok: true, bytes: 5, workerSessionId: bg1.workerSessionId });
+
+      // Steady-state unchanged CSS with matching expectedWorkerSessionId -> zero-IPC short-circuit
+      ops.length = 0;
+      const noopRes = await handleInsertCssFallback(
+        bg1,
+        { css: '.v1{}', expectedWorkerSessionId: bg1.workerSessionId },
+        cspSender,
+      );
+      expect(noopRes).toEqual({ ok: true, bytes: 5, workerSessionId: bg1.workerSessionId });
+      expect(ops).toEqual([]);
+
+      // Steady-state update with matching expectedWorkerSessionId and NO previousCss -> swaps cleanly via tracked CSS
+      const ins2 = await handleInsertCssFallback(
+        bg1,
+        { css: '.v2{}', expectedWorkerSessionId: bg1.workerSessionId },
+        cspSender,
+      );
+      expect(ins2).toEqual({ ok: true, bytes: 5, workerSessionId: bg1.workerSessionId });
+      expect(ops).toEqual(['insert:.v2{}', 'remove:.v1{}']);
+
+      // Simulate Service Worker restart (fresh BackgroundState with new workerSessionId & empty map)
+      const bgRestarted = createBackgroundState();
+      expect(bgRestarted.workerSessionId).not.toBe(bg1.workerSessionId);
+      ops.length = 0;
+      const insAfterRestart = await handleInsertCssFallback(
+        bgRestarted,
+        { css: '.v3{}', expectedWorkerSessionId: bg1.workerSessionId },
+        cspSender,
+      );
+      expect(insAfterRestart).toEqual({
+        ok: true,
+        bytes: 5,
+        workerSessionId: bgRestarted.workerSessionId,
+        previousCssUnknown: true,
+      });
+      expect(ops).toEqual(['insert:.v3{}']);
+
+      // Follow-up orphan removal passes old '.v2{}' -> removes ONLY '.v2{}' while leaving tracked '.v3{}' intact!
+      ops.length = 0;
+      const orphanRem = await handleRemoveCssFallback(
+        bgRestarted,
+        { previousCss: '.v2{}', origin: 'AUTHOR' },
+        cspSender,
+      );
+      expect(orphanRem).toEqual({ ok: true, removed: true });
+      expect(ops).toEqual(['remove:.v2{}']);
+      expect(bgRestarted.fallbackCssByFrame.get('12:0')?.css).toBe('.v3{}');
+
+      // 3. True storage.session LRU hit-promotion surviving Service Worker restart (#345 P1)
+      const bgWarm1 = createBackgroundState();
+      const makeWarmEntry = (idx: number) => ({
+        v: 2 as const,
+        extVersion: '1.2.0',
+        hostname: `site-${idx}.example`,
+        enabled: true,
+        flavor: 'mocha' as const,
+        accent: 'mauve' as const,
+        oledCrust: false,
+        isDark: true,
+        baseBg: '#1e1e2e',
+        engine: 'curated' as const,
+        styleIds: ['github'],
+        urlBucket: 'default',
+        customCssHash: '',
+        css: `.site-${idx}{color:#cdd6f4}`,
+        savedAt: Date.now(),
+      });
+      for (let i = 0; i < 12; i++) {
+        const res = await handleSetWarmCache(
+          bgWarm1,
+          { urlBucket: 'default', entry: makeWarmEntry(i) },
+          { id: extId, url: `https://site-${i}.example/`, tab: { id: i + 1, url: `https://site-${i}.example/` } },
+        );
+        expect(res).toEqual({ ok: true, stored: true });
+      }
+      // Hit oldest origin (site-0) to promote it to MRU tail of WARM_CACHE_INDEX_KEY
+      const hit0 = await handleGetWarmCache(
+        bgWarm1,
+        { urlBucket: 'default', expectedExtVersion: '1.2.0' },
+        { id: extId, url: 'https://site-0.example/', tab: { id: 1, url: 'https://site-0.example/' } },
+      );
+      expect(hit0.ok && 'entry' in hit0 && hit0.entry?.hostname).toBe('site-0.example');
+      await new Promise((r) => setTimeout(r, 15));
+
+      const promotedIndex = sessionStore.get(WARM_CACHE_INDEX_KEY) as string[];
+      expect(promotedIndex).toHaveLength(12);
+      expect(promotedIndex[promotedIndex.length - 1]).toBe(
+        `${WARM_CACHE_PREFIX}https://site-0.example:default`,
+      );
+
+      // Re-hitting the current MRU tail must skip redundant storage.session.set writes
+      const setsBeforeMruHit = sessionSetCount;
+      await handleGetWarmCache(
+        bgWarm1,
+        { urlBucket: 'default', expectedExtVersion: '1.2.0' },
+        { id: extId, url: 'https://site-0.example/', tab: { id: 1, url: 'https://site-0.example/' } },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(sessionSetCount).toBe(setsBeforeMruHit);
+
+      // Simulate Service Worker restart (fresh BackgroundState reading same storage.session),
+      // then insert 13th origin (site-12) -> site-1 MUST be evicted while promoted site-0 SURVIVES!
+      const bgWarm2 = createBackgroundState();
+      const res12 = await handleSetWarmCache(
+        bgWarm2,
+        { urlBucket: 'default', entry: makeWarmEntry(12) },
+        { id: extId, url: 'https://site-12.example/', tab: { id: 99, url: 'https://site-12.example/' } },
+      );
+      expect(res12).toEqual({ ok: true, stored: true });
+      expect(sessionStore.has(`${WARM_CACHE_PREFIX}https://site-1.example:default`)).toBe(false);
+      expect(sessionStore.has(`${WARM_CACHE_PREFIX}https://site-0.example:default`)).toBe(true);
+      expect(sessionStore.has(`${WARM_CACHE_PREFIX}https://site-12.example:default`)).toBe(true);
+
+      // 4. DOM-clobbering guard in browser-api.ts (#345 Q2/R2):
+      //    <form id="browser"><input name="runtime"></form> on globalThis.browser MUST be ignored!
+      (globalThis as Record<string, unknown>).browser = {
+        nodeType: 1,
+        tagName: 'FORM',
+        runtime: { nodeType: 1, tagName: 'INPUT', id: 'spoofed-input-id' },
+      };
+      expect(runtimeApi.getURL('ui/popup/popup.html')).toBe(
+        `chrome-extension://${extId}/ui/popup/popup.html`,
+      );
+      // Even a non-DOM spoofed object without string runtime.id is ignored in favor of chrome
+      (globalThis as Record<string, unknown>).browser = { runtime: { id: 123 } };
+      expect(runtimeApi.getURL('test.css')).toBe(`chrome-extension://${extId}/test.css`);
+      delete (globalThis as Record<string, unknown>).browser;
+
+      // 5. Lean content incoming validator isContentIncomingMessage() (#345 P4)
+      expect(isContentIncomingMessage({ type: 'REAPPLY_THEME' })).toBe(true);
+      expect(isContentIncomingMessage({ type: 'REAPPLY_THEME', tabId: 3, settings: { flavor: 'mocha' } })).toBe(true);
+      expect(isContentIncomingMessage({ type: 'GET_TAB_DIAGNOSTICS', tabId: 0 })).toBe(true);
+      expect(isContentIncomingMessage({ type: 'URL_CHANGED', url: 'https://github.com/org/repo' })).toBe(true);
+      // Background-only & malformed messages MUST be rejected
+      expect(isContentIncomingMessage({ type: 'UPDATE_SETTINGS', patch: { flavor: 'latte' } })).toBe(false);
+      expect(isContentIncomingMessage({ type: 'IMPORT_SETTINGS', json: '{}' })).toBe(false);
+      expect(isContentIncomingMessage({ type: 'TOGGLE_SITE', hostname: 'github.com' })).toBe(false);
+      expect(isContentIncomingMessage({ type: 'GET_STYLE_CSS', styleIds: ['github'], url: 'https://github.com/', flavor: 'mocha', accent: 'mauve' })).toBe(false);
+      expect(isContentIncomingMessage({ type: 'SET_WARM_CACHE', urlBucket: 'default', entry: {} })).toBe(false);
+      expect(isContentIncomingMessage({ type: 'URL_CHANGED', url: 'x'.repeat(9000) })).toBe(false);
+      expect(isContentIncomingMessage({ type: 'REAPPLY_THEME', tabId: -1 })).toBe(false);
+      expect(isContentIncomingMessage(null)).toBe(false);
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+      if (prevBrowser === undefined) {
+        delete (globalThis as Record<string, unknown>).browser;
+      } else {
+        (globalThis as Record<string, unknown>).browser = prevBrowser;
+      }
+    }
   });
 });

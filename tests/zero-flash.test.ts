@@ -3,14 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  createBackgroundState,
   syncFileIconsContentScript,
   syncPrepaintContentScript,
-} from '../src/background/index';
+} from '../src/background/testing';
+import { handleRuntimeMessageInState } from '../src/background/message-router';
+import {
+  WARM_CACHE_INDEX_KEY,
+  WARM_CACHE_MAX_CSS_BYTES,
+  WARM_CACHE_PREFIX,
+  WARM_CACHE_SETTINGS_KEY,
+} from '../src/background/warm-cache';
 import { AdaptiveHarmonizer } from '../src/content/adaptive';
 import {
-  FAST_CACHE_KEY,
-  FAST_CACHE_MAX_BYTES,
-  FAST_CACHE_TTL_MS,
   buildFastCacheSignature,
   clearFastThemeCache,
   computeAdaptiveCacheFlags,
@@ -18,30 +23,43 @@ import {
   hashCustomCss,
   readFastThemeCache,
   writeFastThemeCache,
+  type FastThemeCacheEntry,
+  type WarmCacheTransport,
 } from '../src/content/fast-cache';
 import {
   ContentThemeController,
+  createContentController,
+} from '../src/content/index';
+import {
   PENDING_FAILSAFE_MS,
   ROOT_ATTR_DISABLED,
   ROOT_ATTR_FLAVOR,
   ROOT_ATTR_PENDING,
   STYLE_ELEMENT_ID,
   StyleInjector,
-  createContentController,
-} from '../src/content/index';
-import { createDefaultSettings, createDefaultSiteRule } from '../src/shared/defaults';
+  createAdaptiveRuntime,
+  mountAdaptiveRuntime,
+} from '../src/content/testing';
+import {
+  WARM_CACHE_MAX_ENTRIES,
+  WARM_CACHE_TTL_MS,
+} from '../src/shared/warm-cache-utils';
+import { getExtensionVersion } from '../src/shared/browser-api';
+import { createDefaultSettings, createDefaultSiteRule, STORAGE_KEY } from '../src/shared/defaults';
 import { getFlavorPalette } from '../src/shared/palette';
 import { ADAPTER_METADATA } from '../src/adapters/metadata';
 import {
   FILE_ICONS_SCRIPT_ID,
   PREPAINT_SCRIPT_ID,
+  computeAdaptiveExcludeMatches,
+  computeFileIconsExcludeMatches,
   computeFileIconsMatchPatterns,
   computePrepaintExcludeMatches,
   computePrepaintMatchPatterns,
   getPrepaintVariants,
   resolvePrepaintCssPath,
 } from '../src/shared/prepaint';
-import { resolveEffectiveConfig } from '../src/shared/storage';
+import { resetSettingsCache, resolveEffectiveConfig } from '../src/shared/storage';
 import type { ExtensionSettings } from '../src/shared/types';
 
 const ROOT = process.cwd();
@@ -53,33 +71,180 @@ function resetDomAndStorage(): void {
   for (const attr of Array.from(document.documentElement.attributes)) {
     document.documentElement.removeAttribute(attr.name);
   }
+  void clearFastThemeCache(undefined, null);
   try {
     window.sessionStorage.clear();
+    window.localStorage.clear();
   } catch {
     // ignore
   }
 }
 
-function createMemoryStorage(): Storage {
-  const map = new Map<string, string>();
+interface BackgroundWarmCacheHarness {
+  readonly bgState: ReturnType<typeof createBackgroundState>;
+  readonly sessionStore: Map<string, unknown>;
+  readonly counts: { reads: number; writes: number; clears: number };
+  makeTransport(pinnedUrl?: string): WarmCacheTransport;
+  updateSettings(patch: Partial<ExtensionSettings>): Promise<ExtensionSettings>;
+  flushQueue(): Promise<void>;
+  cleanup(): void;
+}
+
+/**
+ * Installs a mock MV3 chrome runtime + trusted `storage.session` and returns a
+ * production-parity `WarmCacheTransport` routed strictly through the real
+ * background `handleRuntimeMessageInState` (`GET_WARM_CACHE`, `SET_WARM_CACHE`,
+ * `CLEAR_WARM_CACHE`, and `UPDATE_SETTINGS`).
+ */
+function createBackgroundWarmCacheHarness(
+  initialSettings: ExtensionSettings = createDefaultSettings(),
+): BackgroundWarmCacheHarness {
+  resetSettingsCache();
+  const prevChrome = (globalThis as Record<string, unknown>).chrome;
+  const bgState = createBackgroundState();
+  const sessionStore = new Map<string, unknown>();
+  const localStore: Record<string, unknown> = { [STORAGE_KEY]: initialSettings };
+  const counts = { reads: 0, writes: 0, clears: 0 };
+  const extId = 'zero-flash-bg-ext';
+
+  (globalThis as Record<string, unknown>).chrome = {
+    runtime: {
+      id: extId,
+      getURL: (rel: string) => `chrome-extension://${extId}/${rel}`,
+    },
+    storage: {
+      local: {
+        get: async (key?: string | string[] | null) => {
+          if (!key) return { ...localStore };
+          const list = Array.isArray(key) ? key : [key];
+          const out: Record<string, unknown> = {};
+          for (const k of list) {
+            if (k in localStore) out[k] = localStore[k];
+          }
+          return out;
+        },
+        set: async (items: Record<string, unknown>) => {
+          Object.assign(localStore, items);
+        },
+        remove: async (keys: string | string[]) => {
+          for (const k of Array.isArray(keys) ? keys : [keys]) {
+            delete localStore[k];
+          }
+        },
+      },
+      session: {
+        get: async (keys?: string | string[] | null) => {
+          const out: Record<string, unknown> = {};
+          if (!keys) {
+            for (const [k, v] of sessionStore) out[k] = v;
+          } else {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) {
+              if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+            }
+          }
+          return out;
+        },
+        set: async (items: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(items)) {
+            sessionStore.set(k, v);
+          }
+        },
+        remove: async (keys: string | string[]) => {
+          for (const k of Array.isArray(keys) ? keys : [keys]) {
+            sessionStore.delete(k);
+          }
+        },
+      },
+      onChanged: { addListener: () => {}, removeListener: () => {} },
+    },
+    tabs: {
+      query: async () => [],
+      sendMessage: async () => ({ ok: true }),
+    },
+    action: {
+      setBadgeText: async () => {},
+      setTitle: async () => {},
+      setBadgeBackgroundColor: async () => {},
+      setBadgeTextColor: async () => {},
+    },
+    scripting: {
+      getRegisteredContentScripts: async () => [],
+      registerContentScripts: async () => {},
+      updateContentScripts: async () => {},
+      unregisterContentScripts: async () => {},
+    },
+  };
+
+  let lastUrl = 'https://example.com/';
+
   return {
-    get length() {
-      return map.size;
+    bgState,
+    sessionStore,
+    counts,
+    makeTransport(pinnedUrl?: string): WarmCacheTransport {
+      return {
+        async read({ url, urlBucket, expectedExtVersion }) {
+          counts.reads++;
+          const senderUrl = pinnedUrl ?? url;
+          lastUrl = senderUrl;
+          const res = await handleRuntimeMessageInState(
+            bgState,
+            {
+              type: 'GET_WARM_CACHE',
+              urlBucket,
+              ...(expectedExtVersion !== undefined ? { expectedExtVersion } : {}),
+            },
+            { id: extId, url: senderUrl, tab: { id: 1, url: senderUrl } },
+          );
+          return res.ok && 'entry' in res ? res.entry : null;
+        },
+        async write({ url, urlBucket, entry }) {
+          counts.writes++;
+          const senderUrl = pinnedUrl ?? url;
+          lastUrl = senderUrl;
+          const res = await handleRuntimeMessageInState(
+            bgState,
+            { type: 'SET_WARM_CACHE', urlBucket, entry },
+            { id: extId, url: senderUrl, tab: { id: 1, url: senderUrl } },
+          );
+          return res.ok && 'stored' in res && res.stored;
+        },
+        async clear(urlBucket?: string) {
+          counts.clears++;
+          const senderUrl = pinnedUrl ?? lastUrl;
+          await handleRuntimeMessageInState(
+            bgState,
+            urlBucket !== undefined
+              ? { type: 'CLEAR_WARM_CACHE', urlBucket }
+              : { type: 'CLEAR_WARM_CACHE' },
+            { id: extId, url: senderUrl, tab: { id: 1, url: senderUrl } },
+          );
+        },
+      };
     },
-    clear() {
-      map.clear();
+    async updateSettings(patch: Partial<ExtensionSettings>): Promise<ExtensionSettings> {
+      const res = await handleRuntimeMessageInState(
+        bgState,
+        { type: 'UPDATE_SETTINGS', patch },
+        { id: extId, url: `chrome-extension://${extId}/ui/options/options.html` },
+      );
+      if (!res.ok || !('settings' in res)) {
+        throw new Error(`UPDATE_SETTINGS failed: ${JSON.stringify(res)}`);
+      }
+      await bgState.warmCacheQueue.idle();
+      return res.settings;
     },
-    getItem(key: string) {
-      return map.has(key) ? map.get(key)! : null;
+    async flushQueue(): Promise<void> {
+      await bgState.warmCacheQueue.idle();
     },
-    key(index: number) {
-      return Array.from(map.keys())[index] ?? null;
-    },
-    removeItem(key: string) {
-      map.delete(key);
-    },
-    setItem(key: string, value: string) {
-      map.set(key, String(value));
+    cleanup(): void {
+      resetSettingsCache();
+      if (prevChrome === undefined) {
+        delete (globalThis as Record<string, unknown>).chrome;
+      } else {
+        (globalThis as Record<string, unknown>).chrome = prevChrome;
+      }
     },
   };
 }
@@ -103,7 +268,7 @@ describe('MV3 Pre-Paint CSS & Dynamic Content Script Registration (#70)', () => 
     expect(paths.has('prepaint/auto-latte-mocha-oled.css')).toBe(true);
 
     for (const v of variants) {
-      expect(v.css).toContain(':root:not([data-ctp-disabled="1"])');
+      expect(v.css).toContain(':root:not([data-ctp-disabled="1"]):not([data-ctp-flavor])');
       expect(v.css).toContain(
         'html[data-ctp-pending="1"]:not([data-ctp-disabled="1"]) body{opacity:0!important;',
       );
@@ -352,6 +517,52 @@ describe('MV3 Pre-Paint CSS & Dynamic Content Script Registration (#70)', () => 
     expect(scoped).toContain('*://github.com/*');
     expect(scoped).toContain('*://custom-app.internal/*');
     expect(scoped).not.toContain('*://youtube.com/*');
+
+    // Localhost-only regexp adapters (syncthing, invokeai) emit localhost/127.0.0.1 — NEVER marketing/docs domains (Round 7 P2 #4)
+    expect(scoped).toContain('*://localhost/*');
+    expect(scoped).toContain('*://127.0.0.1/*');
+    expect(scoped).not.toContain('*://syncthing.net/*');
+    expect(scoped).not.toContain('*://invoke-ai.github.io/*');
+
+    // Isolate syncthing + invokeai only -> emits localhost/127.0.0.1 and zero marketing domains
+    const localOnlyPatterns = computePrepaintMatchPatterns(
+      {
+        ...defaults,
+        adaptiveFallback: false,
+        disabledAdapters: ADAPTER_METADATA.map((m) => m.id).filter(
+          (id) => id !== 'syncthing' && id !== 'invokeai',
+        ),
+      },
+      ADAPTER_METADATA,
+    );
+    expect(localOnlyPatterns).toContain('*://localhost/*');
+    expect(localOnlyPatterns).toContain('*://127.0.0.1/*');
+    expect(localOnlyPatterns).not.toContain('*://syncthing.net/*');
+    expect(localOnlyPatterns).not.toContain('*://invoke-ai.github.io/*');
+
+    // Google regexp adapter emits subdomain-scoped patterns ONLY — NEVER blanket *://*.google.com/*
+    // so non-curated Google apps (docs/sheets/maps/calendar) get instant document_start ctp-adaptive
+    // and zero unwanted prepaint when adaptiveFallback=false (Round 11 Neon P2 #5)!
+    for (const pattern of [
+      '*://google.com/*',
+      '*://www.google.com/*',
+      '*://images.google.com/*',
+      '*://ogs.google.com/*',
+    ]) {
+      expect(scoped, `prepaint pattern ${pattern}`).toContain(pattern);
+    }
+    expect(scoped).not.toContain('*://*.google.com/*');
+
+    const adaptiveExcludes = computeAdaptiveExcludeMatches(defaults, ADAPTER_METADATA);
+    for (const pattern of [
+      '*://google.com/*',
+      '*://www.google.com/*',
+      '*://images.google.com/*',
+      '*://ogs.google.com/*',
+    ]) {
+      expect(adaptiveExcludes, `adaptive exclude ${pattern}`).toContain(pattern);
+    }
+    expect(adaptiveExcludes).not.toContain('*://*.google.com/*');
   });
 });
 
@@ -365,13 +576,31 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
     vi.useRealTimers();
   });
 
-  it('buckets multi-section URLs, enforces 450 KB cap & 7-day TTL, and falls back from sessionStorage to localStorage', () => {
+  it('buckets multi-section & anchored path-scoped URLs, enforces 450 KB oversize eviction, 7-day TTL index pruning, 12-entry LRU, and 0 host storage bytes via real background IPC', async () => {
+    // Canonical 450 KiB warm-cache byte cap shared identically across content & background (Round 6 P2-3)
+    expect(WARM_CACHE_MAX_CSS_BYTES).toBe(450 * 1024);
+
     expect(computeUrlBucket('https://www.youtube.com/watch?v=123')).toBe('default');
     expect(computeUrlBucket('https://www.youtube.com/embed/123')).toBe('embed');
     expect(computeUrlBucket('https://www.youtube.com/live_chat?v=123')).toBe('live_chat');
     expect(computeUrlBucket('https://www.youtube.com/shorts/abc')).toBe('shorts');
     expect(computeUrlBucket('https://www.google.com/maps/@0,0')).toBe('maps');
     expect(computeUrlBucket('https://docs.google.com/document/d/1')).toBe('workspace');
+    // Anchored @-moz-document regexp(...) prevents path suffix & query collisions (Round 3 P1 #3)
+    expect(computeUrlBucket('https://rentry.co/abc/raw')).not.toBe(
+      computeUrlBucket('https://rentry.co/abc/raw-extra'),
+    );
+    expect(computeUrlBucket('https://rentry.co/abc/raw')).not.toBe(
+      computeUrlBucket('https://rentry.co/abc/raw?foo=1'),
+    );
+    expect(
+      computeUrlBucket('https://crowdin.com/profile?ref=https://crowdin.com/translate/1'),
+    ).toBe(computeUrlBucket('https://crowdin.com/profile'));
+    expect(
+      computeUrlBucket('https://crowdin.com/profile?ref=https://crowdin.com/translate/1'),
+    ).not.toBe(computeUrlBucket('https://crowdin.com/translate/1'));
+    // Escaped-scheme normalization avoids classifying domain-wide pinterest rules as path buckets (Round 3 P2 #8)
+    expect(computeUrlBucket('https://www.pinterest.com/pin/12345/')).toBe('default');
     expect(hashCustomCss('body{color:red}')).not.toBe(hashCustomCss('body{color:blue}'));
     expect(
       buildFastCacheSignature({
@@ -386,251 +615,692 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
       }),
     ).toBe('1|mocha|mauve|0|curated|youtube|default|');
 
-    const mockWin = {
-      sessionStorage: createMemoryStorage(),
-      localStorage: createMemoryStorage(),
-    } as unknown as Window;
-
-    const now = Date.now();
-    const ok = writeFastThemeCache(mockWin, {
-      v: 1,
-      hostname: 'youtube.com',
-      enabled: true,
-      flavor: 'mocha',
-      accent: 'mauve',
-      oledCrust: false,
-      isDark: true,
-      baseBg: '#1e1e2e',
-      engine: 'curated',
-      styleIds: ['youtube'],
-      urlBucket: 'default',
-      customCssHash: '',
-      css: '.yt-mocha{background:#1e1e2e}',
-      savedAt: now,
-    });
-    expect(ok).toBe(true);
-
-    // Clear sessionStorage -> localStorage fallback still serves the entry
-    mockWin.sessionStorage.removeItem(FAST_CACHE_KEY);
-    const fromLocal = readFastThemeCache(
-      mockWin,
-      'https://www.youtube.com/watch?v=abc',
-      'youtube.com',
-      now + 1000,
-    );
-    expect(fromLocal?.css).toBe('.yt-mocha{background:#1e1e2e}');
-
-    // Section bucket mismatch returns null (e.g. /embed/ won't reuse default watch CSS)
-    expect(
-      readFastThemeCache(mockWin, 'https://www.youtube.com/embed/abc', 'youtube.com', now + 1000),
-    ).toBeNull();
-
-    // Expired > 7 days returns null
-    expect(
-      readFastThemeCache(
-        mockWin,
+    const harness = createBackgroundWarmCacheHarness();
+    try {
+      const transport = harness.makeTransport();
+      const now = Date.now();
+      const ok = await writeFastThemeCache(
         'https://www.youtube.com/watch?v=abc',
-        'youtube.com',
-        now + FAST_CACHE_TTL_MS + 1,
-      ),
-    ).toBeNull();
+        {
+          v: 2,
+          hostname: 'youtube.com',
+          enabled: true,
+          flavor: 'mocha',
+          accent: 'mauve',
+          oledCrust: false,
+          isDark: true,
+          baseBg: '#1e1e2e',
+          engine: 'curated',
+          styleIds: ['youtube'],
+          urlBucket: 'default',
+          customCssHash: '',
+          css: '.yt-mocha{background:#1e1e2e}',
+          savedAt: now,
+        },
+        transport,
+      );
+      expect(ok).toBe(true);
+      // Trusted background storage.session holds the entry; host storage stays 100% empty!
+      expect(window.localStorage?.length ?? 0).toBe(0);
+      expect(window.sessionStorage?.length ?? 0).toBe(0);
 
-    // Oversized > 450_000 B CSS is skipped cleanly without throwing
-    const huge = writeFastThemeCache(mockWin, {
-      v: 1,
-      hostname: 'youtube.com',
-      enabled: true,
-      flavor: 'mocha',
-      accent: 'mauve',
-      oledCrust: false,
-      isDark: true,
-      baseBg: '#1e1e2e',
-      engine: 'curated',
-      styleIds: ['youtube'],
-      urlBucket: 'default',
-      customCssHash: '',
-      css: 'a'.repeat(FAST_CACHE_MAX_BYTES + 10),
-      savedAt: now,
-    });
-    expect(huge).toBe(false);
-    expect(mockWin.sessionStorage.getItem(FAST_CACHE_KEY)).toBeNull();
-    clearFastThemeCache(mockWin);
+      const fromBg = await readFastThemeCache('https://www.youtube.com/watch?v=abc', {
+        hostname: 'youtube.com',
+        now: now + 1000,
+        transport,
+      });
+      expect(fromBg?.css).toBe('.yt-mocha{background:#1e1e2e}');
+
+      // Section bucket mismatch returns null (e.g. /embed/ won't reuse default watch CSS)
+      expect(
+        await readFastThemeCache('https://www.youtube.com/embed/abc', {
+          hostname: 'youtube.com',
+          now: now + 1000,
+          transport,
+        }),
+      ).toBeNull();
+
+      // Dynamic path bucketing separates path-scoped upstream matcher rules cleanly
+      expect(computeUrlBucket('https://crowdin.com/translate/project/1')).not.toBe(
+        computeUrlBucket('https://crowdin.com/profile'),
+      );
+      expect(computeUrlBucket('https://go.dev/tour/welcome/1')).not.toBe(
+        computeUrlBucket('https://go.dev/doc/'),
+      );
+
+      // Oversized > 450_000 B CSS triggers CLEAR_WARM_CACHE and evicts the prior stale entry!
+      const clearsBefore = harness.counts.clears;
+      const huge = await writeFastThemeCache(
+        'https://www.youtube.com/watch?v=abc',
+        {
+          v: 2,
+          hostname: 'youtube.com',
+          enabled: true,
+          flavor: 'mocha',
+          accent: 'mauve',
+          oledCrust: false,
+          isDark: true,
+          baseBg: '#1e1e2e',
+          engine: 'curated',
+          styleIds: ['youtube'],
+          urlBucket: 'default',
+          customCssHash: '',
+          css: 'a'.repeat(WARM_CACHE_MAX_CSS_BYTES + 10),
+          savedAt: now,
+        },
+        transport,
+      );
+      expect(huge).toBe(false);
+      expect(harness.counts.clears).toBe(clearsBefore + 1);
+      await harness.flushQueue();
+      expect(
+        await readFastThemeCache('https://www.youtube.com/watch?v=abc', {
+          hostname: 'youtube.com',
+          now: now + 1000,
+          transport,
+        }),
+      ).toBeNull();
+
+      // Expired > 7 days returns null AND prunes the expired key from WARM_CACHE_INDEX_KEY (zero ghost LRU slots!)
+      const expKey = `${WARM_CACHE_PREFIX}https://expired.example:default`;
+      await writeFastThemeCache(
+        'https://expired.example/',
+        {
+          v: 2,
+          hostname: 'expired.example',
+          enabled: true,
+          flavor: 'mocha',
+          accent: 'mauve',
+          oledCrust: false,
+          isDark: true,
+          baseBg: '#1e1e2e',
+          engine: 'adaptive',
+          styleIds: [],
+          urlBucket: 'default',
+          customCssHash: '',
+          css: '.exp{}',
+          savedAt: now,
+        },
+        transport,
+      );
+      expect(harness.sessionStore.get(WARM_CACHE_INDEX_KEY)).toContain(expKey);
+      const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(now + WARM_CACHE_TTL_MS + 5_000);
+      try {
+        expect(
+          await readFastThemeCache('https://expired.example/', {
+            hostname: 'expired.example',
+            transport,
+          }),
+        ).toBeNull();
+        await harness.flushQueue();
+        expect(harness.sessionStore.has(expKey)).toBe(false);
+        expect(harness.sessionStore.get(WARM_CACHE_INDEX_KEY)).not.toContain(expKey);
+      } finally {
+        dateNowSpy.mockRestore();
+      }
+
+      // Strict 12-entry LRU eviction in trusted background storage.session
+      for (let i = 0; i < WARM_CACHE_MAX_ENTRIES + 3; i++) {
+        await writeFastThemeCache(
+          `https://lru-${i}.example/`,
+          {
+            v: 2,
+            hostname: `lru-${i}.example`,
+            enabled: true,
+            flavor: 'mocha',
+            accent: 'mauve',
+            oledCrust: false,
+            isDark: true,
+            baseBg: '#1e1e2e',
+            engine: 'adaptive',
+            styleIds: [],
+            urlBucket: 'default',
+            customCssHash: '',
+            css: `.lru-${i}{}`,
+            savedAt: now + i,
+          },
+          transport,
+        );
+      }
+      const index = harness.sessionStore.get(WARM_CACHE_INDEX_KEY) as string[];
+      expect(index).toHaveLength(WARM_CACHE_MAX_ENTRIES);
+      expect(
+        await readFastThemeCache('https://lru-0.example/', {
+          hostname: 'lru-0.example',
+          now: now + 100,
+          transport,
+        }),
+      ).toBeNull();
+      expect(
+        await readFastThemeCache(`https://lru-${WARM_CACHE_MAX_ENTRIES + 2}.example/`, {
+          hostname: `lru-${WARM_CACHE_MAX_ENTRIES + 2}.example`,
+          now: now + 100,
+          transport,
+        }),
+      ).not.toBeNull();
+      await clearFastThemeCache(undefined, transport);
+    } finally {
+      harness.cleanup();
+    }
   });
 
-  it('mounts FULL CSS synchronously inside start() BEFORE loadSettings() resolves (0 ticks) and makes 0 GET_STYLE_CSS IPC calls on warm hit', async () => {
+  it('mounts FULL CSS via production GET_WARM_CACHE transport BEFORE loadSettings() resolves and makes 0 GET_STYLE_CSS IPC calls on warm hit', async () => {
     const settings: ExtensionSettings = {
       ...createDefaultSettings(),
       flavor: 'mocha',
       accent: 'mauve',
+      customScrollbars: false,
+      customSelection: false,
     };
-    const fullCss = 'html[dark]{--yt-sys-color-baseline--base-background:#1e1e2e !important;}';
+    const harness = createBackgroundWarmCacheHarness(settings);
+    try {
+      const fullCss = 'html[dark]{--yt-sys-color-baseline--base-background:#1e1e2e !important;}';
 
-    // Page A (cold visit): fetches CSS and populates fast-cache
-    const fetchPageA = vi.fn(async () => ({
-      ok: true as const,
-      css: fullCss,
-      renderMs: 0.9,
-      bytes: fullCss.length,
-    }));
-    const ctrlA = createContentController({
+      // Page A (cold visit): fetches CSS and persists via SET_WARM_CACHE (0 host storage writes)
+      const fetchPageA = vi.fn(async () => ({
+        ok: true as const,
+        css: fullCss,
+        renderMs: 0.9,
+        bytes: fullCss.length,
+      }));
+      const ctrlA = createContentController({
+        doc: document,
+        win: window,
+        url: 'https://www.youtube.com/',
+        isTopFrame: true,
+        loadSettingsFn: async () => settings,
+        fetchStyleCssFn: fetchPageA,
+        warmCacheTransport: harness.makeTransport('https://www.youtube.com/'),
+        disableObservers: true,
+        disableOrderGuard: true,
+      });
+      await ctrlA.start();
+      await ctrlA.flushPendingApply();
+      await new Promise((r) => setTimeout(r, 15));
+      await harness.flushQueue();
+      expect(fetchPageA).toHaveBeenCalledTimes(1);
+      expect(document.documentElement.hasAttribute(ROOT_ATTR_PENDING)).toBe(false);
+      expect(window.localStorage?.length ?? 0).toBe(0);
+      expect(window.sessionStorage?.length ?? 0).toBe(0);
+      ctrlA.destroy();
+
+      // Reset DOM (simulating full page navigation to Page B on same origin with persisted background storage.session)
+      document.documentElement.innerHTML = '<head></head><body></body>';
+      for (const attr of Array.from(document.documentElement.attributes)) {
+        document.documentElement.removeAttribute(attr.name);
+      }
+
+      // Page B: hold loadSettings() open to PROVE GET_WARM_CACHE primes BEFORE loadSettings resolves!
+      let resolveSettings!: (s: ExtensionSettings) => void;
+      const settingsDeferred = new Promise<ExtensionSettings>((resolve) => {
+        resolveSettings = resolve;
+      });
+      const fetchPageB = vi.fn(async () => ({
+        ok: true as const,
+        css: '.should-not-be-called{}',
+        renderMs: 0.1,
+        bytes: 23,
+      }));
+
+      const ctrlB: ContentThemeController = createContentController({
+        doc: document,
+        win: window,
+        url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+        isTopFrame: true,
+        loadSettingsFn: () => settingsDeferred,
+        fetchStyleCssFn: fetchPageB,
+        warmCacheTransport: harness.makeTransport('https://www.youtube.com/watch?v=aqz-KE-bpKQ'),
+        disableObservers: true,
+        disableOrderGuard: true,
+      });
+
+      const startPromise = ctrlB.start();
+      // Flush GET_WARM_CACHE microtasks while loadSettings() is STILL pending
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe(fullCss);
+      expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('mocha');
+      expect(document.documentElement.hasAttribute(ROOT_ATTR_PENDING)).toBe(false);
+
+      // Now resolve loadSettings() with matching settings -> MUST skip GET_STYLE_CSS completely!
+      resolveSettings(settings);
+      await startPromise;
+      await ctrlB.flushPendingApply();
+
+      expect(fetchPageB).not.toHaveBeenCalled();
+      expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe(fullCss);
+      ctrlB.destroy();
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('purges background warm cache on flavor change (Mocha -> Latte) with zero stale flash', async () => {
+    const base: ExtensionSettings = {
+      ...createDefaultSettings(),
+      customScrollbars: false,
+      customSelection: false,
+    };
+    const harness = createBackgroundWarmCacheHarness(base);
+    try {
+      const transport = harness.makeTransport();
+      const mochaCss = '.gh-mocha{background:#1e1e2e}';
+      const latteCss = '.gh-latte{background:#eff1f5}';
+      const ghUrl = 'https://github.com/catppuccin/userstyle';
+
+      await writeFastThemeCache(
+        ghUrl,
+        {
+          v: 2,
+          hostname: 'github.com',
+          enabled: true,
+          flavor: 'mocha',
+          accent: 'mauve',
+          oledCrust: false,
+          isDark: true,
+          baseBg: '#1e1e2e',
+          engine: 'curated',
+          styleIds: ['github'],
+          urlBucket: computeUrlBucket(ghUrl),
+          customCssHash: '',
+          css: mochaCss,
+          savedAt: Date.now(),
+        },
+        transport,
+      );
+      expect(harness.bgState.warmCacheMemory.size).toBe(1);
+      expect(
+        Array.from(harness.sessionStore.keys()).some((k) => k.startsWith(WARM_CACHE_PREFIX)),
+      ).toBe(true);
+
+      // Switching flavor (Mocha -> Latte) purges BOTH warmCacheMemory AND all cached entries/index in storage.session
+      const latteSettings = await harness.updateSettings({ flavor: 'latte', accent: 'blue' });
+      expect(latteSettings.flavor).toBe('latte');
+      expect(harness.bgState.warmCacheMemory.size).toBe(0);
+      expect(
+        Array.from(harness.sessionStore.keys()).filter(
+          (k) => k.startsWith(WARM_CACHE_PREFIX) && k !== WARM_CACHE_SETTINGS_KEY,
+        ),
+      ).toEqual([]);
+      expect(harness.sessionStore.has(WARM_CACHE_SETTINGS_KEY)).toBe(true);
+
+      // Next navigation to GitHub under Latte gets a clean cache miss (ZERO stale Mocha flash)
+      const fetchSpy = vi.fn(async () => ({
+        ok: true as const,
+        css: latteCss,
+        renderMs: 0.5,
+        bytes: latteCss.length,
+      }));
+      const ctrl = createContentController({
+        doc: document,
+        win: window,
+        url: ghUrl,
+        isTopFrame: true,
+        loadSettingsFn: async () => latteSettings,
+        fetchStyleCssFn: fetchSpy,
+        warmCacheTransport: harness.makeTransport(ghUrl),
+        disableObservers: true,
+        disableOrderGuard: true,
+      });
+
+      await ctrl.start();
+      await ctrl.flushPendingApply();
+      await new Promise((r) => setTimeout(r, 15));
+      await harness.flushQueue();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe(latteCss);
+      expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('latte');
+      expect((await readFastThemeCache(ghUrl, { transport }))?.flavor).toBe('latte');
+      ctrl.destroy();
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('inherits origin :default disabled warm-cache marker across non-default path buckets before loadSettings resolves', async () => {
+    const base: ExtensionSettings = {
+      ...createDefaultSettings(),
+      customScrollbars: false,
+      customSelection: false,
+    };
+    const harness = createBackgroundWarmCacheHarness(base);
+    try {
+      const transport = harness.makeTransport();
+      const ytWatchUrl = 'https://www.youtube.com/watch?v=1';
+      const ytShortsUrl = 'https://www.youtube.com/shorts/abc';
+      expect(computeUrlBucket(ytShortsUrl)).toBe('shorts');
+
+      const ytDisabledSettings = await harness.updateSettings({
+        siteRules: {
+          'youtube.com': createDefaultSiteRule('youtube.com', { enabled: false }),
+        },
+      });
+      expect(ytDisabledSettings.siteRules['youtube.com']?.enabled).toBe(false);
+
+      await writeFastThemeCache(
+        ytWatchUrl,
+        {
+          v: 2,
+          extVersion: getExtensionVersion(),
+          hostname: 'www.youtube.com',
+          enabled: false,
+          flavor: 'mocha',
+          accent: 'mauve',
+          oledCrust: false,
+          isDark: true,
+          baseBg: '#1e1e2e',
+          engine: 'off',
+          styleIds: [],
+          urlBucket: 'default',
+          customCssHash: '',
+          css: '',
+          savedAt: Date.now(),
+        },
+        transport,
+      );
+      const disabledFallback = await readFastThemeCache(ytShortsUrl, {
+        hostname: 'www.youtube.com',
+        expectedExtVersion: getExtensionVersion(),
+        transport,
+      });
+      expect(disabledFallback?.enabled).toBe(false);
+      expect(disabledFallback?.css).toBe('');
+
+      // Next navigation on disabled /shorts/ path stamps data-ctp-disabled="1" BEFORE loadSettings resolves
+      let resolveLater!: (s: ExtensionSettings) => void;
+      const disabledCtrl = createContentController({
+        doc: document,
+        win: window,
+        url: ytShortsUrl,
+        isTopFrame: true,
+        loadSettingsFn: () => new Promise((r) => { resolveLater = r; }),
+        warmCacheTransport: harness.makeTransport(ytShortsUrl),
+        disableObservers: true,
+        disableOrderGuard: true,
+      });
+      const nextStart = disabledCtrl.start();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(document.documentElement.getAttribute(ROOT_ATTR_DISABLED)).toBe('1');
+      expect(document.getElementById(STYLE_ELEMENT_ID)).toBeNull();
+      resolveLater(ytDisabledSettings);
+      await nextStart;
+      disabledCtrl.destroy();
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('normalizes disabled curated navigations to a single :default warm-cache key with 0 duplicate LRU entries', async () => {
+    const base: ExtensionSettings = {
+      ...createDefaultSettings(),
+      customScrollbars: false,
+      customSelection: false,
+    };
+    const harness = createBackgroundWarmCacheHarness(base);
+    try {
+      const disabledSettings = await harness.updateSettings({
+        siteRules: {
+          'youtube.com': createDefaultSiteRule('youtube.com', { enabled: false }),
+          'github.com': createDefaultSiteRule('github.com', { enabled: false }),
+        },
+      });
+      const ytSessionKeys = () =>
+        Array.from(harness.sessionStore.keys()).filter((k) =>
+          k.startsWith(`${WARM_CACHE_PREFIX}https://www.youtube.com:`),
+        );
+      const ghSessionKeys = () =>
+        Array.from(harness.sessionStore.keys()).filter((k) =>
+          k.startsWith(`${WARM_CACHE_PREFIX}https://github.com:`),
+        );
+      const resetDoc = () => {
+        document.documentElement.innerHTML = '<head></head><body></body>';
+        for (const attr of Array.from(document.documentElement.attributes)) {
+          document.documentElement.removeAttribute(attr.name);
+        }
+      };
+
+      // Disabled YouTube /shorts/abc writes ONLY ':default' (never ':shorts')
+      resetDoc();
+      const ytShortsCtrl = createContentController({
+        doc: document,
+        win: window,
+        url: 'https://www.youtube.com/shorts/abc',
+        isTopFrame: true,
+        loadSettingsFn: async () => disabledSettings,
+        warmCacheTransport: harness.makeTransport('https://www.youtube.com/shorts/abc'),
+        disableObservers: true,
+        disableOrderGuard: true,
+      });
+      await ytShortsCtrl.start();
+      await new Promise((r) => setTimeout(r, 15));
+      await harness.flushQueue();
+      expect(document.documentElement.getAttribute(ROOT_ATTR_DISABLED)).toBe('1');
+      expect(ytSessionKeys()).toEqual([`${WARM_CACHE_PREFIX}https://www.youtube.com:default`]);
+      ytShortsCtrl.destroy();
+
+      // Navigating to / and /shorts/xyz hits ':default' with 0 duplicate writes
+      for (const nextYtUrl of ['https://www.youtube.com/', 'https://www.youtube.com/shorts/xyz']) {
+        resetDoc();
+        const writesBefore = harness.counts.writes;
+        const navCtrl = createContentController({
+          doc: document,
+          win: window,
+          url: nextYtUrl,
+          isTopFrame: true,
+          loadSettingsFn: async () => {
+            await new Promise((r) => setTimeout(r, 5));
+            return disabledSettings;
+          },
+          warmCacheTransport: harness.makeTransport(nextYtUrl),
+          disableObservers: true,
+          disableOrderGuard: true,
+        });
+        await navCtrl.start();
+        await new Promise((r) => setTimeout(r, 15));
+        await harness.flushQueue();
+        expect(document.documentElement.getAttribute(ROOT_ATTR_DISABLED)).toBe('1');
+        expect(harness.counts.writes).toBe(writesBefore);
+        expect(ytSessionKeys()).toEqual([`${WARM_CACHE_PREFIX}https://www.youtube.com:default`]);
+        navCtrl.destroy();
+      }
+
+      // Disabled GitHub repo URL writes ONLY ':default' and revisiting another path writes 0 duplicates
+      resetDoc();
+      const ghCtrl1 = createContentController({
+        doc: document,
+        win: window,
+        url: 'https://github.com/catppuccin/userstyles',
+        isTopFrame: true,
+        loadSettingsFn: async () => disabledSettings,
+        warmCacheTransport: harness.makeTransport('https://github.com/catppuccin/userstyles'),
+        disableObservers: true,
+        disableOrderGuard: true,
+      });
+      await ghCtrl1.start();
+      await new Promise((r) => setTimeout(r, 15));
+      await harness.flushQueue();
+      expect(ghSessionKeys()).toEqual([`${WARM_CACHE_PREFIX}https://github.com:default`]);
+      ghCtrl1.destroy();
+
+      resetDoc();
+      const ghWritesBefore = harness.counts.writes;
+      const ghCtrl2 = createContentController({
+        doc: document,
+        win: window,
+        url: 'https://github.com/catppuccin/userstyles/pulls',
+        isTopFrame: true,
+        loadSettingsFn: async () => {
+          await new Promise((r) => setTimeout(r, 5));
+          return disabledSettings;
+        },
+        warmCacheTransport: harness.makeTransport('https://github.com/catppuccin/userstyles/pulls'),
+        disableObservers: true,
+        disableOrderGuard: true,
+      });
+      await ghCtrl2.start();
+      await new Promise((r) => setTimeout(r, 15));
+      await harness.flushQueue();
+      expect(harness.counts.writes).toBe(ghWritesBefore);
+      expect(ghSessionKeys()).toEqual([`${WARM_CACHE_PREFIX}https://github.com:default`]);
+      ghCtrl2.destroy();
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('never blocks disabled or adaptive cold loads on a stalled warm-cache SW transport', async () => {
+    const base: ExtensionSettings = {
+      ...createDefaultSettings(),
+      customScrollbars: false,
+      customSelection: false,
+    };
+    const stalledTransport: WarmCacheTransport = {
+      read: () => new Promise(() => { /* intentionally never resolves */ }),
+      write: async () => true,
+      clear: async () => {},
+    };
+
+    // Disabled site completes start() immediately despite stalled warm-cache transport
+    const stalledDisabledCtrl = createContentController({
       doc: document,
       win: window,
-      url: 'https://www.youtube.com/',
+      url: 'https://disabled-cold.example/',
       isTopFrame: true,
-      loadSettingsFn: async () => settings,
-      fetchStyleCssFn: fetchPageA,
+      loadSettingsFn: async () => ({
+        ...base,
+        siteRules: {
+          'disabled-cold.example': createDefaultSiteRule('disabled-cold.example', {
+            enabled: false,
+          }),
+        },
+      }),
+      warmCacheTransport: stalledTransport,
       disableObservers: true,
       disableOrderGuard: true,
     });
-    await ctrlA.start();
-    await ctrlA.flushPendingApply();
-    expect(fetchPageA).toHaveBeenCalledTimes(1);
-    expect(document.documentElement.hasAttribute(ROOT_ATTR_PENDING)).toBe(false);
-    ctrlA.destroy();
+    const disabledResult = await Promise.race([
+      stalledDisabledCtrl.start().then(() => 'completed'),
+      new Promise<string>((r) => setTimeout(() => r('timed-out'), 80)),
+    ]);
+    expect(disabledResult).toBe('completed');
+    expect(document.documentElement.getAttribute(ROOT_ATTR_DISABLED)).toBe('1');
+    stalledDisabledCtrl.destroy();
 
-    // Reset DOM (simulating full page navigation to Page B on same origin, preserving sessionStorage/localStorage!)
+    // Adaptive-only site completes start() immediately despite stalled warm-cache transport
     document.documentElement.innerHTML = '<head></head><body></body>';
     for (const attr of Array.from(document.documentElement.attributes)) {
       document.documentElement.removeAttribute(attr.name);
     }
-
-    // Page B: hold loadSettings() open on a deferred Promise to PROVE synchronous mount happens BEFORE any await!
-    let resolveSettings!: (s: ExtensionSettings) => void;
-    const settingsDeferred = new Promise<ExtensionSettings>((resolve) => {
-      resolveSettings = resolve;
-    });
-    const fetchPageB = vi.fn(async () => ({
-      ok: true as const,
-      css: '.should-not-be-called{}',
-      renderMs: 0.1,
-      bytes: 23,
-    }));
-
-    const ctrlB: ContentThemeController = createContentController({
+    const stalledAdaptiveCtrl = createContentController({
       doc: document,
       win: window,
-      url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+      url: 'https://adaptive-cold.example/',
       isTopFrame: true,
-      loadSettingsFn: () => settingsDeferred,
-      fetchStyleCssFn: fetchPageB,
+      loadSettingsFn: async () => base,
+      adaptiveRuntime: createAdaptiveRuntime(),
+      warmCacheTransport: stalledTransport,
       disableObservers: true,
       disableOrderGuard: true,
     });
-
-    const startPromise = ctrlB.start();
-
-    // SYNCHRONOUS CHECK (0 async ticks, loadSettings STILL pending!):
-    expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe(fullCss);
+    const adaptiveResult = await Promise.race([
+      stalledAdaptiveCtrl.start().then(() => 'completed'),
+      new Promise<string>((r) => setTimeout(() => r('timed-out'), 80)),
+    ]);
+    expect(adaptiveResult).toBe('completed');
     expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('mocha');
-    expect(document.documentElement.hasAttribute(ROOT_ATTR_PENDING)).toBe(false);
-
-    // Now resolve loadSettings() with matching settings -> MUST skip GET_STYLE_CSS completely!
-    resolveSettings(settings);
-    await startPromise;
-    await ctrlB.flushPendingApply();
-
-    expect(fetchPageB).not.toHaveBeenCalled();
-    expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe(fullCss);
-    ctrlB.destroy();
+    expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBeTruthy();
+    stalledAdaptiveCtrl.destroy();
   });
 
-  it('invalidates warm cache seamlessly on flavor/customCss change and stamps data-ctp-disabled="1" synchronously when disabled', async () => {
+  it('makes 0 GET_WARM_CACHE/SET_WARM_CACHE calls and never evicts curated LRU slots when globalEnabled=false or adaptiveFallback=false on unadapted hosts (Round 10)', async () => {
     const base = createDefaultSettings();
-    const mochaCss = '.gh-mocha{background:#1e1e2e}';
-    const latteCss = '.gh-latte{background:#eff1f5}';
+    const harness = createBackgroundWarmCacheHarness(base);
+    try {
+      const transport = harness.makeTransport();
+      const now = Date.now();
 
-    // Seed warm Mocha cache
-    writeFastThemeCache(window, {
-      v: 1,
-      hostname: 'github.com',
-      enabled: true,
-      flavor: 'mocha',
-      accent: 'mauve',
-      oledCrust: false,
-      isDark: true,
-      baseBg: '#1e1e2e',
-      engine: 'curated',
-      styleIds: ['github'],
-      urlBucket: 'default',
-      customCssHash: '',
-      css: mochaCss,
-      savedAt: Date.now(),
-    });
+      // Seed 12 curated LRU slots to full capacity
+      for (let i = 0; i < WARM_CACHE_MAX_ENTRIES; i++) {
+        await writeFastThemeCache(
+          `https://curated-${i}.example/`,
+          {
+            v: 2,
+            hostname: `curated-${i}.example`,
+            enabled: true,
+            flavor: 'mocha',
+            accent: 'mauve',
+            oledCrust: false,
+            isDark: true,
+            baseBg: '#1e1e2e',
+            engine: 'curated',
+            styleIds: ['github'],
+            urlBucket: 'default',
+            customCssHash: '',
+            css: `.curated-${i}{}`,
+            savedAt: now + i,
+          },
+          transport,
+        );
+      }
+      const seededIndex = [...((harness.sessionStore.get(WARM_CACHE_INDEX_KEY) as string[]) ?? [])];
+      expect(seededIndex).toHaveLength(WARM_CACHE_MAX_ENTRIES);
 
-    // Settings changed to Latte -> synchronously keeps Mocha mounted (zero flash) then hot-swaps to Latte & updates cache
-    let resolveFetch!: (v: { ok: true; css: string; renderMs: number; bytes: number }) => void;
-    const fetchSpy = vi.fn(
-      () =>
-        new Promise<{ ok: true; css: string; renderMs: number; bytes: number }>((resolve) => {
-          resolveFetch = resolve;
-        }),
-    );
+      const readsBefore = harness.counts.reads;
+      const writesBefore = harness.counts.writes;
 
-    const ctrl = createContentController({
-      doc: document,
-      win: window,
-      url: 'https://github.com/catppuccin/userstyle',
-      isTopFrame: true,
-      loadSettingsFn: async () => ({ ...base, flavor: 'latte', accent: 'blue' }),
-      fetchStyleCssFn: fetchSpy,
-      disableObservers: true,
-      disableOrderGuard: true,
-    });
+      // 1. Visit unadapted hosts while adaptiveFallback=false -> 0 GET_WARM_CACHE, 0 SET_WARM_CACHE, 0 LRU evictions!
+      const noAdaptiveSettings: ExtensionSettings = {
+        ...base,
+        globalEnabled: true,
+        adaptiveFallback: false,
+      };
+      for (let i = 0; i < 4; i++) {
+        const url = `https://unadapted-${i}.example/`;
+        const ctrl = createContentController({
+          doc: document,
+          win: window,
+          url,
+          isTopFrame: true,
+          loadSettingsFn: async () => noAdaptiveSettings,
+          warmCacheTransport: harness.makeTransport(url),
+          disableObservers: true,
+          disableOrderGuard: true,
+        });
+        await ctrl.start();
+        await ctrl.flushFastCacheWrite();
+        ctrl.destroy();
+      }
 
-    const startPromise = ctrl.start();
-    // Let loadSettingsFn resolve so applySettings triggers GET_STYLE_CSS (still in flight)
-    await Promise.resolve();
-    await Promise.resolve();
+      // 2. Visit unadapted hosts while globalEnabled=false -> 0 GET_WARM_CACHE, 0 SET_WARM_CACHE, 0 LRU evictions!
+      const globalOffSettings: ExtensionSettings = {
+        ...base,
+        globalEnabled: false,
+        adaptiveFallback: true,
+      };
+      for (let i = 0; i < 3; i++) {
+        const url = `https://global-off-${i}.example/`;
+        const ctrl = createContentController({
+          doc: document,
+          win: window,
+          url,
+          isTopFrame: true,
+          loadSettingsFn: async () => globalOffSettings,
+          warmCacheTransport: harness.makeTransport(url),
+          disableObservers: true,
+          disableOrderGuard: true,
+        });
+        await ctrl.start();
+        await ctrl.flushFastCacheWrite();
+        ctrl.destroy();
+      }
+      await harness.flushQueue();
 
-    // During fetch, cached Mocha CSS remains mounted (zero unstyled gap!) and no opacity:0 veil
-    expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe(mochaCss);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-
-    resolveFetch({ ok: true, css: latteCss, renderMs: 0.5, bytes: latteCss.length });
-    await startPromise;
-    await ctrl.flushPendingApply();
-    expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe(latteCss);
-    expect(readFastThemeCache(window, 'https://github.com/catppuccin/userstyle')?.flavor).toBe(
-      'latte',
-    );
-
-    // Now disable github.com -> clears cached CSS and writes { enabled: false, css: '' } + data-ctp-disabled="1"
-    ctrl.applySettings({
-      ...base,
-      siteRules: {
-        'github.com': createDefaultSiteRule('github.com', { enabled: false }),
-      },
-    });
-    expect(document.documentElement.getAttribute(ROOT_ATTR_DISABLED)).toBe('1');
-    const disabledEntry = readFastThemeCache(window, 'https://github.com/catppuccin/userstyle');
-    expect(disabledEntry?.enabled).toBe(false);
-    expect(disabledEntry?.css).toBe('');
-    ctrl.destroy();
-
-    // Next navigation on disabled origin synchronously stamps data-ctp-disabled="1" BEFORE loadSettings resolves!
-    document.documentElement.innerHTML = '<head></head><body></body>';
-    document.documentElement.removeAttribute(ROOT_ATTR_DISABLED);
-    let resolveLater!: (s: ExtensionSettings) => void;
-    const nextCtrl = createContentController({
-      doc: document,
-      win: window,
-      url: 'https://github.com/catppuccin/userstyle/pulls',
-      isTopFrame: true,
-      loadSettingsFn: () => new Promise((r) => { resolveLater = r; }),
-      disableObservers: true,
-      disableOrderGuard: true,
-    });
-    const nextStart = nextCtrl.start();
-    expect(document.documentElement.getAttribute(ROOT_ATTR_DISABLED)).toBe('1');
-    expect(document.getElementById(STYLE_ELEMENT_ID)).toBeNull();
-    resolveLater({
-      ...base,
-      siteRules: {
-        'github.com': createDefaultSiteRule('github.com', { enabled: false }),
-      },
-    });
-    await nextStart;
-    nextCtrl.destroy();
+      expect(harness.counts.reads).toBe(readsBefore);
+      expect(harness.counts.writes).toBe(writesBefore);
+      expect(harness.sessionStore.get(WARM_CACHE_INDEX_KEY)).toEqual(seededIndex);
+    } finally {
+      harness.cleanup();
+    }
   });
 
   it('clears cold-cache data-ctp-pending="1" veil on GET_STYLE_CSS arrival AND within 150ms failsafe if background hangs', async () => {
@@ -649,10 +1319,11 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
       disableOrderGuard: true,
     });
 
-    // Do NOT await start() since fetchStyleCssFn intentionally hangs; flush loadSettings microtasks
+    // Do NOT await start() since fetchStyleCssFn intentionally hangs; flush start() microtasks
     void hangingCtrl.start();
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 8; i++) {
+      await Promise.resolve();
+    }
     expect(document.documentElement.getAttribute(ROOT_ATTR_PENDING)).toBe('1');
 
     vi.advanceTimersByTime(PENDING_FAILSAFE_MS - 10);
@@ -716,7 +1387,11 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
   });
 
   it('recovers immediately (0ms) on turbo:render, yt-navigate-finish, and popstate SPA events', async () => {
-    const base = createDefaultSettings();
+    const base: ExtensionSettings = {
+      ...createDefaultSettings(),
+      customScrollbars: false,
+      customSelection: false,
+    };
     const css = '.gh-spa{background:#1e1e2e}';
     const ctrl = createContentController({
       doc: document,
@@ -794,85 +1469,405 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     }
   });
 
-  it('invalidates fast-cache on extVersion & 4-bit adaptiveFlags changes, handles sandbox SecurityError, avoids beforeunload, and re-syncs on bfcache pageshow', async () => {
-    // 1. extVersion mismatch invalidates cached entry immediately
-    const baseSettings = createDefaultSettings();
-    const cfg = resolveEffectiveConfig(baseSettings, 'example.com', true);
-    const adaptiveFlags = computeAdaptiveCacheFlags(cfg, 'adaptive');
-    expect(adaptiveFlags).toBe(0b1111); // all 4 flags enabled by default
-    expect(computeAdaptiveCacheFlags(cfg, 'curated')).toBe(0);
+  it('invalidates fast-cache on extVersion & 4-bit adaptiveFlags changes, ignores hostile host storage, avoids beforeunload, and re-syncs on bfcache pageshow', async () => {
+    const harness = createBackgroundWarmCacheHarness();
+    try {
+      const transport = harness.makeTransport();
 
-    writeFastThemeCache(window, {
-      v: 1,
-      extVersion: '1.0.0',
-      hostname: 'example.com',
-      enabled: true,
-      flavor: 'mocha',
-      accent: 'mauve',
-      oledCrust: false,
-      isDark: true,
-      baseBg: '#1e1e2e',
-      engine: 'adaptive',
-      styleIds: [],
-      urlBucket: 'default',
-      customCssHash: '',
-      adaptiveFlags,
-      css: 'html{background:#1e1e2e}',
-      savedAt: Date.now(),
+      // 1. extVersion mismatch invalidates cached entry immediately
+      const baseSettings = createDefaultSettings();
+      const cfg = resolveEffectiveConfig(baseSettings, 'example.com', true);
+      const adaptiveFlags = computeAdaptiveCacheFlags(cfg, 'adaptive');
+      expect(adaptiveFlags).toBe(0b1111); // all 4 flags enabled by default
+      expect(computeAdaptiveCacheFlags(cfg, 'curated')).toBe(0b0011); // scrollbars + selection apply to curated too
+
+      await writeFastThemeCache(
+        'https://example.com/',
+        {
+          v: 2,
+          extVersion: '1.0.0',
+          hostname: 'example.com',
+          enabled: true,
+          flavor: 'mocha',
+          accent: 'mauve',
+          oledCrust: false,
+          isDark: true,
+          baseBg: '#1e1e2e',
+          engine: 'adaptive',
+          styleIds: [],
+          urlBucket: 'default',
+          customCssHash: '',
+          adaptiveFlags,
+          css: 'html{background:#1e1e2e}',
+          savedAt: Date.now(),
+        },
+        transport,
+      );
+      expect(
+        await readFastThemeCache('https://example.com/', {
+          hostname: 'example.com',
+          expectedExtVersion: '1.0.0',
+          transport,
+        }),
+      ).not.toBeNull();
+      expect(
+        await readFastThemeCache('https://example.com/', {
+          hostname: 'example.com',
+          expectedExtVersion: '1.2.0',
+          transport,
+        }),
+      ).toBeNull();
+
+      // Toggling any of the 4 visual flags alters computeAdaptiveCacheFlags
+      const toggledCfg = resolveEffectiveConfig(
+        { ...baseSettings, customScrollbars: false },
+        'example.com',
+        true,
+      );
+      expect(computeAdaptiveCacheFlags(toggledCfg, 'adaptive')).not.toBe(adaptiveFlags);
+      expect(computeAdaptiveCacheFlags(toggledCfg, 'curated')).toBe(0b0010);
+
+      // 2. Hostile throwing host localStorage / sessionStorage NEVER affects fast-cache (0 host storage access!)
+      const origLocalDesc = Object.getOwnPropertyDescriptor(window, 'localStorage');
+      const origSessionDesc = Object.getOwnPropertyDescriptor(window, 'sessionStorage');
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Host localStorage blocked', 'SecurityError');
+        },
+      });
+      Object.defineProperty(window, 'sessionStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Host sessionStorage blocked', 'SecurityError');
+        },
+      });
+      try {
+        const wrote = await writeFastThemeCache(
+          'https://sandbox.example/',
+          {
+            v: 2,
+            hostname: 'sandbox.example',
+            enabled: true,
+            flavor: 'mocha',
+            accent: 'mauve',
+            oledCrust: false,
+            isDark: true,
+            baseBg: '#1e1e2e',
+            engine: 'adaptive',
+            styleIds: [],
+            urlBucket: 'default',
+            customCssHash: '',
+            css: 'html{background:#1e1e2e}',
+            savedAt: Date.now(),
+          },
+          transport,
+        );
+        expect(wrote).toBe(true);
+        const hit = await readFastThemeCache('https://sandbox.example/', {
+          hostname: 'sandbox.example',
+          transport,
+        });
+        expect(hit?.css).toBe('html{background:#1e1e2e}');
+      } finally {
+        if (origLocalDesc) Object.defineProperty(window, 'localStorage', origLocalDesc);
+        if (origSessionDesc) Object.defineProperty(window, 'sessionStorage', origSessionDesc);
+      }
+
+      // 3. Zero beforeunload listeners registered + bfcache pageshow (persisted: true) re-fetches settings
+      const addEvtSpy = vi.spyOn(window, 'addEventListener');
+      let liveFlavor: 'mocha' | 'latte' = 'mocha';
+      const loadSpy = vi.fn(async () => ({ ...baseSettings, flavor: liveFlavor }));
+      const ctrl = createContentController({
+        doc: document,
+        win: window,
+        url: 'https://example.com/',
+        isTopFrame: true,
+        loadSettingsFn: loadSpy,
+        adaptiveRuntime: createAdaptiveRuntime(),
+        warmCacheTransport: harness.makeTransport('https://example.com/'),
+        disableOrderGuard: true,
+      });
+      await ctrl.start();
+      expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('mocha');
+      expect(addEvtSpy.mock.calls.some(([evt]) => evt === 'beforeunload')).toBe(false);
+
+      // Simulate settings changed while tab sat suspended in bfcache, then restored via pageshow(persisted=true)
+      liveFlavor = 'latte';
+      const pageShowEvt = new Event('pageshow') as PageTransitionEvent;
+      Object.defineProperty(pageShowEvt, 'persisted', { value: true });
+      window.dispatchEvent(pageShowEvt);
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(loadSpy).toHaveBeenCalledWith(true);
+      expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('latte');
+
+      ctrl.destroy();
+      addEvtSpy.mockRestore();
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('uses atomic updateContentScripts() when script ID is already registered and preserves enabled child subdomains in excludeMatches', async () => {
+    // 1. Disabled parent (example.com) + enabled child (docs.example.com) MUST NOT emit wildcard *://*.example.com/*
+    const subSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      siteRules: {
+        'example.com': createDefaultSiteRule('example.com', { enabled: false }),
+        'docs.example.com': createDefaultSiteRule('docs.example.com', { enabled: true }),
+        'github.com': createDefaultSiteRule('github.com', { enabled: false }),
+        'enterprise.github.com': createDefaultSiteRule('enterprise.github.com', { enabled: true }),
+      },
+    };
+    const prepaintExcludes = computePrepaintExcludeMatches(subSettings);
+    expect(prepaintExcludes).toContain('*://example.com/*');
+    expect(prepaintExcludes).not.toContain('*://*.example.com/*');
+    expect(prepaintExcludes).toContain('*://github.com/*');
+    expect(prepaintExcludes).not.toContain('*://*.github.com/*');
+
+    const iconExcludes = computeFileIconsExcludeMatches(subSettings);
+    expect(iconExcludes).toContain('*://github.com/*');
+    expect(iconExcludes).not.toContain('*://*.github.com/*');
+
+    // 2. Atomic scripting.updateContentScripts() avoids unregister->register gap when ID is already registered
+    const registered = new Map<string, Record<string, unknown>>([
+      [PREPAINT_SCRIPT_ID, { id: PREPAINT_SCRIPT_ID, matches: ['http://*/*', 'https://*/*'], css: ['prepaint/mocha.css'] }],
+      [FILE_ICONS_SCRIPT_ID, { id: FILE_ICONS_SCRIPT_ID, matches: ['*://github.com/*'], js: ['file-icons.js'] }],
+    ]);
+    const updateSpy = vi.fn(async (scripts: Array<Record<string, unknown>>) => {
+      for (const s of scripts) registered.set(String(s.id), s);
     });
-    expect(readFastThemeCache(window, 'https://example.com/', 'example.com', Date.now(), '1.0.0')).not.toBeNull();
-    expect(readFastThemeCache(window, 'https://example.com/', 'example.com', Date.now(), '1.2.0')).toBeNull();
+    const registerSpy = vi.fn(async () => {});
+    const unregisterSpy = vi.fn(async () => {});
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: 'atomic-update-test' },
+      scripting: {
+        getRegisteredContentScripts: async (filter?: { ids?: string[] }) => {
+          const ids = filter?.ids ?? Array.from(registered.keys());
+          return ids.map((id) => registered.get(id)).filter(Boolean);
+        },
+        updateContentScripts: updateSpy,
+        registerContentScripts: registerSpy,
+        unregisterContentScripts: unregisterSpy,
+      },
+    };
 
-    // Toggling any of the 4 adaptive visual flags alters buildFastCacheSignature
-    const toggledCfg = resolveEffectiveConfig(
-      { ...baseSettings, customScrollbars: false },
-      'example.com',
-      true,
+    try {
+      await syncPrepaintContentScript(subSettings);
+      await syncFileIconsContentScript(subSettings);
+      expect(updateSpy).toHaveBeenCalledTimes(2);
+      expect(registerSpy).not.toHaveBeenCalled();
+      expect(unregisterSpy).not.toHaveBeenCalled();
+    } finally {
+      delete (globalThis as Record<string, unknown>).chrome;
+    }
+  });
+
+  it('hooks window.navigation navigatesuccess + hashchange SPA events cleanly and round-trips WarmCacheTransport', async () => {
+    // 1. WarmCacheTransport hit/miss round-trip
+    const backing = new Map<string, FastThemeCacheEntry>();
+    const transport: WarmCacheTransport = {
+      async read({ urlBucket }) {
+        return backing.get(urlBucket) ?? null;
+      },
+      async write({ urlBucket, entry }) {
+        backing.set(urlBucket, entry);
+        return true;
+      },
+    };
+
+    const miss = await readFastThemeCache('https://transport.example/', {
+      hostname: 'transport.example',
+      transport,
+    });
+    expect(miss).toBeNull();
+
+    const stored = await writeFastThemeCache(
+      'https://transport.example/',
+      {
+        v: 2,
+        extVersion: '1.2.0',
+        hostname: 'transport.example',
+        enabled: true,
+        flavor: 'mocha',
+        accent: 'mauve',
+        oledCrust: false,
+        isDark: true,
+        baseBg: '#1e1e2e',
+        engine: 'adaptive',
+        styleIds: [],
+        urlBucket: 'default',
+        customCssHash: '',
+        css: '.warm-transport-hit{}',
+        savedAt: Date.now(),
+      },
+      transport,
     );
-    expect(computeAdaptiveCacheFlags(toggledCfg, 'adaptive')).not.toBe(adaptiveFlags);
+    expect(stored).toBe(true);
+    const hit = await readFastThemeCache('https://transport.example/', {
+      hostname: 'transport.example',
+      expectedExtVersion: '1.2.0',
+      transport,
+    });
+    expect(hit?.css).toBe('.warm-transport-hit{}');
 
-    // 2. Sandbox SecurityError on sessionStorage / localStorage getter must never throw
-    const restrictedWin = {} as Window;
-    Object.defineProperty(restrictedWin, 'sessionStorage', {
-      get() {
-        throw new DOMException('Blocked by sandbox', 'SecurityError');
+    // 2. Navigation API `navigatesuccess` + `hashchange` SPA hooks attach, recover, and detach cleanly
+    const navListeners = new Set<EventListener>();
+    const fakeNavigation = {
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (type === 'navigatesuccess') navListeners.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (type === 'navigatesuccess') navListeners.delete(fn);
+      }),
+    };
+    const origNavDesc = Object.getOwnPropertyDescriptor(window, 'navigation');
+    Object.defineProperty(window, 'navigation', {
+      configurable: true,
+      value: fakeNavigation,
+    });
+
+    try {
+      const base: ExtensionSettings = {
+        ...createDefaultSettings(),
+        customScrollbars: false,
+        customSelection: false,
+      };
+      const ctrl = createContentController({
+        doc: document,
+        win: window,
+        url: 'https://github.com/catppuccin/userstyle',
+        isTopFrame: true,
+        loadSettingsFn: async () => base,
+        fetchStyleCssFn: async () => ({
+          ok: true,
+          css: '.spa-nav-css{}',
+          renderMs: 0.1,
+          bytes: 14,
+        }),
+        disableFastCache: true,
+        disableOrderGuard: true,
+      });
+      await ctrl.start();
+      await ctrl.flushPendingApply();
+      expect(fakeNavigation.addEventListener).toHaveBeenCalledWith(
+        'navigatesuccess',
+        expect.any(Function),
+      );
+
+      // Strip style & fire `navigatesuccess` -> synchronously recovers
+      document.getElementById(STYLE_ELEMENT_ID)?.remove();
+      for (const fn of navListeners) fn(new Event('navigatesuccess'));
+      expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe('.spa-nav-css{}');
+
+      // Strip style & fire `hashchange` -> synchronously recovers
+      document.getElementById(STYLE_ELEMENT_ID)?.remove();
+      window.dispatchEvent(new Event('hashchange'));
+      expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe('.spa-nav-css{}');
+
+      // Destroy detaches `navigatesuccess` listener cleanly
+      ctrl.destroy();
+      expect(fakeNavigation.removeEventListener).toHaveBeenCalledWith(
+        'navigatesuccess',
+        expect.any(Function),
+      );
+      expect(navListeners.size).toBe(0);
+    } finally {
+      if (origNavDesc) {
+        Object.defineProperty(window, 'navigation', origNavDesc);
+      } else {
+        delete (window as unknown as Record<string, unknown>).navigation;
+      }
+    }
+  });
+
+  it('enforces curated-only warm-cache write policy: 0 writes on non-curated adaptive/disabled pages, writes on curated-in-adaptive and curated-disabled hosts (Round 12 P1 #2)', async () => {
+    const writes: Array<{ hostname: string; engine: string; enabled: boolean }> = [];
+    const spyTransport: WarmCacheTransport = {
+      read: async () => null,
+      write: async (params) => {
+        writes.push({
+          hostname: params.entry.hostname,
+          engine: params.entry.engine,
+          enabled: params.entry.enabled,
+        });
+        return true;
+      },
+      clear: async () => {},
+    };
+
+    const runCase = async (url: string, settings: ExtensionSettings): Promise<void> => {
+      document.head.innerHTML = '';
+      document.body.innerHTML = '<div style="background:#fff;color:#111">Hello</div>';
+      for (const attr of Array.from(document.documentElement.attributes)) {
+        document.documentElement.removeAttribute(attr.name);
+      }
+      mountAdaptiveRuntime(window);
+      const ctrl = createContentController({
+        doc: document,
+        win: window,
+        url,
+        isTopFrame: true,
+        loadSettingsFn: async () => settings,
+        fetchStyleCssFn: async () => ({
+          ok: true,
+          css: '.curated{}',
+          renderMs: 0.1,
+          bytes: 10,
+        }),
+        warmCacheTransport: spyTransport,
+        disableOrderGuard: true,
+      });
+      await ctrl.start();
+      await ctrl.flushPendingApply();
+      await new Promise((r) => setTimeout(r, 15));
+      ctrl.destroy();
+    };
+
+    // 1. Non-curated site in adaptive mode -> 0 warm-cache writes
+    await runCase('https://blog.noncurated.example/post-1', createDefaultSettings());
+    expect(writes).toEqual([]);
+
+    // 2. Non-curated site disabled -> 0 warm-cache writes
+    await runCase('https://blog.noncurated.example/post-2', {
+      ...createDefaultSettings(),
+      siteRules: {
+        'blog.noncurated.example': createDefaultSiteRule('blog.noncurated.example', {
+          enabled: false,
+          mode: 'off',
+        }),
       },
     });
-    Object.defineProperty(restrictedWin, 'localStorage', {
-      get() {
-        throw new DOMException('Blocked by sandbox', 'SecurityError');
+    expect(writes).toEqual([]);
+
+    // 3. Curated host overridden to adaptive mode -> writes warm cache entry cleanly
+    await runCase('https://github.com/catppuccin/userstyle', {
+      ...createDefaultSettings(),
+      siteRules: {
+        'github.com': createDefaultSiteRule('github.com', {
+          enabled: true,
+          mode: 'adaptive',
+        }),
       },
     });
-    expect(() => readFastThemeCache(restrictedWin, 'https://example.com/')).not.toThrow();
-    expect(readFastThemeCache(restrictedWin, 'https://example.com/')).toBeNull();
+    expect(writes).toEqual([
+      { hostname: 'github.com', engine: 'adaptive', enabled: true },
+    ]);
 
-    // 3. Zero beforeunload listeners registered + bfcache pageshow (persisted: true) re-fetches settings
-    const addEvtSpy = vi.spyOn(window, 'addEventListener');
-    let liveFlavor: 'mocha' | 'latte' = 'mocha';
-    const loadSpy = vi.fn(async () => ({ ...baseSettings, flavor: liveFlavor }));
-    const ctrl = createContentController({
-      doc: document,
-      win: window,
-      url: 'https://example.com/',
-      isTopFrame: true,
-      loadSettingsFn: loadSpy,
-      disableOrderGuard: true,
+    // 4. Curated host explicitly disabled -> writes disabled warm marker cleanly
+    writes.length = 0;
+    await runCase('https://github.com/catppuccin/userstyle', {
+      ...createDefaultSettings(),
+      siteRules: {
+        'github.com': createDefaultSiteRule('github.com', {
+          enabled: false,
+          mode: 'off',
+        }),
+      },
     });
-    await ctrl.start();
-    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('mocha');
-    expect(addEvtSpy.mock.calls.some(([evt]) => evt === 'beforeunload')).toBe(false);
-
-    // Simulate settings changed while tab sat suspended in bfcache, then restored via pageshow(persisted=true)
-    liveFlavor = 'latte';
-    const pageShowEvt = new Event('pageshow') as PageTransitionEvent;
-    Object.defineProperty(pageShowEvt, 'persisted', { value: true });
-    window.dispatchEvent(pageShowEvt);
-    await new Promise((r) => setTimeout(r, 15));
-
-    expect(loadSpy).toHaveBeenCalledWith(true);
-    expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('latte');
-
-    ctrl.destroy();
-    addEvtSpy.mockRestore();
+    expect(writes).toEqual([
+      { hostname: 'github.com', engine: 'off', enabled: false },
+    ]);
   });
 });

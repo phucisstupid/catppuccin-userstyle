@@ -1,12 +1,12 @@
 /**
  * Foundational Catppuccin CSS helpers for active themed pages.
  *
- * - Upstream curated styles (127 compiled `catppuccin/userstyles` bundles) already
- *   emit `#lib.defaults()` with exact scrollbars, selection, and color-scheme rules.
- *   Use `buildInstantBackdropCss` (zero-FOUC root paint) + `composeUpstreamThemeCss`
- *   (pure upstream CSS + optional user `customCss`) so upstream colors stay 100% pure.
- * - Custom inline adapters (`discord`, `gitlab`) and Adaptive Universal Engine use
- *   `composeThemeCss` (palette tokens + optional scrollbars/selection + engine CSS + customCss).
+ * - Upstream curated styles (`catppuccin/userstyles` `std/v1.less` `#lib.defaults()`)
+ *   emit `::selection`, `::placeholder`, and `color-scheme` rules — NOT scrollbars.
+ *   Use `buildInstantBackdropCss` (zero-FOUC root paint) + `composeCuratedThemeCss`
+ *   (or `composeUpstreamThemeCss` for pure upstream + optional user `customCss`).
+ * - Adaptive Universal Engine uses `composeThemeCss` (palette tokens + optional
+ *   theme-only scrollbars/selection + engine CSS + user `customCss`).
  */
 
 import { generatePaletteCss, getFlavorPalette } from '../shared/palette';
@@ -21,14 +21,25 @@ export interface BaseCssOptions {
   readonly includeCustomCss?: boolean;
 }
 
+/**
+ * Strictly theme-only scrollbar colors (zero layout geometry changes!):
+ * - `:where(:root){scrollbar-color:...}` themes the root viewport scrollbar
+ *   in both Chrome 121+ and Firefox 121+ without altering layout width.
+ * - Under `@supports selector(::-webkit-scrollbar)` (Chromium/Safari),
+ *   `:where(body){scrollbar-color:auto;}` resets inherited `scrollbar-color`
+ *   on descendants so nested carousels/rails hiding scrollbars via
+ *   `::-webkit-scrollbar{display:none|width:0}` stay 100% hidden.
+ * - Color-only `::-webkit-scrollbar-*` rules re-theme custom scrollbars
+ *   with zero `width`/`height`/`border` geometry overrides.
+ */
 const CUSTOM_SCROLLBARS_CSS =
-  'html,body{scrollbar-color:var(--ctp-surface-1) var(--ctp-bg-mantle);}' +
-  '::-webkit-scrollbar{width:10px;height:10px;}' +
-  '::-webkit-scrollbar-track{background:var(--ctp-bg-mantle);}' +
-  '::-webkit-scrollbar-thumb{background:var(--ctp-surface-1);border-radius:6px;border:2px solid var(--ctp-bg-mantle);}' +
-  '::-webkit-scrollbar-thumb:hover{background:var(--ctp-surface-2);}' +
-  '::-webkit-scrollbar-thumb:active{background:var(--ctp-overlay0);}' +
-  '::-webkit-scrollbar-corner{background:var(--ctp-bg-mantle);}';
+  ':where(:root){scrollbar-color:var(--ctp-surface-1) var(--ctp-bg-mantle);}' +
+  '@supports selector(::-webkit-scrollbar){:where(body){scrollbar-color:auto;}}' +
+  '::-webkit-scrollbar-track{background-color:var(--ctp-bg-mantle);}' +
+  '::-webkit-scrollbar-thumb{background-color:var(--ctp-surface-1);}' +
+  '::-webkit-scrollbar-thumb:hover{background-color:var(--ctp-surface-2);}' +
+  '::-webkit-scrollbar-thumb:active{background-color:var(--ctp-overlay0);}' +
+  '::-webkit-scrollbar-corner{background-color:var(--ctp-bg-mantle);}';
 
 const CUSTOM_SELECTION_CSS =
   '::selection{background-color:var(--ctp-selection-bg);color:var(--ctp-selection-fg);}' +

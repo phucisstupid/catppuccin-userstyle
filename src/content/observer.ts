@@ -2,24 +2,44 @@
  * Lightweight Runtime Environment Observer:
  * 1. Watches OS/browser `prefers-color-scheme: dark` changes for live `autoSystemTheme`.
  * 2. Instant (0ms) SPA navigation recovery (`turbo:before-render`, `turbo:render`,
- *    `turbo:load`, `yt-navigate-start`, `yt-navigate-finish`, `popstate`, `pageshow`)
- *    and immediate `data-ctp-*` root-attribute restoration BEFORE browser paint.
+ *    `turbo:load`, `yt-navigate-start`, `yt-navigate-finish`, `popstate`, `hashchange`,
+ *    `navigation` API `navigatesuccess` for `history.pushState` SPAs, and `pageshow`)
+ *    plus immediate `data-ctp-*` root-attribute restoration BEFORE browser paint.
  * 3. Debounced `<html>`/`<body>` `style` / `class` hydration guard without expensive
  *    subtree observers.
  */
 
+import './file-icons-bridge';
 import {
   ROOT_ATTR_ACCENT,
   ROOT_ATTR_DARK,
   ROOT_ATTR_ENGINE,
   ROOT_ATTR_FLAVOR,
 } from './injector';
+import {
+  getSystemPrefersDark,
+  watchSystemColorScheme,
+  type SystemColorSchemeWatcher,
+} from './media-query';
+import {
+  createRuntimeLivenessGuard,
+  type RuntimeLivenessCheck,
+} from './runtime-liveness';
+
+export { getSystemPrefersDark } from './media-query';
 
 export interface PageObserverCallbacks {
   readonly onSystemThemeChange: (prefersDark: boolean) => void;
   readonly onHydrationCheck: () => void;
   /** Immediate (0ms, pre-paint) integrity & SPA recovery callback. */
   readonly onImmediateIntegrityCheck?: () => void;
+  /**
+   * Optional predicate returning `true` when `document.documentElement`'s `data-ctp-*`
+   * attributes no longer match the injector's expected metadata. When provided, our own
+   * attribute writes (and unchanged writes) are ignored instead of self-triggering
+   * `onImmediateIntegrityCheck`.
+   */
+  readonly hasRootAttributeDrift?: () => boolean;
   /** Fired on `pageshow` when `event.persisted === true` (browser bfcache restore). */
   readonly onBfcacheRestore?: () => void;
 }
@@ -28,6 +48,7 @@ export interface PageObserverOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly debounceMs?: number;
+  readonly isRuntimeAlive?: RuntimeLivenessCheck;
 }
 
 const DEFAULT_HYDRATION_DEBOUNCE_MS = 100;
@@ -51,38 +72,24 @@ const WIN_SPA_EVENTS = [
   'yt-navigate-start',
   'yt-navigate-finish',
   'popstate',
+  'hashchange',
 ] as const;
-
-/**
- * Safely query `prefers-color-scheme: dark` in browsers and happy-dom/Node tests.
- */
-export function getSystemPrefersDark(win?: Window): boolean {
-  const target = win ?? (typeof window !== 'undefined' ? window : undefined);
-  try {
-    if (target && typeof target.matchMedia === 'function') {
-      return target.matchMedia('(prefers-color-scheme: dark)').matches;
-    }
-  } catch {
-    // Ignore in environments without matchMedia support.
-  }
-  return true;
-}
 
 export class PageEnvironmentObserver {
   private readonly doc: Document;
   private readonly win: Window;
   private readonly callbacks: PageObserverCallbacks;
   private readonly debounceMs: number;
+  private readonly isRuntimeAlive: RuntimeLivenessCheck;
 
   private started = false;
-  private mediaQuery: MediaQueryList | null = null;
-  private mediaListener: ((e: MediaQueryListEvent) => void) | null = null;
+  private mediaWatcher: SystemColorSchemeWatcher | null = null;
+  private navApiAttached = false;
 
   private rootObserver: MutationObserver | null = null;
   private bodyObserver: MutationObserver | null = null;
   private observedBody: Element | null = null;
-  private bodyWaitObserver: MutationObserver | null = null;
-  private hydrationTimer: ReturnType<typeof setTimeout> | null = null;
+  private hydrationTimer: number | null = null;
 
   private spaNavHandler: (() => void) | null = null;
   private pageshowHandler: ((e: PageTransitionEvent) => void) | null = null;
@@ -96,11 +103,12 @@ export class PageEnvironmentObserver {
     this.doc = options.doc ?? document;
     this.win = options.win ?? window;
     this.debounceMs = options.debounceMs ?? DEFAULT_HYDRATION_DEBOUNCE_MS;
+    this.isRuntimeAlive = createRuntimeLivenessGuard(options.isRuntimeAlive);
   }
 
   public getPrefersDark(): boolean {
-    if (this.mediaQuery) {
-      return this.mediaQuery.matches;
+    if (this.mediaWatcher) {
+      return this.mediaWatcher.getMatches();
     }
     return getSystemPrefersDark(this.win);
   }
@@ -123,7 +131,7 @@ export class PageEnvironmentObserver {
     this.started = false;
 
     if (this.hydrationTimer !== null) {
-      clearTimeout(this.hydrationTimer);
+      this.win.clearTimeout(this.hydrationTimer);
       this.hydrationTimer = null;
     }
 
@@ -138,10 +146,6 @@ export class PageEnvironmentObserver {
       this.bodyObserver.disconnect();
       this.bodyObserver = null;
     }
-    if (this.bodyWaitObserver) {
-      this.bodyWaitObserver.disconnect();
-      this.bodyWaitObserver = null;
-    }
     this.observedBody = null;
   }
 
@@ -149,8 +153,16 @@ export class PageEnvironmentObserver {
   // Internal Listeners
   // -------------------------------------------------------------------------
 
+  private checkAliveOrStop(): boolean {
+    if (!this.isRuntimeAlive()) {
+      this.stop();
+      return false;
+    }
+    return true;
+  }
+
   private triggerImmediateCheck(): void {
-    if (!this.started) {
+    if (!this.started || !this.checkAliveOrStop()) {
       return;
     }
     if (this.callbacks.onImmediateIntegrityCheck) {
@@ -161,87 +173,42 @@ export class PageEnvironmentObserver {
   }
 
   private scheduleHydrationCheck(): void {
-    if (!this.started) {
+    if (!this.started || !this.checkAliveOrStop()) {
       return;
     }
     if (this.hydrationTimer !== null) {
       return;
     }
-    this.hydrationTimer = setTimeout(() => {
+    this.hydrationTimer = this.win.setTimeout(() => {
       this.hydrationTimer = null;
-      if (!this.started) return;
+      if (!this.started || !this.checkAliveOrStop()) return;
       this.callbacks.onHydrationCheck();
     }, this.debounceMs);
   }
 
   private attachMediaWatcher(): void {
-    try {
-      if (typeof this.win.matchMedia !== 'function') {
-        return;
+    this.mediaWatcher = watchSystemColorScheme(this.win, (prefersDark) => {
+      if (this.started && this.checkAliveOrStop()) {
+        this.callbacks.onSystemThemeChange(prefersDark);
       }
-      const mql = this.win.matchMedia('(prefers-color-scheme: dark)');
-      this.mediaQuery = mql;
-      const listener = (event: MediaQueryListEvent): void => {
-        if (!this.started) return;
-        this.callbacks.onSystemThemeChange(event.matches);
-      };
-      this.mediaListener = listener;
-
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', listener);
-      } else if (
-        typeof (
-          mql as MediaQueryList & {
-            addListener?: (fn: (e: MediaQueryListEvent) => void) => void;
-          }
-        ).addListener === 'function'
-      ) {
-        (
-          mql as MediaQueryList & {
-            addListener: (fn: (e: MediaQueryListEvent) => void) => void;
-          }
-        ).addListener(listener);
-      }
-    } catch {
-      // Ignore matchMedia limitations in synthetic environments.
-    }
+    });
   }
 
   private detachMediaWatcher(): void {
-    if (!this.mediaQuery || !this.mediaListener) {
-      this.mediaQuery = null;
-      this.mediaListener = null;
-      return;
+    if (this.mediaWatcher) {
+      this.mediaWatcher.stop();
+      this.mediaWatcher = null;
     }
-    try {
-      if (typeof this.mediaQuery.removeEventListener === 'function') {
-        this.mediaQuery.removeEventListener('change', this.mediaListener);
-      } else if (
-        typeof (
-          this.mediaQuery as MediaQueryList & {
-            removeListener?: (fn: (e: MediaQueryListEvent) => void) => void;
-          }
-        ).removeListener === 'function'
-      ) {
-        (
-          this.mediaQuery as MediaQueryList & {
-            removeListener: (fn: (e: MediaQueryListEvent) => void) => void;
-          }
-        ).removeListener(this.mediaListener);
-      }
-    } catch {
-      // Ignore cleanup errors.
-    }
-    this.mediaQuery = null;
-    this.mediaListener = null;
   }
 
   private attachNavigationListeners(): void {
     this.spaNavHandler = () => {
+      if (!this.checkAliveOrStop()) return;
       this.attachBodyGuard();
       this.triggerImmediateCheck();
     };
     this.pageshowHandler = (event) => {
+      if (!this.checkAliveOrStop()) return;
       if (event.persisted) {
         this.attachBodyGuard();
         if (this.callbacks.onBfcacheRestore) {
@@ -260,10 +227,21 @@ export class PageEnvironmentObserver {
     }
     this.win.addEventListener('pageshow', this.pageshowHandler);
 
+    // Feature-detected Navigation API (zero polling — catches history.pushState SPAs)
+    try {
+      const nav = this.win.navigation;
+      if (nav && typeof nav.addEventListener === 'function') {
+        nav.addEventListener('navigatesuccess', this.spaNavHandler);
+        this.navApiAttached = true;
+      }
+    } catch {
+      // Ignore synthetic environments with restricted navigation getters.
+    }
+
     if (this.doc.readyState === 'loading') {
       this.domReadyHandler = () => {
         this.domReadyHandler = null;
-        if (!this.started) return;
+        if (!this.started || !this.checkAliveOrStop()) return;
         this.attachBodyGuard();
         this.triggerImmediateCheck();
       };
@@ -281,6 +259,17 @@ export class PageEnvironmentObserver {
       for (const evt of WIN_SPA_EVENTS) {
         this.win.removeEventListener(evt, this.spaNavHandler);
       }
+      if (this.navApiAttached) {
+        try {
+          const nav = this.win.navigation;
+          if (nav && typeof nav.removeEventListener === 'function') {
+            nav.removeEventListener('navigatesuccess', this.spaNavHandler);
+          }
+        } catch {
+          // Ignore cleanup errors.
+        }
+        this.navApiAttached = false;
+      }
       this.spaNavHandler = null;
     }
     if (this.pageshowHandler) {
@@ -293,15 +282,28 @@ export class PageEnvironmentObserver {
     }
   }
 
+  private getMutationObserverCtor(): typeof MutationObserver | undefined {
+    if (typeof this.win.MutationObserver === 'function') {
+      return this.win.MutationObserver;
+    }
+    return typeof MutationObserver !== 'undefined'
+      ? MutationObserver
+      : undefined;
+  }
+
   private attachRootGuard(): void {
-    if (typeof MutationObserver === 'undefined') {
+    const ObserverCtor = this.getMutationObserverCtor();
+    if (!ObserverCtor) {
       return;
     }
     const root = this.doc.documentElement;
     if (!root) {
       return;
     }
-    this.rootObserver = new MutationObserver((records) => {
+    this.rootObserver = new ObserverCtor((records) => {
+      if (!this.checkAliveOrStop()) {
+        return;
+      }
       let ctpAttrMutated = false;
       let bodySwapped = false;
       let otherAttrMutated = false;
@@ -316,7 +318,9 @@ export class PageEnvironmentObserver {
         }
         const attr = rec.attributeName;
         if (attr && attr.startsWith('data-ctp-')) {
-          ctpAttrMutated = true;
+          if (root.getAttribute(attr) !== rec.oldValue) {
+            ctpAttrMutated = true;
+          }
         } else {
           otherAttrMutated = true;
         }
@@ -324,7 +328,12 @@ export class PageEnvironmentObserver {
       if (bodySwapped) {
         this.attachBodyGuard();
         this.triggerImmediateCheck();
-      } else if (ctpAttrMutated) {
+      } else if (
+        ctpAttrMutated &&
+        (this.callbacks.hasRootAttributeDrift
+          ? this.callbacks.hasRootAttributeDrift()
+          : true)
+      ) {
         // Restore wiped `data-ctp-*` root attributes immediately (0ms, before paint)
         this.triggerImmediateCheck();
       } else if (otherAttrMutated) {
@@ -334,50 +343,42 @@ export class PageEnvironmentObserver {
     this.rootObserver.observe(root, {
       attributes: true,
       attributeFilter: ROOT_WATCHED_ATTRS,
+      attributeOldValue: true,
       childList: true,
     });
   }
 
   private attachBodyGuard(): void {
-    if (typeof MutationObserver === 'undefined') {
+    const ObserverCtor = this.getMutationObserverCtor();
+    if (!ObserverCtor) {
       return;
     }
 
+    // At document_start, `document.body` may not exist yet — `rootObserver`
+    // (`childList: true` on `document.documentElement`) will invoke `attachBodyGuard()`
+    // the instant `<body>` mounts or is swapped by an SPA (e.g. Turbo).
     const body = this.doc.body;
-    if (body) {
-      if (this.bodyWaitObserver) {
-        this.bodyWaitObserver.disconnect();
-        this.bodyWaitObserver = null;
-      }
-      if (this.bodyObserver) {
-        if (this.observedBody === body && body.isConnected) {
-          return;
-        }
-        this.bodyObserver.disconnect();
-        this.bodyObserver = null;
-      }
-      this.observedBody = body;
-      this.bodyObserver = new MutationObserver(() => {
-        this.scheduleHydrationCheck();
-      });
-      this.bodyObserver.observe(body, {
-        attributes: true,
-        attributeFilter: BODY_WATCHED_ATTRS,
-      });
+    if (!body) {
       return;
     }
 
-    // At document_start, `document.body` does not exist yet — wait once for it.
-    const root = this.doc.documentElement;
-    if (!root || this.bodyWaitObserver) {
-      return;
-    }
-    this.bodyWaitObserver = new MutationObserver(() => {
-      if (this.doc.body) {
-        this.attachBodyGuard();
-        this.triggerImmediateCheck();
+    if (this.bodyObserver) {
+      if (this.observedBody === body && body.isConnected) {
+        return;
       }
+      this.bodyObserver.disconnect();
+      this.bodyObserver = null;
+    }
+    this.observedBody = body;
+    this.bodyObserver = new ObserverCtor(() => {
+      if (!this.checkAliveOrStop()) {
+        return;
+      }
+      this.scheduleHydrationCheck();
     });
-    this.bodyWaitObserver.observe(root, { childList: true });
+    this.bodyObserver.observe(body, {
+      attributes: true,
+      attributeFilter: BODY_WATCHED_ATTRS,
+    });
   }
 }

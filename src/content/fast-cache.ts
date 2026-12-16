@@ -1,57 +1,79 @@
 /**
- * Synchronous 0.1ms Full-CSS Cache (`sessionStorage` primary + `localStorage` fallback).
+ * Origin-Isolated Warm Theme Cache Client (`GET_WARM_CACHE` / `SET_WARM_CACHE`).
  *
- * Optimizations:
- * - Short-circuits `getCssByteSize` when `css.length * 3 <= FAST_CACHE_MAX_BYTES`
- *   (skipping `TextEncoder` allocation for all `< 150 KB` stylesheets).
- * - Deduplicates writes via per-window `lastWrittenSignature` so unchanged entries
- *   never trigger redundant `JSON.stringify` or `Storage.setItem` calls.
- * - Supports deferred idle writes (`requestIdleCallback` with `pagehide` /
- *   `visibilitychange` synchronous flush — bfcache safe, no `beforeunload`) so
- *   `localStorage.setItem` of large CSS payloads never blocks first paint.
- * - Includes extension version (`extVersion`) and 4-bit `adaptiveFlags` so
- *   extension updates and adaptive option toggles invalidate warm caches cleanly.
- * - Strictly wrapped in `try/catch`, capped at `450_000` bytes, 7-day TTL, and
- *   keyed by hostname + `urlBucket` so multi-section styles never mismatch.
+ * Security & Privacy Invariant:
+ * - ZERO bytes written to or read from host `window.localStorage` or `window.sessionStorage`!
+ * - Content scripts NEVER access `chrome.storage.session` directly (`TRUSTED_CONTEXTS` only).
+ *   In production MV3, warm cache reads & writes route through validated background messages
+ *   (`GET_WARM_CACHE` / `SET_WARM_CACHE`) where `background.js` derives `origin` exclusively
+ *   from `sender.url` / `sender.tab.url` and serializes the 12-entry LRU index — making
+ *   cross-origin reads, cross-origin CSS poisoning, and cross-tab index races impossible.
+ * - Falls back cleanly to a no-op outside extension contexts unless an explicit
+ *   test `WarmCacheTransport` (e.g. `createMemoryWarmCacheTransport()` from
+ *   `./testing`) is supplied.
+ *
+ * Dynamic URL Bucketing:
+ * - Derives path buckets directly from the compiled path-scoped rules in
+ *   `UPSTREAM_MATCHER_ENTRIES` (e.g. `crowdin.com/translate/.*`, `go.dev/tour`,
+ *   `rentry.co/.+/(raw|exists)`, `status.cafe/(?!users).*`) plus internal multi-section
+ *   paths (`/embed/`, `/live_chat`, `/shorts/`, `/maps/`, Workspace), so section-specific
+ *   styles never collide in warm cache.
  */
 
-import { isAccentId, isFlavorId } from '../shared/palette';
-import { normalizeHostname } from '../shared/storage';
+import {
+  decodeCompactMatchRule,
+  UPSTREAM_MATCHER_ENTRIES,
+} from '../adapters/generated/upstream-matcher';
+import {
+  getExtensionVersion,
+  isExtensionContext,
+} from '../shared/browser-api';
+import {
+  requestClearWarmCache,
+  requestStoreWarmCache,
+  requestWarmCache,
+} from '../shared/messaging-content';
+import { getFlavorPalette, isAccentId, isFlavorId } from '../shared/palette';
+import { normalizeHostname } from '../shared/storage-light';
 import type {
   AccentId,
   ActiveEngine,
   EffectiveSiteConfig,
   FlavorId,
+  WarmCachePayload,
 } from '../shared/types';
-import { getCssByteSize } from './base-css';
+import {
+  computeAdaptiveCacheFlags,
+  exceedsUtf8ByteLimit,
+  hashCustomCss,
+  WARM_CACHE_MAX_CSS_BYTES,
+  WARM_CACHE_TTL_MS,
+  WARM_CACHE_VERSION,
+} from '../shared/warm-cache-utils';
+import {
+  createRuntimeLivenessGuard,
+  type RuntimeLivenessCheck,
+} from './runtime-liveness';
 
-export const FAST_CACHE_KEY = '__ctp_fast_cache_v1';
-export const FAST_CACHE_VERSION = 1;
-export const FAST_CACHE_MAX_BYTES = 450_000;
-export const FAST_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export { computeAdaptiveCacheFlags, hashCustomCss };
 
-// Worst-case UTF-8 expansion is 3 bytes/UTF-16 code unit (BMP). Below this char
-// count, CSS is mathematically guaranteed to fit under FAST_CACHE_MAX_BYTES.
-const SAFE_ASCII_CHAR_LIMIT = Math.floor(FAST_CACHE_MAX_BYTES / 3);
+export type FastThemeCacheEntry = WarmCachePayload;
 
-export interface FastThemeCacheEntry {
-  readonly v: 1;
-  readonly extVersion?: string;
-  readonly hostname: string;
-  readonly enabled: boolean;
-  readonly flavor: FlavorId;
-  readonly accent: AccentId;
-  readonly oledCrust: boolean;
-  readonly isDark: boolean;
-  readonly baseBg: string;
-  readonly engine: ActiveEngine;
-  readonly styleIds: readonly string[];
-  readonly urlBucket: string;
-  readonly customCssHash: string;
-  readonly adaptiveFlags?: number;
-  readonly css: string;
-  readonly savedAt: number;
+export interface WarmCacheTransport {
+  read(params: {
+    readonly url: string;
+    readonly urlBucket: string;
+    readonly expectedExtVersion?: string;
+  }): Promise<FastThemeCacheEntry | null>;
+  write(params: {
+    readonly url: string;
+    readonly urlBucket: string;
+    readonly entry: FastThemeCacheEntry;
+  }): Promise<boolean>;
+  clear?(urlBucket?: string): Promise<void>;
 }
+
+export type WarmCacheTarget = WarmCacheTransport | null | undefined;
 
 export interface FastCacheSignatureFields {
   readonly enabled: boolean;
@@ -66,97 +88,246 @@ export interface FastCacheSignatureFields {
   readonly adaptiveFlags?: number;
 }
 
-/**
- * Compute a compact 4-bit mask of adaptive visual settings so toggling
- * `customScrollbars`, `customSelection`, `adaptiveContrastBoost`, or
- * `preserveMedia` invalidates warm `adaptive` fast-cache entries immediately
- * (always `0` for `curated`/`off`).
- */
-export function computeAdaptiveCacheFlags(
-  config: Pick<
-    EffectiveSiteConfig,
-    | 'customScrollbars'
-    | 'customSelection'
-    | 'adaptiveContrastBoost'
-    | 'preserveMedia'
-  >,
-  engine: ActiveEngine,
-): number {
-  if (engine !== 'adaptive') {
-    return 0;
+export interface ReadFastCacheOptions {
+  readonly hostname?: string;
+  readonly urlBucket?: string;
+  readonly now?: number;
+  readonly expectedExtVersion?: string;
+  readonly transport?: WarmCacheTransport | null;
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic Path-Bucket Rules (Host-Indexed, Per-Host Lazy RegExp Compilation)
+// ---------------------------------------------------------------------------
+
+interface PathBucketRuleEntry {
+  readonly id: number;
+  readonly type: 'url-prefix' | 'url' | 'regexp';
+  readonly value: string;
+  /** Compiled lazily ONLY when a matching hostname queries `computeUrlBucket`. */
+  regex?: RegExp | null;
+}
+
+interface PathBucketIndex {
+  readonly byHost: Map<string, PathBucketRuleEntry[]>;
+  readonly wildcard: PathBucketRuleEntry[];
+}
+
+let pathBucketIndex: PathBucketIndex | null = null;
+
+function extractHostHintsFromRule(
+  type: 'url-prefix' | 'url' | 'regexp',
+  value: string,
+): readonly string[] {
+  if (type === 'url-prefix' || type === 'url') {
+    try {
+      return [new URL(value).hostname.toLowerCase()];
+    } catch {
+      return [];
+    }
   }
+
+  const withoutScheme = value
+    .replace(/^\^?\(?https?\??:(?:\\\/|\/){2}\)?/, '')
+    .replace(/^\^\.\*/, '');
+  const slashIdx = withoutScheme.search(/(?:\\\/|\/)/);
+  const hostSegment =
+    slashIdx === -1 ? withoutScheme : withoutScheme.slice(0, slashIdx);
+
+  // Handle simple TLD/label alternations like `rentry\.(co|org)`
+  const altMatch = hostSegment.match(
+    /(?:^|[^a-z0-9|.-])([a-z0-9-]+(?:\\?\.[a-z0-9-]+)*)\\?\.\(([a-z0-9-]+(?:\|[a-z0-9-]+)+)\)(?=$|[^a-z0-9|.-])/i,
+  );
+  if (altMatch && altMatch[1] && altMatch[2]) {
+    const prefix = altMatch[1].replace(/\\\./g, '.').toLowerCase();
+    const suffixes = altMatch[2].toLowerCase().split('|');
+    return suffixes.map((s) => `${prefix}.${s}`);
+  }
+
+  // Extract the last unambiguous domain literal before the path segment.
+  const hostPattern =
+    /(?:^|[^a-z0-9|-])([a-z0-9-]+(?:\\?\.[a-z0-9-]+)+)(?=$|[^a-z0-9|.-])/gi;
+  let lastHost: string | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = hostPattern.exec(hostSegment)) !== null) {
+    if (match[1]) {
+      lastHost = match[1].replace(/\\\./g, '.').toLowerCase();
+    }
+  }
+  return lastHost ? [lastHost] : [];
+}
+
+function hasPathComponentInRule(
+  type: 'url-prefix' | 'url' | 'regexp',
+  value: string,
+): boolean {
+  if (type === 'url-prefix' || type === 'url') {
+    try {
+      const parsed = new URL(value);
+      return parsed.pathname.length > 1;
+    } catch {
+      return false;
+    }
+  }
+  // Regexp rule: check if pattern constrains path beyond the host (e.g. `/translate/`, `/(?!users)`)
+  const afterScheme = value.replace(/^\^?\(?https?\??:(?:\\\/|\/){2}\)?/, '');
+  const slashIdx = afterScheme.search(/(?:\\\/|\/)/);
+  if (slashIdx === -1) return false;
+  const tail = afterScheme.slice(slashIdx);
+  // Ignore wildcard catch-all tails like `/.*$` or `(/.*)?$`
   return (
-    (config.customScrollbars ? 1 : 0) |
-    (config.customSelection ? 2 : 0) |
-    (config.adaptiveContrastBoost ? 4 : 0) |
-    (config.preserveMedia ? 8 : 0)
+    !/^\\?\/(?:\.\*|\(\.\*\))?\$?$/.test(tail) &&
+    !/^\(\/?\.\*\)\?\$?$/.test(tail)
   );
 }
 
+function getPathBucketIndex(): PathBucketIndex {
+  if (pathBucketIndex !== null) {
+    return pathBucketIndex;
+  }
+
+  const byHost = new Map<string, PathBucketRuleEntry[]>();
+  const wildcard: PathBucketRuleEntry[] = [];
+  let ruleId = 0;
+
+  for (let i = 0; i < UPSTREAM_MATCHER_ENTRIES.length; i++) {
+    const entry = UPSTREAM_MATCHER_ENTRIES[i]!;
+    const rules = entry[1];
+    for (let j = 0; j < rules.length; j++) {
+      const decoded = decodeCompactMatchRule(rules[j]!);
+      if (decoded.type === 'domain') {
+        continue;
+      }
+      if (!hasPathComponentInRule(decoded.type, decoded.value)) {
+        continue;
+      }
+      const ruleEntry: PathBucketRuleEntry = {
+        id: ruleId++,
+        type: decoded.type,
+        value: decoded.value,
+      };
+      const hostHints = extractHostHintsFromRule(decoded.type, decoded.value);
+      if (hostHints.length === 0) {
+        wildcard.push(ruleEntry);
+      } else {
+        for (let k = 0; k < hostHints.length; k++) {
+          const hint = hostHints[k]!;
+          let bucket = byHost.get(hint);
+          if (!bucket) {
+            bucket = [];
+            byHost.set(hint, bucket);
+          }
+          bucket.push(ruleEntry);
+        }
+      }
+    }
+  }
+
+  pathBucketIndex = { byHost, wildcard };
+  return pathBucketIndex;
+}
+
+function matchesPathBucketRule(rule: PathBucketRuleEntry, url: string): boolean {
+  if (rule.type === 'url-prefix') {
+    return url.startsWith(rule.value);
+  }
+  if (rule.type === 'url') {
+    return url === rule.value;
+  }
+  if (rule.regex === undefined) {
+    try {
+      rule.regex = new RegExp(`^(?:${rule.value})$`);
+    } catch {
+      rule.regex = null;
+    }
+  }
+  return rule.regex !== null && rule.regex.test(url);
+}
+
 /**
- * Bucket URLs so multi-section styles (e.g. YouTube `/embed/`, `/live_chat`, `/shorts`;
- * Google `/maps`, Workspace paths; GitHub iframe `/markdown/` views) never reuse a
- * normal page's cached section CSS across section boundaries.
+ * Compute a deterministic URL path bucket combining:
+ * 1. Dynamic path-scoped matcher rules indexed by hostname from `UPSTREAM_MATCHER_ENTRIES`
+ *    (O(1) host lookup, compiling regexps lazily ONLY for the current hostname).
+ * 2. Sub-section splits for multi-section bundles (`/embed/`, `/live_chat`,
+ *    `/shorts/`, `/maps/`, Google Workspace paths, GitHub frame views).
  */
 export function computeUrlBucket(url: string): string {
   if (!url) {
     return 'default';
   }
-  let pathname = '/';
+  let parsed: URL;
   try {
-    pathname = new URL(url).pathname.toLowerCase();
+    parsed = new URL(url);
   } catch {
     return 'default';
   }
 
+  const hostname = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.toLowerCase();
+  const parts: string[] = [];
+
+  // 1. Host-indexed path-scoped matcher rules (exact host + parent suffixes)
+  const index = getPathBucketIndex();
+  const matchedIds: number[] = [];
+  let hostCursor = hostname;
+  while (hostCursor) {
+    const candidates = index.byHost.get(hostCursor);
+    if (candidates) {
+      for (let i = 0; i < candidates.length; i++) {
+        const rule = candidates[i]!;
+        if (
+          matchesPathBucketRule(rule, url) &&
+          !matchedIds.includes(rule.id)
+        ) {
+          matchedIds.push(rule.id);
+        }
+      }
+    }
+    const dot = hostCursor.indexOf('.');
+    if (dot === -1) break;
+    hostCursor = hostCursor.slice(dot + 1);
+  }
+  for (let i = 0; i < index.wildcard.length; i++) {
+    const rule = index.wildcard[i]!;
+    if (matchesPathBucketRule(rule, url) && !matchedIds.includes(rule.id)) {
+      matchedIds.push(rule.id);
+    }
+  }
+  if (matchedIds.length > 0) {
+    if (matchedIds.length > 1) {
+      matchedIds.sort((a, b) => a - b);
+    }
+    parts.push(`r:${matchedIds.join(',')}`);
+  }
+
+  // 2. Internal multi-section sub-paths on domain-wide styles (YouTube, Google, GitHub)
   if (pathname === '/embed' || pathname.startsWith('/embed/')) {
-    return 'embed';
-  }
-  if (pathname === '/live_chat' || pathname.startsWith('/live_chat')) {
-    return 'live_chat';
-  }
-  if (pathname === '/shorts' || pathname.startsWith('/shorts/')) {
-    return 'shorts';
-  }
-  if (pathname === '/maps' || pathname.startsWith('/maps/')) {
-    return 'maps';
-  }
-  if (
+    parts.push('embed');
+  } else if (pathname === '/live_chat' || pathname.startsWith('/live_chat')) {
+    parts.push('live_chat');
+  } else if (pathname === '/shorts' || pathname.startsWith('/shorts/')) {
+    parts.push('shorts');
+  } else if (pathname === '/maps' || pathname.startsWith('/maps/')) {
+    parts.push('maps');
+  } else if (
     pathname.startsWith('/spreadsheets/') ||
     pathname.startsWith('/document/') ||
     pathname.startsWith('/presentation/')
   ) {
-    return 'workspace';
-  }
-  if (pathname.startsWith('/markdown/') || pathname.startsWith('/view/')) {
-    return 'frame_view';
+    parts.push('workspace');
+  } else if (
+    pathname.startsWith('/markdown/') ||
+    pathname.startsWith('/view/')
+  ) {
+    parts.push('frame_view');
   }
 
-  return 'default';
+  return parts.length > 0 ? parts.join('+') : 'default';
 }
 
 /**
- * Fast, deterministic FNV-1a 32-bit hash for per-site `customCss` change detection.
- */
-export function hashCustomCss(css: string | undefined): string {
-  if (!css) {
-    return '';
-  }
-  const trimmed = css.trim();
-  if (!trimmed) {
-    return '';
-  }
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < trimmed.length; i++) {
-    hash ^= trimmed.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return `${(hash >>> 0).toString(16)}:${trimmed.length}`;
-}
-
-/**
- * Compute a compact equality signature to verify whether a synchronously primed
- * cache entry matches the authoritative resolved settings.
+ * Compute a compact equality signature to verify whether a warm cached entry
+ * matches the authoritative resolved settings.
  */
 export function buildFastCacheSignature(
   fields: FastCacheSignatureFields,
@@ -174,35 +345,28 @@ export function buildFastCacheSignature(
   return `${base}|${extVer}|${flags}`;
 }
 
+// ---------------------------------------------------------------------------
+// Entry Validation & Extension-Private Transport (`GET_WARM_CACHE` / `SET_WARM_CACHE`)
+// ---------------------------------------------------------------------------
+
 function isActiveEngine(value: unknown): value is ActiveEngine {
   return value === 'curated' || value === 'adaptive' || value === 'off';
 }
 
-function parseEntry(
-  raw: string | null,
+export function validateWarmCacheEntry(
+  raw: unknown,
   expectedHost: string,
   expectedBucket: string,
   now: number,
   expectedExtVersion?: string,
 ): FastThemeCacheEntry | null {
-  if (!raw || raw.length > FAST_CACHE_MAX_BYTES + 4096) {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return null;
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return null;
-  }
-
-  const obj = parsed as Record<string, unknown>;
+  const obj = raw as Record<string, unknown>;
   if (
-    obj.v !== FAST_CACHE_VERSION ||
+    obj.v !== WARM_CACHE_VERSION ||
     typeof obj.enabled !== 'boolean' ||
     !isFlavorId(obj.flavor) ||
     !isAccentId(obj.accent) ||
@@ -219,7 +383,7 @@ function parseEntry(
     return null;
   }
 
-  if (!Number.isFinite(obj.savedAt) || now - obj.savedAt > FAST_CACHE_TTL_MS) {
+  if (!Number.isFinite(obj.savedAt) || now - obj.savedAt > WARM_CACHE_TTL_MS) {
     return null;
   }
 
@@ -239,7 +403,6 @@ function parseEntry(
       ? obj.adaptiveFlags
       : 0;
 
-  // Enforce hostname match (protects both synthetic test windows and subdomains)
   if (
     typeof obj.hostname === 'string' &&
     expectedHost &&
@@ -248,11 +411,10 @@ function parseEntry(
     return null;
   }
 
-  if (obj.css.length > FAST_CACHE_MAX_BYTES) {
+  if (exceedsUtf8ByteLimit(obj.css, WARM_CACHE_MAX_CSS_BYTES)) {
     return null;
   }
 
-  // For enabled entries, require matching urlBucket so multi-section styles never mismatch
   if (obj.enabled && obj.urlBucket !== expectedBucket) {
     return null;
   }
@@ -266,7 +428,7 @@ function parseEntry(
   }
 
   return {
-    v: 1,
+    v: 2,
     ...(extVersion !== undefined ? { extVersion } : {}),
     hostname: typeof obj.hostname === 'string' ? obj.hostname : expectedHost,
     enabled: obj.enabled,
@@ -285,169 +447,352 @@ function parseEntry(
   };
 }
 
-function isNodeUnconfiguredLocalStorageGetter(win: Window): boolean {
-  if (
-    typeof process === 'undefined' ||
-    !process?.versions?.node ||
-    win !== (globalThis as unknown as Window)
-  ) {
-    return false;
-  }
-  const desc = Object.getOwnPropertyDescriptor(win, 'localStorage');
-  if (!desc || !desc.get || 'value' in desc) {
-    return false;
-  }
-  const argv = Array.isArray(process.execArgv) ? process.execArgv : [];
-  return !argv.some((arg) => arg.includes('--localstorage-file'));
+function exceedsMaxCacheBytes(css: string): boolean {
+  return exceedsUtf8ByteLimit(css, WARM_CACHE_MAX_CSS_BYTES);
 }
 
-function getStorageSafe(
-  win: Window,
-  kind: 'sessionStorage' | 'localStorage',
-): Storage | null {
+/**
+ * Default production warm-cache transport: routes strictly over validated background
+ * messages (`GET_WARM_CACHE` / `SET_WARM_CACHE` / `CLEAR_WARM_CACHE`) bound to
+ * `sender.url` / `sender.tab.url`.
+ */
+export function createRuntimeWarmCacheTransport(): WarmCacheTransport {
+  return {
+    async read({ urlBucket, expectedExtVersion }) {
+      const res = await requestWarmCache({ urlBucket, expectedExtVersion });
+      return res.ok ? res.entry : null;
+    },
+    async write({ urlBucket, entry }) {
+      const res = await requestStoreWarmCache({ urlBucket, entry });
+      return res.ok && res.stored;
+    },
+    async clear(urlBucket?: string) {
+      await requestClearWarmCache(urlBucket);
+    },
+  };
+}
+
+const runtimeWarmCacheTransport: WarmCacheTransport =
+  createRuntimeWarmCacheTransport();
+
+function resolveTransport(target?: WarmCacheTarget): WarmCacheTransport | null {
+  if (target === null) {
+    return null;
+  }
+  if (target !== undefined) {
+    return target;
+  }
+  return isExtensionContext() ? runtimeWarmCacheTransport : null;
+}
+
+/**
+ * Read a valid warm-cache entry via origin-isolated `GET_WARM_CACHE` background IPC
+ * (ZERO host storage access, ZERO direct `storage.session` exposure in content scripts),
+ * or via an injected test `transport`.
+ */
+export async function readFastThemeCache(
+  url: string,
+  options: ReadFastCacheOptions = {},
+): Promise<FastThemeCacheEntry | null> {
+  const transport = resolveTransport(options.transport);
+  if (!transport) {
+    return null;
+  }
+  const expectedHost = normalizeHostname(options.hostname || url);
+  const expectedBucket = options.urlBucket ?? computeUrlBucket(url);
+  const now = options.now ?? Date.now();
+
   try {
-    if (kind === 'localStorage' && isNodeUnconfiguredLocalStorageGetter(win)) {
-      return null;
-    }
-    const store = win[kind];
-    if (!store || typeof store.getItem !== 'function') {
-      return null;
-    }
-    return store;
+    const raw = await transport.read({
+      url,
+      urlBucket: expectedBucket,
+      expectedExtVersion: options.expectedExtVersion,
+    });
+    return validateWarmCacheEntry(
+      raw,
+      expectedHost,
+      expectedBucket,
+      now,
+      options.expectedExtVersion,
+    );
   } catch {
     return null;
   }
 }
 
-function exceedsMaxCacheBytes(css: string): boolean {
-  if (css.length <= SAFE_ASCII_CHAR_LIMIT) {
-    return false;
-  }
-  if (css.length > FAST_CACHE_MAX_BYTES) {
-    return true;
-  }
-  return getCssByteSize(css) > FAST_CACHE_MAX_BYTES;
-}
-
 /**
- * Synchronously read a valid fast-cache entry for `(win, url)`.
- * Checks `sessionStorage` first (per-tab), then falls back to `localStorage`
- * (cross-tab / repeat visits). Never throws even under restricted sandbox/CSP policies.
+ * Persist a warm-cache entry via origin-isolated `SET_WARM_CACHE` background IPC
+ * (serialized 12-entry LRU in `TRUSTED_CONTEXTS` `storage.session`, zero host storage),
+ * or via an injected test `transport`.
  */
-export function readFastThemeCache(
-  win: Window,
+export async function writeFastThemeCache(
   url: string,
-  hostname?: string,
-  now = Date.now(),
-  expectedExtVersion?: string,
-): FastThemeCacheEntry | null {
-  const expectedHost = normalizeHostname(hostname || url);
-  const expectedBucket = computeUrlBucket(url);
-
-  const sessionStore = getStorageSafe(win, 'sessionStorage');
-  if (sessionStore) {
-    try {
-      const hit = parseEntry(
-        sessionStore.getItem(FAST_CACHE_KEY),
-        expectedHost,
-        expectedBucket,
-        now,
-        expectedExtVersion,
-      );
-      if (hit) {
-        return hit;
-      }
-    } catch {
-      // Ignore restricted storage access.
-    }
-  }
-
-  const localStore = getStorageSafe(win, 'localStorage');
-  if (localStore) {
-    try {
-      const hit = parseEntry(
-        localStore.getItem(FAST_CACHE_KEY),
-        expectedHost,
-        expectedBucket,
-        now,
-        expectedExtVersion,
-      );
-      if (hit) {
-        return hit;
-      }
-    } catch {
-      // Ignore restricted storage access.
-    }
-  }
-
-  return null;
-}
-
-/**
- * Persist a fast-cache entry to both `sessionStorage` and `localStorage` safely.
- * Skips entries whose CSS exceeds `FAST_CACHE_MAX_BYTES` (`450_000` bytes) without throwing,
- * and avoids `TextEncoder` completely whenever `css.length * 3 <= FAST_CACHE_MAX_BYTES`.
- */
-export function writeFastThemeCache(
-  win: Window,
   entry: FastThemeCacheEntry,
-): boolean {
+  target?: WarmCacheTarget,
+): Promise<boolean> {
   if (exceedsMaxCacheBytes(entry.css)) {
-    clearFastThemeCache(win);
+    await clearFastThemeCache(url, target, entry.urlBucket);
     return false;
   }
 
-  let serialized: string;
+  const transport = resolveTransport(target);
+  if (!transport) {
+    return false;
+  }
+
   try {
-    serialized = JSON.stringify(entry);
+    return await transport.write({
+      url,
+      urlBucket: entry.urlBucket,
+      entry,
+    });
   } catch {
     return false;
   }
-
-  let wroteAny = false;
-
-  const sessionStore = getStorageSafe(win, 'sessionStorage');
-  if (sessionStore) {
-    try {
-      sessionStore.setItem(FAST_CACHE_KEY, serialized);
-      wroteAny = true;
-    } catch {
-      // Ignore quota exceeded or disabled storage.
-    }
-  }
-
-  const localStore = getStorageSafe(win, 'localStorage');
-  if (localStore) {
-    try {
-      localStore.setItem(FAST_CACHE_KEY, serialized);
-      wroteAny = true;
-    } catch {
-      // Ignore quota exceeded or disabled storage.
-    }
-  }
-
-  return wroteAny;
 }
 
 /**
- * Remove any persisted fast-cache entry from both `sessionStorage` and `localStorage`.
+ * Clear either a specific URL/bucket's cached warm entries or the entire warm cache.
  */
-export function clearFastThemeCache(win: Window): void {
-  const sessionStore = getStorageSafe(win, 'sessionStorage');
-  if (sessionStore) {
-    try {
-      sessionStore.removeItem(FAST_CACHE_KEY);
-    } catch {
-      // Ignore storage errors.
+export async function clearFastThemeCache(
+  url?: string,
+  target?: WarmCacheTarget,
+  explicitBucket?: string,
+): Promise<void> {
+  const transport = resolveTransport(target);
+  if (!transport) {
+    return;
+  }
+  try {
+    const bucket = explicitBucket ?? (url ? computeUrlBucket(url) : undefined);
+    await transport.clear?.(bucket);
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Deferred Idle + bfcache-Safe Warm Cache Writer (`pagehide` + `visibilitychange`)
+// ---------------------------------------------------------------------------
+
+export interface WarmCachePersistParams {
+  readonly url: string;
+  readonly hostname: string;
+  readonly enabled: boolean;
+  readonly config: EffectiveSiteConfig;
+  readonly engine: ActiveEngine;
+  readonly styleIds: readonly string[];
+  readonly urlBucket: string;
+  readonly customCssHash: string;
+  readonly css: string;
+}
+
+export class WarmCacheWriter {
+  private readonly doc: Document;
+  private readonly win: Window;
+  private readonly getTarget: () => WarmCacheTarget;
+  private readonly disabled: boolean;
+  private readonly isRuntimeAlive: RuntimeLivenessCheck;
+
+  private destroyed = false;
+  private lastWrittenKey = '';
+  private pending: {
+    readonly url: string;
+    readonly entry: FastThemeCacheEntry;
+    readonly cacheKey: string;
+  } | null = null;
+  private inFlightPromise: Promise<boolean> | null = null;
+  private timerHandle: { kind: 'idle' | 'timeout'; id: number } | null = null;
+  private pagehideHandler: (() => void) | null = null;
+  private visibilityHandler: (() => void) | null = null;
+
+  constructor(options: {
+    readonly doc: Document;
+    readonly win: Window;
+    readonly getTarget: () => WarmCacheTarget;
+    readonly disabled: boolean;
+    readonly isRuntimeAlive?: RuntimeLivenessCheck;
+  }) {
+    this.doc = options.doc;
+    this.win = options.win;
+    this.getTarget = options.getTarget;
+    this.disabled = options.disabled;
+    this.isRuntimeAlive = createRuntimeLivenessGuard(options.isRuntimeAlive);
+  }
+
+  public enqueue(params: WarmCachePersistParams): void {
+    if (this.disabled || this.destroyed || !params.hostname) {
+      return;
+    }
+
+    const extVersion = getExtensionVersion();
+    const adaptiveFlags = computeAdaptiveCacheFlags(params.config, params.engine);
+    const sig = buildFastCacheSignature({
+      enabled: params.enabled,
+      flavor: params.config.flavor,
+      accent: params.config.accent,
+      oledCrust: params.config.oledCrust,
+      engine: params.engine,
+      styleIds: params.styleIds,
+      urlBucket: params.urlBucket,
+      customCssHash: params.customCssHash,
+      extVersion,
+      adaptiveFlags,
+    });
+    const cacheKey = `${params.hostname}|${sig}|${hashCustomCss(params.css)}`;
+    if (
+      (cacheKey === this.lastWrittenKey && this.pending === null) ||
+      this.pending?.cacheKey === cacheKey
+    ) {
+      return;
+    }
+
+    const palette = getFlavorPalette(params.config.flavor, params.config.oledCrust);
+    const entry: FastThemeCacheEntry = {
+      v: 2,
+      extVersion,
+      hostname: params.hostname,
+      enabled: params.enabled,
+      flavor: params.config.flavor,
+      accent: params.config.accent,
+      oledCrust: params.config.oledCrust,
+      isDark: params.config.isDark,
+      baseBg: palette.colors.base.hex,
+      engine: params.engine,
+      styleIds: [...params.styleIds],
+      urlBucket: params.urlBucket,
+      customCssHash: params.customCssHash,
+      adaptiveFlags,
+      css: params.css,
+      savedAt: Date.now(),
+    };
+
+    if (!params.enabled || params.css.length === 0) {
+      this.cancel();
+      this.lastWrittenKey = cacheKey;
+      this.inFlightPromise = writeFastThemeCache(
+        params.url,
+        entry,
+        this.getTarget(),
+      ).catch(() => false);
+      return;
+    }
+
+    this.pending = { url: params.url, entry, cacheKey };
+    this.attachFlushListeners();
+    this.scheduleIdleFlush();
+  }
+
+  public async flush(): Promise<boolean> {
+    this.cancelTimer();
+    const pending = this.pending;
+    if (!pending) {
+      return this.inFlightPromise ? this.inFlightPromise : false;
+    }
+    this.pending = null;
+    if (this.disabled || this.destroyed) {
+      return false;
+    }
+    this.lastWrittenKey = pending.cacheKey;
+    const task = writeFastThemeCache(
+      pending.url,
+      pending.entry,
+      this.getTarget(),
+    ).catch(() => false);
+    this.inFlightPromise = task;
+    return task;
+  }
+
+  public cancel(): void {
+    this.cancelTimer();
+    this.pending = null;
+  }
+
+  public destroy(): void {
+    this.destroyed = true;
+    this.cancel();
+    this.detachFlushListeners();
+  }
+
+  private scheduleIdleFlush(): void {
+    if (this.timerHandle !== null || this.destroyed) {
+      return;
+    }
+    const run = () => {
+      this.timerHandle = null;
+      if (!this.isRuntimeAlive()) {
+        this.destroy();
+        return;
+      }
+      void this.flush();
+    };
+    if (typeof this.win.requestIdleCallback === 'function') {
+      this.timerHandle = {
+        kind: 'idle',
+        id: this.win.requestIdleCallback(run, { timeout: 250 }),
+      };
+    } else {
+      this.timerHandle = { kind: 'timeout', id: this.win.setTimeout(run, 0) };
     }
   }
 
-  const localStore = getStorageSafe(win, 'localStorage');
-  if (localStore) {
-    try {
-      localStore.removeItem(FAST_CACHE_KEY);
-    } catch {
-      // Ignore storage errors.
+  private cancelTimer(): void {
+    if (!this.timerHandle) {
+      return;
+    }
+    const { kind, id } = this.timerHandle;
+    this.timerHandle = null;
+    if (kind === 'idle') {
+      if (typeof this.win.cancelIdleCallback === 'function') {
+        this.win.cancelIdleCallback(id);
+      }
+    } else {
+      this.win.clearTimeout(id);
+    }
+  }
+
+  private attachFlushListeners(): void {
+    if (this.pagehideHandler === null && typeof this.win.addEventListener === 'function') {
+      this.pagehideHandler = () => {
+        if (!this.isRuntimeAlive()) {
+          this.destroy();
+          return;
+        }
+        void this.flush();
+      };
+      this.win.addEventListener('pagehide', this.pagehideHandler);
+    }
+    if (
+      this.visibilityHandler === null &&
+      typeof this.doc.addEventListener === 'function'
+    ) {
+      this.visibilityHandler = () => {
+        if (!this.isRuntimeAlive()) {
+          this.destroy();
+          return;
+        }
+        if (this.doc.visibilityState === 'hidden') {
+          void this.flush();
+        }
+      };
+      this.doc.addEventListener('visibilitychange', this.visibilityHandler);
+    }
+  }
+
+  private detachFlushListeners(): void {
+    if (
+      this.pagehideHandler !== null &&
+      typeof this.win.removeEventListener === 'function'
+    ) {
+      this.win.removeEventListener('pagehide', this.pagehideHandler);
+      this.pagehideHandler = null;
+    }
+    if (
+      this.visibilityHandler !== null &&
+      typeof this.doc.removeEventListener === 'function'
+    ) {
+      this.doc.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
     }
   }
 }

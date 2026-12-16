@@ -1,91 +1,81 @@
 /**
- * Smart Universal Adaptive Theming Engine (Two-Layer Architecture — zero `filter: invert()`).
+ * Smart Universal Adaptive Theming Engine — Layer B Incremental Harmonizer.
  *
- * Layer A (`buildAdaptiveCss`):
- *   Instant zero-FOUC semantic stylesheet injected at `document_start`:
- *   - Themes root canvas (`html, body`), typography, links, `pre/code`, `blockquote`,
- *     tables, form controls, dialogs/menus, and CSP-safe attribute tiers
- *     (`data-ctp-bg`, `data-ctp-fg`, `data-ctp-border`, `data-ctp-tint`).
- *   - Does NOT blindly slap flat background boxes onto nested `<header>`/`<nav>`/`<aside>`/`<footer>`
- *     elements inside cards/articles — Layer B classifies real opaque surfaces instead.
- *   - Strictly leaves `img, picture, video, canvas, iframe, embed, object, svg` untouched.
- *
- * Layer B (`AdaptiveHarmonizer`):
- *   Incremental, idle-scheduled color harmonizer with a hard `<= 4ms` slice budget
- *   and batched read-then-write passes (zero layout thrash, 60/120fps safe):
- *   - Monotonic, authentic Catppuccin surface depth hierarchy:
- *     - Dark flavors on light sites: `#fff` -> `base`, subtle chrome (`header`/`nav`/`aside`) -> `mantle`,
- *       elevated cards/inputs/badges (`#f6f8fa`/`#f5f5f5`) -> `surface0`, mid-light grays -> `surface0`/`surface1`.
- *     - Dark flavors on dark sites: deepest darks -> `crust`/`mantle`, primary darks -> `base`,
- *       elevated dark surfaces -> `surface0`/`surface1`.
- *     - Latte (light flavor): `#fff` -> `base`, secondary -> `mantle`, deeper chrome -> `crust`, controls -> `surface0`.
- *   - Light-pastel blowout rescue (`data-ctp-tint="<hue>"`): converts blinding high-luminance pastel
- *     banners (`lum >= 0.72`, e.g. `#e8f0fe`, `#fef7e0`, `#fce8e6`, `#e6f4ea`, `#f3e8ff`) on dark flavors
- *     into authentic dark Catppuccin tinted glass surfaces while preserving mid-luminance saturated brand CTAs.
- *   - Inspects all 4 border edges (`top`/`bottom`/`left`/`right`) for clean single-sided divider theming.
- *   - Enforces WCAG AA contrast via `contrastRatio` from `src/shared/palette.ts`.
- *   - Tracks `adaptiveNodesStyled` and strips all `data-ctp-*` attributes cleanly on teardown.
+ * Modular architecture:
+ * - `./adaptive-color.ts`: pure CSS Color 4 (`oklch`, `oklab`, `display-p3`, `hsl`, `rgb`)
+ *   parsing & WCAG AA color classification.
+ * - `./adaptive-css.ts`: Layer A semantic CSS, per-side border-edge preservation
+ *   (CSS triangle carets stay triangles!), and open Shadow DOM stylesheet builder.
+ * - `./adaptive.ts` (this file): strictly `<= 4ms`-budgeted read-then-write DOM
+ *   harmonizer with:
+ *   1. Deferred hidden-element tracking (`deferredHidden` + ancestor `hiddenContainers`
+ *      + scoped visibility attribute observer) so CSS-toggled dropdowns, modals, and
+ *      tabs harmonize immediately when revealed!
+ *   2. In-place monotonic `scanGeneration` flavor switching (zero full-page strip flash!).
+ *   3. Per-side transparent border preservation (`data-ctp-border-edges`).
+ *   4. CSS gradient background protection (`linear-gradient`/`radial-gradient`/`conic-gradient`)
+ *      and open Shadow DOM traversal with managed `<style data-ctp-managed="1">`.
  */
 
-import { contrastRatio, relativeLuminance } from '../shared/palette';
 import type {
-  AccentId,
   EffectiveSiteConfig,
   FlavorPalette,
   RgbTuple,
 } from '../shared/types';
+import {
+  BG_TIER_SET,
+  classifyElementColors,
+  getTintedDarkSurfaceRgb,
+  parseCssColor,
+  TINT_HUE_SET,
+  type BgTier,
+  type BorderTier,
+  type FgTier,
+  type ParsedRgba,
+  type SurfaceRole,
+  type TintHue,
+} from './adaptive-color';
+import {
+  ATTR_BG,
+  ATTR_BORDER,
+  ATTR_BORDER_EDGES,
+  ATTR_FG,
+  ATTR_TINT,
+  buildAdaptiveShadowCss,
+} from './adaptive-css';
+import './file-icons-bridge';
+import { detectPageNonce, STYLE_MANAGED_ATTR } from './injector';
+import {
+  createRuntimeLivenessGuard,
+  type RuntimeLivenessCheck,
+} from './runtime-liveness';
 
-export const ATTR_BG = 'data-ctp-bg';
-export const ATTR_FG = 'data-ctp-fg';
-export const ATTR_BORDER = 'data-ctp-border';
-export const ATTR_TINT = 'data-ctp-tint';
-
-export type BgTier = 'crust' | 'mantle' | 'base' | 'surface0' | 'surface1' | 'surface2';
-
-export type TintHue = 'red' | 'peach' | 'yellow' | 'green' | 'teal' | 'blue' | 'mauve';
-
-export type SurfaceRole = 'chrome' | 'elevated' | 'default';
-
-export type FgTier =
-  | 'text'
-  | 'subtext'
-  | 'muted'
-  | 'accent'
-  | 'accent-fg'
-  | 'crust'
-  | 'base'
-  | TintHue;
-
-export type BorderTier = 'subtle' | 'strong' | 'accent';
-
-export interface ParsedRgba {
-  readonly r: number;
-  readonly g: number;
-  readonly b: number;
-  readonly a: number;
-}
-
-export interface ElementColorInput {
-  readonly bg: ParsedRgba | null;
-  readonly fg: ParsedRgba | null;
-  readonly border: ParsedRgba | null;
-  readonly hasVisibleBorder: boolean;
-  readonly effectiveParentBgRgb: RgbTuple;
-  readonly palette: FlavorPalette;
-  readonly contrastBoost: boolean;
-  readonly surfaceRole?: SurfaceRole;
-  readonly isSyntaxToken?: boolean;
-  readonly hasBgImageUrl?: boolean;
-  readonly isLargeText?: boolean;
-}
-
-export interface ColorClassification {
-  readonly bgTier: BgTier | null;
-  readonly tintHue: TintHue | null;
-  readonly fgTier: FgTier | null;
-  readonly borderTier: BorderTier | null;
-  readonly resolvedSurfaceRgb: RgbTuple;
-}
+export {
+  classifyElementColors,
+  compositeRgba,
+  isLightPastelRgb,
+  isNeutralRgb,
+  mapRgbToTintHue,
+  parseCssColor,
+  pickReadableHueToken,
+  type BgTier,
+  type BorderTier,
+  type ColorClassification,
+  type ElementColorInput,
+  type FgTier,
+  type ParsedRgba,
+  type SurfaceRole,
+  type TintHue,
+} from './adaptive-color';
+export {
+  ATTR_BG,
+  ATTR_BORDER,
+  ATTR_BORDER_EDGES,
+  ATTR_FG,
+  ATTR_TINT,
+  buildAdaptiveCss,
+  buildAdaptiveShadowCss,
+} from './adaptive-css';
 
 export interface AdaptiveHarmonizerOptions {
   readonly doc?: Document;
@@ -94,6 +84,8 @@ export interface AdaptiveHarmonizerOptions {
   readonly sliceBudgetMs?: number;
   /** Maximum elements processed per idle slice. */
   readonly maxBatchPerSlice?: number;
+  /** Optional runtime liveness predicate for orphaned-script detection. */
+  readonly isRuntimeAlive?: RuntimeLivenessCheck;
 }
 
 const SLICE_BUDGET_MS = 4;
@@ -101,22 +93,13 @@ const MAX_BATCH_PER_SLICE = 64;
 const READ_WRITE_CHUNK_SIZE = 16;
 const MAX_QUEUE_SIZE = 2400;
 const MUTATION_DEBOUNCE_MS = 60;
+export const RESAMPLE_COOLDOWN_MS = 250;
 const IDLE_TIMEOUT_MS = 120;
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const LIGHT_PASTEL_LUM_THRESHOLD = 0.72;
-const DARK_TINT_ALPHA = 0.14;
-
-const TINT_HUES: readonly TintHue[] = [
-  'red',
-  'peach',
-  'yellow',
-  'green',
-  'teal',
-  'blue',
-  'mauve',
-] as const;
-
-const TINT_HUE_SET: ReadonlySet<string> = new Set(TINT_HUES);
+const SHADOW_STYLE_ATTR = 'data-ctp-adaptive-shadow';
+const VISIBILITY_ATTRIBUTES = ['class', 'style', 'hidden', 'open', 'aria-hidden'];
+const HIDDEN_ANCESTOR_DEPTH = 3;
+const MUTATION_ANCESTOR_DEDUP_DEPTH = 16;
 
 const ALWAYS_SKIP_TAGS: ReadonlySet<string> = new Set([
   'SCRIPT',
@@ -189,862 +172,15 @@ const ELEVATED_ROLES: ReadonlySet<string> = new Set([
   'searchbox',
 ]);
 
-const NAMED_COLORS: Readonly<Record<string, ParsedRgba>> = {
-  transparent: { r: 0, g: 0, b: 0, a: 0 },
-  white: { r: 255, g: 255, b: 255, a: 1 },
-  black: { r: 0, g: 0, b: 0, a: 1 },
-  gray: { r: 128, g: 128, b: 128, a: 1 },
-  grey: { r: 128, g: 128, b: 128, a: 1 },
-  silver: { r: 192, g: 192, b: 192, a: 1 },
-  whitesmoke: { r: 245, g: 245, b: 245, a: 1 },
-  gainsboro: { r: 220, g: 220, b: 220, a: 1 },
-  lightgray: { r: 211, g: 211, b: 211, a: 1 },
-  lightgrey: { r: 211, g: 211, b: 211, a: 1 },
-  darkgray: { r: 169, g: 169, b: 169, a: 1 },
-  darkgrey: { r: 169, g: 169, b: 169, a: 1 },
-  dimgray: { r: 105, g: 105, b: 105, a: 1 },
-  dimgrey: { r: 105, g: 105, b: 105, a: 1 },
-  red: { r: 255, g: 0, b: 0, a: 1 },
-  green: { r: 0, g: 128, b: 0, a: 1 },
-  blue: { r: 0, g: 0, b: 255, a: 1 },
-  yellow: { r: 255, g: 255, b: 0, a: 1 },
-  orange: { r: 255, g: 165, b: 0, a: 1 },
-  purple: { r: 128, g: 0, b: 128, a: 1 },
-  navy: { r: 0, g: 0, b: 128, a: 1 },
-  teal: { r: 0, g: 128, b: 128, a: 1 },
-  maroon: { r: 128, g: 0, b: 0, a: 1 },
-};
-
-const BG_TIER_SET: ReadonlySet<string> = new Set<BgTier>([
-  'crust',
-  'mantle',
-  'base',
-  'surface0',
-  'surface1',
-  'surface2',
-]);
-
-// ---------------------------------------------------------------------------
-// Layer A: Instant Zero-FOUC Semantic Adaptive Stylesheet
-// ---------------------------------------------------------------------------
-
-/**
- * Generate the Layer A adaptive stylesheet injected at `document_start`.
- * Strictly avoids `filter: invert()`, avoids flat landmark box-slapping, and
- * never blanket-styles media/SVG elements.
- */
-export function buildAdaptiveCss(config: EffectiveSiteConfig): string {
-  const scope = 'html[data-ctp-engine="adaptive"]';
-  const visitedColor =
-    config.accent === 'mauve' ? 'var(--ctp-lavender)' : 'var(--ctp-mauve)';
-  const mediaGuard = config.preserveMedia
-    ? ':not(img):not(picture):not(video):not(canvas):not(iframe):not(embed):not(object):not(svg)'
-    : '';
-  const mutedColor = config.adaptiveContrastBoost
-    ? 'var(--ctp-text-secondary)'
-    : 'var(--ctp-text-muted)';
-
-  const rules: string[] = [
-    // Root canvas — instant zero-FOUC backdrop
-    `${scope},${scope} body{background-color:var(--ctp-bg) !important;color:var(--ctp-text-primary);}`,
-
-    // Typography (no blanket background-color on landmarks so nested headers/asides stay natural)
-    `:where(${scope} h1,${scope} h2,${scope} h3,${scope} h4,${scope} h5,${scope} h6){color:var(--ctp-text-primary);}`,
-    `:where(${scope} small,${scope} figcaption,${scope} caption){color:${mutedColor};}`,
-    `:where(${scope} hr){border-color:var(--ctp-border);background-color:var(--ctp-border);}`,
-    `:where(${scope} mark){background-color:rgba(var(--ctp-yellow-rgb),0.28);color:var(--ctp-text-primary);}`,
-
-    // Links
-    `:where(${scope} a:any-link){color:var(--ctp-link);text-decoration-color:rgba(var(--ctp-accent-rgb),0.55);}`,
-    `:where(${scope} a:any-link:hover){text-decoration-color:var(--ctp-accent);}`,
-    `:where(${scope} a:visited){color:${visitedColor};}`,
-
-    // Code & preformatted blocks (preserves inline syntax span colors)
-    `:where(${scope} pre,${scope} code,${scope} kbd,${scope} samp){background-color:var(--ctp-code-bg);color:var(--ctp-text-primary);border-color:var(--ctp-border);}`,
-    `:where(${scope} pre code){background-color:transparent;}`,
-    `:where(${scope} kbd){background-color:var(--ctp-surface-0);border:1px solid var(--ctp-border-strong);}`,
-
-    // Blockquotes
-    `:where(${scope} blockquote){background-color:var(--ctp-bg-mantle);border-left-color:var(--ctp-accent);color:var(--ctp-text-secondary);}`,
-
-    // Tables
-    `:where(${scope} table){background-color:var(--ctp-bg);color:var(--ctp-text-primary);border-color:var(--ctp-border);}`,
-    `:where(${scope} th){background-color:var(--ctp-surface-0);color:var(--ctp-text-primary);border-color:var(--ctp-border);}`,
-    `:where(${scope} td){border-color:var(--ctp-border);}`,
-    `:where(${scope} tr:nth-child(even) > td){background-color:rgba(var(--ctp-surface0-rgb),0.32);}`,
-
-    // Form controls
-    `:where(${scope} input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="image"]),${scope} textarea,${scope} select){background-color:var(--ctp-surface-0);color:var(--ctp-text-primary);border-color:var(--ctp-border-strong);caret-color:var(--ctp-accent);}`,
-    `:where(${scope} input::placeholder,${scope} textarea::placeholder){color:var(--ctp-overlay1);}`,
-    `:where(${scope} input[type="checkbox"],${scope} input[type="radio"],${scope} input[type="range"],${scope} progress){accent-color:var(--ctp-accent);}`,
-    `:where(${scope} button,${scope} input[type="button"],${scope} input[type="submit"],${scope} input[type="reset"]){background-color:var(--ctp-surface-0);color:var(--ctp-text-primary);border-color:var(--ctp-border-strong);}`,
-    `:where(${scope} button:hover,${scope} input[type="button"]:hover,${scope} input[type="submit"]:hover){background-color:var(--ctp-surface-1);}`,
-    `:where(${scope} input:focus-visible,${scope} textarea:focus-visible,${scope} select:focus-visible,${scope} button:focus-visible,${scope} a:focus-visible){outline:2px solid var(--ctp-accent);outline-offset:1px;}`,
-
-    // Dialogs, menus, popovers, details
-    `:where(${scope} dialog,${scope} [role="dialog"],${scope} [role="menu"],${scope} [role="listbox"],${scope} [role="tooltip"],${scope} details){background-color:var(--ctp-bg-mantle);color:var(--ctp-text-primary);border-color:var(--ctp-border);}`,
-    `${scope} dialog::backdrop{background-color:rgba(var(--ctp-crust-rgb),0.65);}`,
-
-    // Layer B Surface Tiers (attribute-driven; zero inline style mutations -> CSP safe)
-    `${scope} [${ATTR_BG}="crust"]${mediaGuard}{background-color:var(--ctp-bg-crust) !important;}`,
-    `${scope} [${ATTR_BG}="mantle"]${mediaGuard}{background-color:var(--ctp-bg-mantle) !important;}`,
-    `${scope} [${ATTR_BG}="base"]${mediaGuard}{background-color:var(--ctp-bg) !important;}`,
-    `${scope} [${ATTR_BG}="surface0"]${mediaGuard}{background-color:var(--ctp-surface-0) !important;}`,
-    `${scope} [${ATTR_BG}="surface1"]${mediaGuard}{background-color:var(--ctp-surface-1) !important;}`,
-    `${scope} [${ATTR_BG}="surface2"]${mediaGuard}{background-color:var(--ctp-surface-2) !important;}`,
-
-    // Layer B Dark-Mode Tinted Surfaces (rescues blinding light-pastel callouts/alerts)
-    ...TINT_HUES.map(
-      (hue) =>
-        `${scope} [${ATTR_TINT}="${hue}"]${mediaGuard}{background-color:rgba(var(--ctp-${hue}-rgb),${DARK_TINT_ALPHA}) !important;border-color:rgba(var(--ctp-${hue}-rgb),0.35) !important;color:var(--ctp-text-primary);}`,
-    ),
-
-    // Layer B Foreground Tiers (WCAG AA enforced)
-    `${scope} [${ATTR_FG}="text"]${mediaGuard}{color:var(--ctp-text-primary) !important;}`,
-    `${scope} [${ATTR_FG}="subtext"]${mediaGuard}{color:var(--ctp-text-secondary) !important;}`,
-    `${scope} [${ATTR_FG}="muted"]${mediaGuard}{color:${mutedColor} !important;}`,
-    `${scope} [${ATTR_FG}="accent"]${mediaGuard}{color:var(--ctp-accent) !important;}`,
-    `${scope} [${ATTR_FG}="accent-fg"]${mediaGuard}{color:var(--ctp-accent-fg) !important;}`,
-    `${scope} [${ATTR_FG}="crust"]${mediaGuard}{color:var(--ctp-crust) !important;}`,
-    `${scope} [${ATTR_FG}="base"]${mediaGuard}{color:var(--ctp-base) !important;}`,
-    `${scope} [${ATTR_FG}="red"]${mediaGuard}{color:var(--ctp-red) !important;}`,
-    `${scope} [${ATTR_FG}="peach"]${mediaGuard}{color:var(--ctp-peach) !important;}`,
-    `${scope} [${ATTR_FG}="yellow"]${mediaGuard}{color:var(--ctp-yellow) !important;}`,
-    `${scope} [${ATTR_FG}="green"]${mediaGuard}{color:var(--ctp-green) !important;}`,
-    `${scope} [${ATTR_FG}="teal"]${mediaGuard}{color:var(--ctp-teal) !important;}`,
-    `${scope} [${ATTR_FG}="blue"]${mediaGuard}{color:var(--ctp-blue) !important;}`,
-    `${scope} [${ATTR_FG}="mauve"]${mediaGuard}{color:var(--ctp-mauve) !important;}`,
-
-    // Layer B Border Tiers
-    `${scope} [${ATTR_BORDER}="subtle"]${mediaGuard}{border-color:var(--ctp-border) !important;}`,
-    `${scope} [${ATTR_BORDER}="strong"]${mediaGuard}{border-color:var(--ctp-border-strong) !important;}`,
-    `${scope} [${ATTR_BORDER}="accent"]${mediaGuard}{border-color:var(--ctp-accent) !important;}`,
-  ];
-
-  return rules.join('\n');
+interface DetectedBorders {
+  readonly color: ParsedRgba;
+  /**
+   * Space-separated opaque edge tokens (`"t"`, `"r"`, `"b"`, `"l"`) when the
+   * element mixes opaque border sides with visible-width transparent sides
+   * (e.g. CSS triangle carets). `null` when all visible-width sides are opaque.
+   */
+  readonly opaqueEdgesOnly: string | null;
 }
-
-// ---------------------------------------------------------------------------
-// Pure Color Parsing & Harmonization Primitives (Exported for Unit Testing)
-// ---------------------------------------------------------------------------
-
-function clampByte(n: number): number {
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.min(255, Math.round(n)));
-}
-
-function clampAlpha(n: number): number {
-  if (!Number.isFinite(n)) return 1;
-  return Math.max(0, Math.min(1, n));
-}
-
-function parseChannelValue(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (trimmed === 'none') return 0;
-  if (trimmed.endsWith('%')) {
-    const pct = parseFloat(trimmed.slice(0, -1));
-    return Number.isFinite(pct) ? clampByte((pct / 100) * 255) : null;
-  }
-  const n = parseFloat(trimmed);
-  return Number.isFinite(n) ? clampByte(n) : null;
-}
-
-function parseAlphaValue(raw: string | undefined): number {
-  if (!raw) return 1;
-  const trimmed = raw.trim();
-  if (trimmed === 'none') return 0;
-  if (trimmed.endsWith('%')) {
-    const pct = parseFloat(trimmed.slice(0, -1));
-    return Number.isFinite(pct) ? clampAlpha(pct / 100) : 1;
-  }
-  const n = parseFloat(trimmed);
-  return Number.isFinite(n) ? clampAlpha(n) : 1;
-}
-
-function parseCssNumberOrPct(raw: string, pctBasis: number): number | null {
-  const trimmed = raw.trim();
-  if (trimmed === 'none') return 0;
-  if (trimmed.endsWith('%')) {
-    const pct = parseFloat(trimmed.slice(0, -1));
-    return Number.isFinite(pct) ? (pct / 100) * pctBasis : null;
-  }
-  const n = parseFloat(trimmed);
-  return Number.isFinite(n) ? n : null;
-}
-
-function parseCssAngleDeg(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (trimmed === 'none') return 0;
-  let deg: number;
-  if (trimmed.endsWith('turn')) {
-    deg = parseFloat(trimmed.slice(0, -4)) * 360;
-  } else if (trimmed.endsWith('grad')) {
-    deg = parseFloat(trimmed.slice(0, -4)) * 0.9;
-  } else if (trimmed.endsWith('rad')) {
-    deg = parseFloat(trimmed.slice(0, -3)) * (180 / Math.PI);
-  } else if (trimmed.endsWith('deg')) {
-    deg = parseFloat(trimmed.slice(0, -3));
-  } else {
-    deg = parseFloat(trimmed);
-  }
-  return Number.isFinite(deg) ? deg : null;
-}
-
-function linearToSrgbByte(c: number): number {
-  if (!Number.isFinite(c) || c <= 0) return 0;
-  if (c >= 1) return 255;
-  const srgb =
-    c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
-  return clampByte(srgb * 255);
-}
-
-function srgbTransferToLinear(c: number): number {
-  const sign = c < 0 ? -1 : 1;
-  const abs = Math.abs(c);
-  return abs <= 0.04045
-    ? c / 12.92
-    : sign * Math.pow((abs + 0.055) / 1.055, 2.4);
-}
-
-function oklabToSrgb(
-  L: number,
-  a: number,
-  b: number,
-  alpha: number,
-): ParsedRgba {
-  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
-
-  const l = l_ * l_ * l_;
-  const m = m_ * m_ * m_;
-  const s = s_ * s_ * s_;
-
-  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-
-  return {
-    r: linearToSrgbByte(lr),
-    g: linearToSrgbByte(lg),
-    b: linearToSrgbByte(lb),
-    a: alpha,
-  };
-}
-
-function hslToSrgb(
-  hDeg: number,
-  satPct: number,
-  lightPct: number,
-  alpha: number,
-): ParsedRgba {
-  const h = ((hDeg % 360) + 360) % 360;
-  const s = Math.max(0, Math.min(1, satPct / 100));
-  const l = Math.max(0, Math.min(1, lightPct / 100));
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const hp = h / 60;
-  const x = c * (1 - Math.abs((hp % 2) - 1));
-  let r1 = 0;
-  let g1 = 0;
-  let b1 = 0;
-  if (hp < 1) {
-    r1 = c;
-    g1 = x;
-  } else if (hp < 2) {
-    r1 = x;
-    g1 = c;
-  } else if (hp < 3) {
-    g1 = c;
-    b1 = x;
-  } else if (hp < 4) {
-    g1 = x;
-    b1 = c;
-  } else if (hp < 5) {
-    r1 = x;
-    b1 = c;
-  } else {
-    r1 = c;
-    b1 = x;
-  }
-  const m = l - c / 2;
-  return {
-    r: clampByte((r1 + m) * 255),
-    g: clampByte((g1 + m) * 255),
-    b: clampByte((b1 + m) * 255),
-    a: alpha,
-  };
-}
-
-/**
- * Parse a CSS color string (`rgb()`, `rgba()`, `hsl()`, `hsla()`, CSS Color 4
- * `oklch()`, `oklab()`, `color(srgb|srgb-linear|display-p3 ...)`, `#hex`, or
- * common named colors) into `{ r, g, b, a }`.
- */
-export function parseCssColor(raw: string | null | undefined): ParsedRgba | null {
-  if (!raw) {
-    return null;
-  }
-  const s = raw.trim().toLowerCase();
-  if (!s || s === 'none' || s === 'initial' || s === 'inherit' || s === 'unset') {
-    return null;
-  }
-
-  const named = NAMED_COLORS[s];
-  if (named) {
-    return named;
-  }
-
-  // Hex (#rgb, #rgba, #rrggbb, #rrggbbaa)
-  if (s.startsWith('#')) {
-    const hex = s.slice(1);
-    if (hex.length === 3 || hex.length === 4) {
-      const r = parseInt(hex[0]! + hex[0]!, 16);
-      const g = parseInt(hex[1]! + hex[1]!, 16);
-      const b = parseInt(hex[2]! + hex[2]!, 16);
-      const a =
-        hex.length === 4 ? parseInt(hex[3]! + hex[3]!, 16) / 255 : 1;
-      if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
-        return null;
-      }
-      return { r, g, b, a: clampAlpha(a) };
-    }
-    if (hex.length === 6 || hex.length === 8) {
-      const r = parseInt(hex.slice(0, 2), 16);
-      const g = parseInt(hex.slice(2, 4), 16);
-      const b = parseInt(hex.slice(4, 6), 16);
-      const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
-      if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
-        return null;
-      }
-      return { r, g, b, a: clampAlpha(a) };
-    }
-    return null;
-  }
-
-  const open = s.indexOf('(');
-  const close = s.lastIndexOf(')');
-  if (open === -1 || close <= open) {
-    return null;
-  }
-  const fn = s.slice(0, open).trim();
-  const inner = s.slice(open + 1, close).trim();
-
-  // rgb(...) / rgba(...) — comma or CSS Color 4 space/slash syntax
-  if (fn === 'rgb' || fn === 'rgba') {
-    let c0: string;
-    let c1: string;
-    let c2: string;
-    let alphaPart: string | undefined;
-    if (inner.includes(',')) {
-      const parts = inner.split(',');
-      if (parts.length < 3 || parts.length > 4) return null;
-      c0 = parts[0]!;
-      c1 = parts[1]!;
-      c2 = parts[2]!;
-      alphaPart = parts[3];
-    } else {
-      const [rgbPart, aPart] = inner.split('/');
-      const channels = (rgbPart ?? '').trim().split(/\s+/);
-      if (channels.length !== 3) return null;
-      c0 = channels[0]!;
-      c1 = channels[1]!;
-      c2 = channels[2]!;
-      alphaPart = aPart;
-    }
-    const r = parseChannelValue(c0);
-    const g = parseChannelValue(c1);
-    const b = parseChannelValue(c2);
-    if (r === null || g === null || b === null) return null;
-    return { r, g, b, a: parseAlphaValue(alphaPart) };
-  }
-
-  // hsl(...) / hsla(...) — comma or CSS Color 4 space/slash syntax
-  if (fn === 'hsl' || fn === 'hsla') {
-    let c0: string;
-    let c1: string;
-    let c2: string;
-    let alphaPart: string | undefined;
-    if (inner.includes(',')) {
-      const parts = inner.split(',');
-      if (parts.length < 3 || parts.length > 4) return null;
-      c0 = parts[0]!;
-      c1 = parts[1]!;
-      c2 = parts[2]!;
-      alphaPart = parts[3];
-    } else {
-      const [hslPart, aPart] = inner.split('/');
-      const channels = (hslPart ?? '').trim().split(/\s+/);
-      if (channels.length !== 3) return null;
-      c0 = channels[0]!;
-      c1 = channels[1]!;
-      c2 = channels[2]!;
-      alphaPart = aPart;
-    }
-    const h = parseCssAngleDeg(c0);
-    const sat = parseCssNumberOrPct(c1, 100);
-    const light = parseCssNumberOrPct(c2, 100);
-    if (h === null || sat === null || light === null) return null;
-    return hslToSrgb(h, sat, light, parseAlphaValue(alphaPart));
-  }
-
-  // oklch(L C H [/ alpha]) — Tailwind v4 default color serialization
-  if (fn === 'oklch') {
-    const [chPart, alphaPart] = inner.split('/');
-    const channels = (chPart ?? '').trim().split(/\s+/);
-    if (channels.length !== 3) return null;
-    const L = parseCssNumberOrPct(channels[0]!, 1);
-    const C = parseCssNumberOrPct(channels[1]!, 0.4);
-    const H = parseCssAngleDeg(channels[2]!);
-    if (L === null || C === null || H === null) return null;
-    const rad = (H * Math.PI) / 180;
-    const a = C * Math.cos(rad);
-    const b = C * Math.sin(rad);
-    return oklabToSrgb(L, a, b, parseAlphaValue(alphaPart));
-  }
-
-  // oklab(L a b [/ alpha])
-  if (fn === 'oklab') {
-    const [chPart, alphaPart] = inner.split('/');
-    const channels = (chPart ?? '').trim().split(/\s+/);
-    if (channels.length !== 3) return null;
-    const L = parseCssNumberOrPct(channels[0]!, 1);
-    const a = parseCssNumberOrPct(channels[1]!, 0.4);
-    const b = parseCssNumberOrPct(channels[2]!, 0.4);
-    if (L === null || a === null || b === null) return null;
-    return oklabToSrgb(L, a, b, parseAlphaValue(alphaPart));
-  }
-
-  // color(srgb | srgb-linear | display-p3 r g b [/ alpha])
-  if (fn === 'color') {
-    const [chPart, alphaPart] = inner.split('/');
-    const tokens = (chPart ?? '').trim().split(/\s+/);
-    if (tokens.length !== 4) return null;
-    const space = tokens[0]!;
-    const c0 = parseCssNumberOrPct(tokens[1]!, 1);
-    const c1 = parseCssNumberOrPct(tokens[2]!, 1);
-    const c2 = parseCssNumberOrPct(tokens[3]!, 1);
-    if (c0 === null || c1 === null || c2 === null) return null;
-    const alpha = parseAlphaValue(alphaPart);
-
-    if (space === 'srgb') {
-      return {
-        r: clampByte(c0 * 255),
-        g: clampByte(c1 * 255),
-        b: clampByte(c2 * 255),
-        a: alpha,
-      };
-    }
-    if (space === 'srgb-linear') {
-      return {
-        r: linearToSrgbByte(c0),
-        g: linearToSrgbByte(c1),
-        b: linearToSrgbByte(c2),
-        a: alpha,
-      };
-    }
-    if (space === 'display-p3') {
-      const pr = srgbTransferToLinear(c0);
-      const pg = srgbTransferToLinear(c1);
-      const pb = srgbTransferToLinear(c2);
-      const lr = 1.2249401763 * pr - 0.2249401763 * pg;
-      const lg = -0.0420569547 * pr + 1.0420569547 * pg;
-      const lb = -0.0196375546 * pr - 0.0786360456 * pg + 1.0982736002 * pb;
-      return {
-        r: linearToSrgbByte(lr),
-        g: linearToSrgbByte(lg),
-        b: linearToSrgbByte(lb),
-        a: alpha,
-      };
-    }
-  }
-
-  return null;
-}
-
-/**
- * Alpha-composite a foreground RGBA color over an opaque RGB backdrop.
- */
-export function compositeRgba(fg: ParsedRgba, bg: RgbTuple): RgbTuple {
-  if (fg.a >= 0.999) {
-    return [fg.r, fg.g, fg.b];
-  }
-  const a = clampAlpha(fg.a);
-  const inv = 1 - a;
-  return [
-    clampByte(fg.r * a + bg[0] * inv),
-    clampByte(fg.g * a + bg[1] * inv),
-    clampByte(fg.b * a + bg[2] * inv),
-  ];
-}
-
-function rgbToHsl(rgb: RgbTuple): { h: number; s: number; l: number; chroma: number } {
-  const r = rgb[0] / 255;
-  const g = rgb[1] / 255;
-  const b = rgb[2] / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const chroma = max - min;
-  const l = (max + min) / 2;
-
-  if (chroma === 0) {
-    return { h: 0, s: 0, l, chroma: 0 };
-  }
-
-  const s = chroma / (1 - Math.abs(2 * l - 1));
-  let h = 0;
-  if (max === r) {
-    h = ((g - b) / chroma + (g < b ? 6 : 0)) * 60;
-  } else if (max === g) {
-    h = ((b - r) / chroma + 2) * 60;
-  } else {
-    h = ((r - g) / chroma + 4) * 60;
-  }
-  return { h, s, l, chroma };
-}
-
-/**
- * Determine whether an RGB color is a neutral/near-neutral gray, slate, charcoal,
- * or tinted paper surface rather than a deliberate saturated brand/semantic hue.
- */
-export function isNeutralRgb(rgb: RgbTuple): boolean {
-  const { s, l, chroma } = rgbToHsl(rgb);
-  if (chroma < 0.05) {
-    return true;
-  }
-  if (s < 0.18) {
-    return true;
-  }
-  // Cool/warm neutral grays & slates (e.g. Tailwind gray-700/800, slate-50..800)
-  if (chroma < 0.14 && s < 0.36) {
-    return true;
-  }
-  // Very dark near-black slates (e.g. Tailwind gray-900 #111827, slate-900 #0f172a)
-  if (l < 0.14 && chroma < 0.14) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Detect high-luminance pastel-tinted alert/callout surfaces (e.g. `#e8f0fe`,
- * `#fef7e0`, `#fce8e6`, `#e6f4ea`, `#f3e8ff`) that would blind users on dark
- * flavors if skipped as "saturated", while excluding neutral grays/slates and
- * mid-luminance saturated brand CTA buttons (`lum < 0.72`).
- */
-export function isLightPastelRgb(rgb: RgbTuple): boolean {
-  if (relativeLuminance(rgb) < LIGHT_PASTEL_LUM_THRESHOLD) {
-    return false;
-  }
-  const { s, chroma } = rgbToHsl(rgb);
-  return chroma >= 0.05 && s >= 0.35;
-}
-
-const HUE_TO_CATPPUCCIN_ACCENT: ReadonlyArray<{
-  readonly maxHue: number;
-  readonly token: Extract<
-    AccentId,
-    'red' | 'peach' | 'yellow' | 'green' | 'teal' | 'blue' | 'mauve'
-  >;
-}> = [
-  { maxHue: 18, token: 'red' },
-  { maxHue: 42, token: 'peach' },
-  { maxHue: 70, token: 'yellow' },
-  { maxHue: 155, token: 'green' },
-  { maxHue: 195, token: 'teal' },
-  { maxHue: 255, token: 'blue' },
-  { maxHue: 330, token: 'mauve' },
-  { maxHue: 361, token: 'red' },
-];
-
-/**
- * Classify an RGB color's hue angle into the nearest Catppuccin semantic accent family.
- */
-export function mapRgbToTintHue(rgb: RgbTuple): TintHue {
-  const { h } = rgbToHsl(rgb);
-  for (const entry of HUE_TO_CATPPUCCIN_ACCENT) {
-    if (h < entry.maxHue) {
-      return entry.token;
-    }
-  }
-  return 'blue';
-}
-
-/**
- * Map an unreadable saturated color to a WCAG-compliant Catppuccin semantic hue
- * matching its original hue angle (falling back to `text`/`crust`/`base` if needed).
- */
-export function pickReadableHueToken(
-  rgb: RgbTuple,
-  surfaceRgb: RgbTuple,
-  palette: FlavorPalette,
-  minContrast: number,
-): FgTier {
-  const bucket = mapRgbToTintHue(rgb);
-
-  if (contrastRatio(palette.colors[bucket].rgb, surfaceRgb) >= minContrast) {
-    return bucket;
-  }
-
-  return pickBestNeutralContrastFg(surfaceRgb, palette);
-}
-
-function pickBestNeutralContrastFg(
-  surfaceRgb: RgbTuple,
-  palette: FlavorPalette,
-): FgTier {
-  const candidates: ReadonlyArray<{ tier: FgTier; rgb: RgbTuple }> = [
-    { tier: 'text', rgb: palette.colors.text.rgb },
-    { tier: 'crust', rgb: palette.colors.crust.rgb },
-    { tier: 'base', rgb: palette.colors.base.rgb },
-  ];
-  let best = candidates[0]!;
-  let bestRatio = contrastRatio(best.rgb, surfaceRgb);
-  for (let i = 1; i < candidates.length; i++) {
-    const c = candidates[i]!;
-    const ratio = contrastRatio(c.rgb, surfaceRgb);
-    if (ratio > bestRatio) {
-      bestRatio = ratio;
-      best = c;
-    }
-  }
-  return best.tier;
-}
-
-/**
- * Map a neutral background color to a monotonic, authentic Catppuccin surface tier.
- */
-function mapNeutralBackgroundToTier(
-  rgb: RgbTuple,
-  palette: FlavorPalette,
-  surfaceRole: SurfaceRole = 'default',
-): BgTier {
-  const lum = relativeLuminance(rgb);
-
-  if (palette.dark) {
-    // --- Light-mode page surfaces being harmonized to a dark Catppuccin flavor ---
-    // Pure white canvas (#ffffff, #fcfcfd, #fafafa)
-    if (lum >= 0.955) {
-      return surfaceRole === 'chrome' ? 'mantle' : 'base';
-    }
-    // Subtle secondary light surfaces (#f8f9fa, #f6f8fa, #f5f5f5, #f3f4f6, #eaeef2)
-    // Structural navbars/sidebars/footers step recessed to `mantle`; cards/inputs/badges
-    // elevate cleanly to `surface0` (monotonic, zero elevation inversion!).
-    if (lum >= 0.84) {
-      return surfaceRole === 'chrome' ? 'mantle' : 'surface0';
-    }
-    // Mid-light grays (#e5e7eb, #d8dee4 -> surface0; #d1d5db, #cccccc -> surface1)
-    if (lum >= 0.72) {
-      return 'surface0';
-    }
-    if (lum >= 0.38) {
-      return 'surface1';
-    }
-
-    // --- Already-dark page surfaces harmonized cleanly into Catppuccin dark tiers ---
-    if (lum < 0.007) return 'crust';
-    if (lum < 0.03) return 'mantle';
-    if (lum < 0.09) return 'base';
-    if (lum < 0.20) return 'surface0';
-    return 'surface1';
-  }
-
-  // --- Light flavor (Latte) ---
-  // Already-light surfaces
-  if (lum >= 0.955) {
-    return surfaceRole === 'chrome' ? 'mantle' : 'base';
-  }
-  if (lum >= 0.84) {
-    return 'mantle';
-  }
-  if (lum >= 0.72) {
-    return surfaceRole === 'chrome' ? 'crust' : 'surface0';
-  }
-  if (lum >= 0.60) {
-    return 'surface0';
-  }
-  if (lum >= 0.30) {
-    return 'surface1';
-  }
-
-  // Dark-mode surfaces being converted to Latte light hierarchy
-  if (lum < 0.05) {
-    return surfaceRole === 'chrome' ? 'mantle' : 'base';
-  }
-  if (lum < 0.14) {
-    return 'mantle';
-  }
-  return 'surface0';
-}
-
-function getTintedDarkSurfaceRgb(
-  hue: TintHue,
-  palette: FlavorPalette,
-  backdropRgb: RgbTuple,
-): RgbTuple {
-  const accentRgb = palette.colors[hue].rgb;
-  return compositeRgba(
-    { r: accentRgb[0], g: accentRgb[1], b: accentRgb[2], a: DARK_TINT_ALPHA },
-    backdropRgb,
-  );
-}
-
-/**
- * Pure color classification engine for Layer B.
- * Determines whether an element's background, text, and border should be mapped
- * to Catppuccin tiers/tints or preserved intact (saturated brand/semantic elements).
- */
-export function classifyElementColors(
-  input: ElementColorInput,
-): ColorClassification {
-  const {
-    bg,
-    fg,
-    border,
-    hasVisibleBorder,
-    effectiveParentBgRgb,
-    palette,
-    contrastBoost,
-    surfaceRole = 'default',
-    isSyntaxToken = false,
-    hasBgImageUrl = false,
-    isLargeText = false,
-  } = input;
-
-  const minContrast = contrastBoost ? 4.5 : isLargeText ? 3.0 : 4.5;
-
-  // 1. Background Surface Classification
-  let bgTier: BgTier | null = null;
-  let tintHue: TintHue | null = null;
-  let preservedSaturatedBg = false;
-  let resolvedSurfaceRgb: RgbTuple = effectiveParentBgRgb;
-
-  if (bg && bg.a >= 0.08 && !hasBgImageUrl) {
-    const bgRgb: RgbTuple = [bg.r, bg.g, bg.b];
-    if (palette.dark && isLightPastelRgb(bgRgb)) {
-      // Rescue blinding light-pastel banners/alerts (#e8f0fe, #fef7e0, #fce8e6, #e6f4ea, #f3e8ff)
-      // on dark flavors into subtle dark Catppuccin tinted surfaces while keeping
-      // saturated mid-luminance brand CTAs (lum < 0.55) completely untouched.
-      tintHue = mapRgbToTintHue(bgRgb);
-      resolvedSurfaceRgb = getTintedDarkSurfaceRgb(
-        tintHue,
-        palette,
-        effectiveParentBgRgb,
-      );
-    } else if (isNeutralRgb(bgRgb)) {
-      bgTier = mapNeutralBackgroundToTier(bgRgb, palette, surfaceRole);
-      resolvedSurfaceRgb = palette.colors[bgTier].rgb;
-    } else {
-      preservedSaturatedBg = true;
-      resolvedSurfaceRgb = compositeRgba(bg, effectiveParentBgRgb);
-    }
-  } else if (bg && bg.a >= 0.15) {
-    resolvedSurfaceRgb = compositeRgba(bg, effectiveParentBgRgb);
-  }
-
-  // 2. Foreground Text Classification (WCAG AA aware)
-  let fgTier: FgTier | null = null;
-
-  if (fg && fg.a >= 0.1) {
-    const fgRgb: RgbTuple = compositeRgba(fg, resolvedSurfaceRgb);
-    const currentContrast = contrastRatio(fgRgb, resolvedSurfaceRgb);
-    const fgNeutral = isNeutralRgb(fgRgb);
-
-    if (fgNeutral) {
-      if (preservedSaturatedBg) {
-        // Preserve deliberate brand button/badge text pairs (e.g. white on green-600/blue-600);
-        // only intervene if contrast is genuinely broken (< 3.0).
-        if (currentContrast < 3.0) {
-          fgTier = pickBestNeutralContrastFg(resolvedSurfaceRgb, palette);
-        }
-      } else {
-        const fgLum = relativeLuminance(fgRgb);
-        const wrongPolarity = palette.dark ? fgLum < 0.32 : fgLum > 0.42;
-
-        if (
-          bgTier !== null ||
-          tintHue !== null ||
-          wrongPolarity ||
-          currentContrast < minContrast
-        ) {
-          // Determine emphasis tier (primary -> subtext -> muted), strictly gated by WCAG AA
-          const isMuted = fgLum >= 0.22 && fgLum <= 0.48;
-          const isSecondary =
-            !isMuted &&
-            ((fgLum >= 0.09 && fgLum < 0.22) || (fgLum > 0.48 && fgLum <= 0.66));
-
-          if (
-            isMuted &&
-            !contrastBoost &&
-            contrastRatio(palette.colors.subtext0.rgb, resolvedSurfaceRgb) >=
-              minContrast
-          ) {
-            fgTier = 'muted';
-          } else if (
-            (isSecondary || isMuted) &&
-            contrastRatio(palette.colors.subtext1.rgb, resolvedSurfaceRgb) >=
-              (contrastBoost ? 5.5 : minContrast)
-          ) {
-            fgTier = 'subtext';
-          } else if (
-            contrastRatio(palette.colors.text.rgb, resolvedSurfaceRgb) >=
-            minContrast
-          ) {
-            fgTier = 'text';
-          } else {
-            fgTier = pickBestNeutralContrastFg(resolvedSurfaceRgb, palette);
-          }
-        }
-      }
-    } else {
-      // Saturated text (brand link, semantic status badge, or syntax token):
-      // Preserve unless unreadable against the resolved surface.
-      const saturatedMinContrast = isSyntaxToken
-        ? contrastBoost
-          ? 4.0
-          : 3.2
-        : minContrast;
-
-      if (currentContrast < saturatedMinContrast) {
-        fgTier = pickReadableHueToken(
-          fgRgb,
-          resolvedSurfaceRgb,
-          palette,
-          saturatedMinContrast,
-        );
-      }
-    }
-  }
-
-  // 3. Border Classification
-  // Tinted pastel banners receive a matching tinted border from `[data-ctp-tint]`,
-  // so skip overriding them with neutral `data-ctp-border`.
-  let borderTier: BorderTier | null = null;
-  if (tintHue === null && hasVisibleBorder && border && border.a >= 0.08) {
-    const borderRgb: RgbTuple = [border.r, border.g, border.b];
-    if (isNeutralRgb(borderRgb)) {
-      if (bg && bg.a >= 0.5) {
-        const origContrast = contrastRatio(borderRgb, [bg.r, bg.g, bg.b]);
-        borderTier = origContrast >= 2.2 ? 'strong' : 'subtle';
-      } else {
-        const borderLum = relativeLuminance(borderRgb);
-        borderTier = borderLum >= 0.58 || borderLum <= 0.12 ? 'subtle' : 'strong';
-      }
-    }
-    // Saturated semantic/focus borders are preserved intact.
-  }
-
-  return {
-    bgTier,
-    tintHue,
-    fgTier,
-    borderTier,
-    resolvedSurfaceRgb,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Layer B: Incremental Idle-Scheduled DOM Harmonizer
-// ---------------------------------------------------------------------------
 
 function isVisibleBorderEdge(
   widthRaw: string | undefined,
@@ -1058,28 +194,86 @@ function isVisibleBorderEdge(
 }
 
 /**
- * Inspect all four border sides (top -> bottom -> left -> right) so single-sided
- * dividers (`border-bottom` on headers/table cells, `border-left`/`border-right` on
- * sidebars/blockquotes) are detected and harmonized cleanly.
+ * Inspect all four border sides individually so:
+ * - Single-sided dividers (`border-bottom: 1px solid #ddd`, other widths `0`) harmonize normally.
+ * - CSS triangles/carets mixing opaque sides with non-zero transparent sides ONLY
+ *   recolor the opaque edge(s) via `data-ctp-border-edges` without painting transparent edges!
  */
-function detectVisibleBorderColor(style: CSSStyleDeclaration): ParsedRgba | null {
-  if (isVisibleBorderEdge(style.borderTopWidth, style.borderTopStyle)) {
-    const c = parseCssColor(style.borderTopColor);
-    if (c && c.a >= 0.08) return c;
+function detectVisibleBorders(style: CSSStyleDeclaration): DetectedBorders | null {
+  const sides: ReadonlyArray<{
+    readonly token: string;
+    readonly width: string | undefined;
+    readonly bStyle: string | undefined;
+    readonly colorRaw: string | undefined;
+  }> = [
+    {
+      token: 't',
+      width: style.borderTopWidth,
+      bStyle: style.borderTopStyle,
+      colorRaw: style.borderTopColor,
+    },
+    {
+      token: 'r',
+      width: style.borderRightWidth,
+      bStyle: style.borderRightStyle,
+      colorRaw: style.borderRightColor,
+    },
+    {
+      token: 'b',
+      width: style.borderBottomWidth,
+      bStyle: style.borderBottomStyle,
+      colorRaw: style.borderBottomColor,
+    },
+    {
+      token: 'l',
+      width: style.borderLeftWidth,
+      bStyle: style.borderLeftStyle,
+      colorRaw: style.borderLeftColor,
+    },
+  ];
+
+  let firstOpaqueColor: ParsedRgba | null = null;
+  let hasTransparentWidthEdge = false;
+  const opaqueTokens: string[] = [];
+
+  for (let i = 0; i < sides.length; i++) {
+    const side = sides[i]!;
+    if (!isVisibleBorderEdge(side.width, side.bStyle)) {
+      continue;
+    }
+    const parsed = parseCssColor(side.colorRaw);
+    if (parsed && parsed.a >= 0.08) {
+      if (!firstOpaqueColor) {
+        firstOpaqueColor = parsed;
+      }
+      opaqueTokens.push(side.token);
+    } else {
+      hasTransparentWidthEdge = true;
+    }
   }
-  if (isVisibleBorderEdge(style.borderBottomWidth, style.borderBottomStyle)) {
-    const c = parseCssColor(style.borderBottomColor);
-    if (c && c.a >= 0.08) return c;
+
+  if (!firstOpaqueColor) {
+    return null;
   }
-  if (isVisibleBorderEdge(style.borderLeftWidth, style.borderLeftStyle)) {
-    const c = parseCssColor(style.borderLeftColor);
-    if (c && c.a >= 0.08) return c;
+
+  return {
+    color: firstOpaqueColor,
+    opaqueEdgesOnly: hasTransparentWidthEdge ? opaqueTokens.join(' ') : null,
+  };
+}
+
+function hasPreservedBackgroundImage(bgImage: string): {
+  readonly hasUrl: boolean;
+  readonly hasGradient: boolean;
+} {
+  if (!bgImage || bgImage === 'none') {
+    return { hasUrl: false, hasGradient: false };
   }
-  if (isVisibleBorderEdge(style.borderRightWidth, style.borderRightStyle)) {
-    const c = parseCssColor(style.borderRightColor);
-    if (c && c.a >= 0.08) return c;
-  }
-  return null;
+  const lower = bgImage.toLowerCase();
+  return {
+    hasUrl: lower.includes('url(') || lower.includes('image-set('),
+    hasGradient: lower.includes('gradient('),
+  };
 }
 
 function resolveSurfaceRole(
@@ -1103,8 +297,6 @@ function resolveSurfaceRole(
   }
 
   if (CHROME_TAGS.has(tag)) {
-    // Only treat top-level/page-chrome landmarks as recessed chrome; a `<header>` or
-    // `<footer>` nested inside an `<article>` or `<dialog>` stays card-level.
     const nestedInCard =
       typeof el.closest === 'function' &&
       el.closest('article, dialog, [role="dialog"]') !== null;
@@ -1120,31 +312,38 @@ function resolveSurfaceRole(
   return 'default';
 }
 
+interface OriginalColorSample {
+  readonly bg: ParsedRgba | null;
+  readonly fg: ParsedRgba | null;
+  readonly detectedBorder: DetectedBorders | null;
+  readonly surfaceRole: SurfaceRole;
+  readonly hasBgImageUrl: boolean;
+  readonly hasBgGradient: boolean;
+  readonly isLargeText: boolean;
+}
+
 interface PendingWrite {
   readonly el: Element;
+  readonly hadTagBefore: boolean;
   readonly bgTier: BgTier | null;
   readonly tintHue: TintHue | null;
   readonly fgTier: FgTier | null;
   readonly borderTier: BorderTier | null;
+  readonly borderEdges: string | null;
 }
 
-interface IdleDeadlineLike {
-  readonly didTimeout: boolean;
-  timeRemaining(): number;
+interface ChunkCandidate {
+  readonly el: Element;
+  readonly tag: string;
+  readonly insideCodeBlock: boolean;
+  readonly alreadyTagged: boolean;
+  readonly needsResample: boolean;
+  readonly prevResolvedBg: RgbTuple | undefined;
+  strippedInPhase2: boolean;
 }
 
-type IdleCallbackFn = (deadline: IdleDeadlineLike) => void;
-
-function hasIdleCallback(
-  win: Window,
-): win is Window & {
-  requestIdleCallback: (cb: IdleCallbackFn, opts?: { timeout: number }) => number;
-  cancelIdleCallback: (id: number) => void;
-} {
-  return (
-    typeof (win as unknown as { requestIdleCallback?: unknown })
-      .requestIdleCallback === 'function'
-  );
+function hasIdleCallback(win: Window): boolean {
+  return typeof win.requestIdleCallback === 'function';
 }
 
 export class AdaptiveHarmonizer {
@@ -1152,28 +351,47 @@ export class AdaptiveHarmonizer {
   private readonly win: Window;
   private readonly sliceBudgetMs: number;
   private readonly maxBatchPerSlice: number;
+  private readonly isRuntimeAlive: RuntimeLivenessCheck;
 
   private active = false;
   private config: EffectiveSiteConfig | null = null;
   private palette: FlavorPalette | null = null;
 
-  private visited = new WeakSet<Element>();
-  private queued = new WeakSet<Element>();
+  private scanGeneration = 0;
+  private processedGen = new WeakMap<Element, number>();
+  private queuedGen = new WeakMap<Element, number>();
+  private deferredHidden = new WeakSet<Element>();
+  private hiddenContainers = new WeakSet<Element>();
+  private dirtyStyleResample = new WeakSet<Element>();
+  private lastResampleAt = new WeakMap<Element, number>();
   private inCodeSet = new WeakSet<Element>();
   private resolvedBgCache = new WeakMap<Element, RgbTuple>();
+  private originalSamples = new WeakMap<Element, OriginalColorSample>();
+
   private walkEls: Element[] = [];
   private walkInCode: boolean[] = [];
   private queue: Element[] = [];
   private queueInCode: boolean[] = [];
   private queueHead = 0;
+  private deferredCandidates: ChunkCandidate[] = [];
+  private queueOverflowed = false;
   private nodesStyled = 0;
   private totalProcessed = 0;
 
   private observer: MutationObserver | null = null;
   private observedBody: Element | null = null;
-  private pendingMutations: Element[] = [];
-  private mutationDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-  private scheduledHandle: { kind: 'idle' | 'timeout'; id: number } | null = null;
+  private shadowRoots = new Set<ShadowRoot>();
+  private shadowObservers = new Map<ShadowRoot, MutationObserver>();
+  private shadowStyles = new WeakMap<ShadowRoot, HTMLStyleElement>();
+  private currentShadowCss = '';
+
+  private pendingMutations = new Set<Element>();
+  private mutationDebounceTimer: number | null = null;
+  private throttledResamples = new Map<Element, number>();
+  private resampleThrottleTimer: number | null = null;
+  private resampleThrottleDueAt = Number.POSITIVE_INFINITY;
+  private scheduledHandle: { kind: 'idle' | 'timeout'; id: number } | null =
+    null;
   private domReadyHandler: (() => void) | null = null;
 
   constructor(options: AdaptiveHarmonizerOptions = {}) {
@@ -1187,6 +405,7 @@ export class AdaptiveHarmonizer {
       1,
       options.maxBatchPerSlice ?? MAX_BATCH_PER_SLICE,
     );
+    this.isRuntimeAlive = createRuntimeLivenessGuard(options.isRuntimeAlive);
   }
 
   /**
@@ -1195,9 +414,10 @@ export class AdaptiveHarmonizer {
   public start(config: EffectiveSiteConfig, palette: FlavorPalette): void {
     this.config = config;
     this.palette = palette;
+    this.currentShadowCss = buildAdaptiveShadowCss(config);
 
     if (this.active) {
-      this.rescanDocument();
+      this.rescanDocumentInPlace();
       return;
     }
 
@@ -1208,6 +428,10 @@ export class AdaptiveHarmonizer {
       this.domReadyHandler = () => {
         this.domReadyHandler = null;
         if (!this.active) return;
+        if (!this.isRuntimeAlive()) {
+          this.detachAsOrphan();
+          return;
+        }
         this.beginScanAndObserve();
       };
       this.doc.addEventListener('DOMContentLoaded', this.domReadyHandler, {
@@ -1220,6 +444,8 @@ export class AdaptiveHarmonizer {
 
   /**
    * Update flavor/contrast/media config while adaptive engine remains active.
+   * Re-harmonizes in place via `scanGeneration++` without stripping existing
+   * attributes up front (preventing below-the-fold native color flashes!).
    */
   public update(config: EffectiveSiteConfig, palette: FlavorPalette): void {
     const prev = this.config;
@@ -1232,6 +458,8 @@ export class AdaptiveHarmonizer {
 
     this.config = config;
     this.palette = palette;
+    this.currentShadowCss = buildAdaptiveShadowCss(config);
+    this.refreshShadowStyles();
 
     if (!this.active) {
       this.start(config, palette);
@@ -1239,52 +467,57 @@ export class AdaptiveHarmonizer {
     }
 
     if (needsRescan) {
-      this.rescanDocument();
+      this.rescanDocumentInPlace();
     }
   }
 
   /**
-   * Cleanly stop all timers/observers and strip every `data-ctp-*` harmonizer attribute.
+   * Disconnect all local observers, timers, and shadow observers WITHOUT stripping
+   * `data-ctp-*` attributes or shadow `<style>` elements (used when orphaned after
+   * a Chrome MV3 extension update/reload so the newly injected instance owns the DOM).
+   */
+  public detachAsOrphan(): void {
+    this.active = false;
+    this.config = null;
+    this.palette = null;
+    this.currentShadowCss = '';
+
+    this.cancelScheduledSlice();
+    this.disconnectObserver();
+    for (const obs of this.shadowObservers.values()) {
+      obs.disconnect();
+    }
+    this.shadowObservers.clear();
+    this.shadowRoots.clear();
+
+    if (this.domReadyHandler) {
+      this.doc.removeEventListener('DOMContentLoaded', this.domReadyHandler);
+      this.domReadyHandler = null;
+    }
+    this.resetTrackingState();
+  }
+
+  /**
+   * Cleanly stop all timers/observers and strip every `data-ctp-*` harmonizer attribute
+   * (including inside open Shadow DOM roots).
    */
   public teardown(): void {
     this.active = false;
     this.config = null;
     this.palette = null;
+    this.currentShadowCss = '';
 
     this.cancelScheduledSlice();
     this.disconnectObserver();
+    this.teardownShadowRoots();
 
     if (this.domReadyHandler) {
       this.doc.removeEventListener('DOMContentLoaded', this.domReadyHandler);
       this.domReadyHandler = null;
     }
 
-    this.stripHarmonizerAttributes();
+    this.stripHarmonizerAttributes(this.doc);
     this.resetTrackingState();
-  }
-
-  /**
-   * Queue a subtree root for incremental top-down DFS harmonization without blocking
-   * the main thread on deep DOM walks. Pass `deferSchedule = true` when the caller
-   * will immediately run a synchronous slice.
-   */
-  public enqueueSubtree(root: Element, deferSchedule = false): void {
-    if (!this.active || !this.config) {
-      return;
-    }
-    const preserveMedia = this.config.preserveMedia;
-    if (this.shouldSkipElementStatic(root, preserveMedia)) {
-      return;
-    }
-
-    const parentInCode =
-      root.parentElement !== null && this.inCodeSet.has(root.parentElement);
-    this.walkEls.push(root);
-    this.walkInCode.push(parentInCode);
-
-    if (!deferSchedule) {
-      this.scheduleNextSlice();
-    }
   }
 
   /**
@@ -1302,10 +535,16 @@ export class AdaptiveHarmonizer {
     while (processed < maxElements) {
       const remaining = maxElements - processed;
       const chunkLimit = Math.min(READ_WRITE_CHUNK_SIZE, remaining);
-      if (this.getQueueLength() < chunkLimit && this.walkEls.length > 0) {
-        this.pumpWalkStack(chunkLimit - this.getQueueLength());
+      const readyCount = this.deferredCandidates.length + this.getQueueLength();
+      if (readyCount < chunkLimit && this.walkEls.length > 0) {
+        this.pumpWalkStack(chunkLimit - readyCount);
       }
-      if (this.getQueueLength() === 0) {
+      if (this.deferredCandidates.length === 0 && this.getQueueLength() === 0) {
+        if (this.queueOverflowed && this.doc.body) {
+          this.queueOverflowed = false;
+          this.enqueueSubtree(this.doc.body, true);
+          continue;
+        }
         break;
       }
       processed += this.processChunk(chunkLimit);
@@ -1317,17 +556,28 @@ export class AdaptiveHarmonizer {
     return this.nodesStyled;
   }
 
+  public getTrackedShadowRootCount(): number {
+    return this.shadowRoots.size;
+  }
+
   public isActive(): boolean {
     return this.active;
   }
 
   /**
    * Re-attach the DOM MutationObserver and harmonize a newly swapped `document.body`
-   * (e.g. after GitHub Turbo or SPA full-body replacement).
+   * (e.g. after GitHub Turbo or SPA full-body replacement), pruning detached shadow hosts.
    */
   public ensureIntact(): void {
     if (!this.active || !this.config || !this.palette) {
       return;
+    }
+    if (!this.isRuntimeAlive()) {
+      this.detachAsOrphan();
+      return;
+    }
+    if (this.shadowRoots.size > 0) {
+      this.pruneDisconnectedShadowRoots();
     }
     const target = this.doc.body ?? this.doc.documentElement;
     if (!target) {
@@ -1349,31 +599,73 @@ export class AdaptiveHarmonizer {
   }
 
   private getPendingCount(): number {
-    return this.getQueueLength() + this.walkEls.length;
+    return (
+      this.deferredCandidates.length +
+      this.getQueueLength() +
+      this.walkEls.length
+    );
   }
 
   private resetTrackingState(): void {
-    this.visited = new WeakSet<Element>();
-    this.queued = new WeakSet<Element>();
+    this.scanGeneration++;
+    this.processedGen = new WeakMap<Element, number>();
+    this.queuedGen = new WeakMap<Element, number>();
+    this.deferredHidden = new WeakSet<Element>();
+    this.hiddenContainers = new WeakSet<Element>();
+    this.dirtyStyleResample = new WeakSet<Element>();
+    this.lastResampleAt = new WeakMap<Element, number>();
     this.inCodeSet = new WeakSet<Element>();
+    this.resolvedBgCache = new WeakMap<Element, RgbTuple>();
+    this.originalSamples = new WeakMap<Element, OriginalColorSample>();
+    this.walkEls = [];
+    this.walkInCode = [];
+    this.queue = [];
+    this.queueInCode = [];
+    this.queueHead = 0;
+    this.deferredCandidates = [];
+    this.queueOverflowed = false;
+    this.pendingMutations.clear();
+    this.cancelThrottledResamples();
+    this.nodesStyled = 0;
+    this.totalProcessed = 0;
+  }
+
+  /**
+   * Re-harmonize the active document in place on flavor/contrast change:
+   * bumps `scanGeneration` WITHOUT stripping existing `data-ctp-*` attributes,
+   * so below-the-fold content stays Catppuccin-themed via updated CSS tokens
+   * until overwritten in place by the new generation.
+   */
+  private rescanDocumentInPlace(): void {
+    this.cancelScheduledSlice();
+    this.cancelThrottledResamples();
+    if (this.shadowRoots.size > 0) {
+      this.pruneDisconnectedShadowRoots();
+    }
+    for (let i = 0; i < this.deferredCandidates.length; i++) {
+      const c = this.deferredCandidates[i]!;
+      if (c.strippedInPhase2 && c.alreadyTagged) {
+        this.nodesStyled = Math.max(0, this.nodesStyled - 1);
+      }
+    }
+    this.scanGeneration++;
+    this.deferredHidden = new WeakSet<Element>();
+    this.hiddenContainers = new WeakSet<Element>();
+    this.dirtyStyleResample = new WeakSet<Element>();
+    this.lastResampleAt = new WeakMap<Element, number>();
     this.resolvedBgCache = new WeakMap<Element, RgbTuple>();
     this.walkEls = [];
     this.walkInCode = [];
     this.queue = [];
     this.queueInCode = [];
     this.queueHead = 0;
-    this.pendingMutations = [];
-    this.nodesStyled = 0;
+    this.deferredCandidates = [];
+    this.queueOverflowed = false;
+    this.pendingMutations.clear();
     this.totalProcessed = 0;
-  }
 
-  private rescanDocument(): void {
-    this.cancelScheduledSlice();
-    this.stripHarmonizerAttributes();
-    this.resetTrackingState();
     if (this.doc.body) {
       this.enqueueSubtree(this.doc.body, true);
-      // Budget-bounded synchronous first-paint pass (<= 4ms total including DFS walk)
       this.runBudgetedSlice(this.sliceBudgetMs);
       this.attachObserver();
     }
@@ -1382,19 +674,104 @@ export class AdaptiveHarmonizer {
   private beginScanAndObserve(): void {
     if (this.doc.body) {
       this.enqueueSubtree(this.doc.body, true);
-      // Run one strictly budget-bounded synchronous first-paint slice (<= 4ms total
-      // covering both DFS walk and getComputedStyle) before yielding to requestIdleCallback.
       this.runBudgetedSlice(this.sliceBudgetMs);
+      this.attachObserver();
     }
-    this.attachObserver();
+  }
+
+  private stripHarmonizerAttributes(root: Document | ShadowRoot): void {
+    const selector = `[${ATTR_BG}],[${ATTR_FG}],[${ATTR_BORDER}],[${ATTR_BORDER_EDGES}],[${ATTR_TINT}]`;
+    const tagged = root.querySelectorAll(selector);
+    for (let i = 0; i < tagged.length; i++) {
+      const el = tagged[i];
+      if (!el) continue;
+      el.removeAttribute(ATTR_BG);
+      el.removeAttribute(ATTR_FG);
+      el.removeAttribute(ATTR_BORDER);
+      el.removeAttribute(ATTR_BORDER_EDGES);
+      el.removeAttribute(ATTR_TINT);
+    }
+  }
+
+  private shouldSkipElementStatic(el: Element, preserveMedia: boolean): boolean {
+    if (el.namespaceURI === SVG_NS) {
+      return true;
+    }
+    const tag = el.tagName.toUpperCase();
+    if (ALWAYS_SKIP_TAGS.has(tag)) {
+      return true;
+    }
+    if (preserveMedia && MEDIA_SKIP_TAGS.has(tag)) {
+      return true;
+    }
+    return false;
+  }
+
+  private isSyntaxCodeToken(tagUpper: string, insideCodeBlock: boolean): boolean {
+    if (tagUpper === 'CODE' || tagUpper === 'PRE') {
+      return false;
+    }
+    return insideCodeBlock;
+  }
+
+  private isAncestorInCode(el: Element): boolean {
+    let cur = el.parentElement;
+    let hops = 0;
+    while (cur && hops < 12) {
+      if (this.inCodeSet.has(cur)) {
+        return true;
+      }
+      const tag = cur.tagName.toUpperCase();
+      if (tag === 'PRE' || tag === 'CODE') {
+        return true;
+      }
+      if (tag === 'BODY' || tag === 'HTML') {
+        break;
+      }
+      cur = cur.parentElement;
+      hops++;
+    }
+    return false;
   }
 
   /**
-   * Incrementally pop up to `limit` eligible elements from the DFS stack into the
-   * O(1) processing queue, tracking `inCodeBlock` top-down (zero `el.closest()` calls!).
+   * Seed the incremental DFS stack in O(1) without walking the full DOM upfront.
+   */
+  public enqueueSubtree(
+    root: Element,
+    deferSchedule = false,
+    forceRevisit = false,
+  ): void {
+    if (!this.active || !this.config) {
+      return;
+    }
+    if (this.getPendingCount() >= MAX_QUEUE_SIZE) {
+      this.queueOverflowed = true;
+      return;
+    }
+    if (this.shouldSkipElementStatic(root, this.config.preserveMedia)) {
+      return;
+    }
+
+    if (forceRevisit) {
+      this.queuedGen.delete(root);
+    }
+
+    const parentInCode = this.isAncestorInCode(root);
+    this.walkEls.push(root);
+    this.walkInCode.push(parentInCode);
+
+    if (!deferSchedule && this.getPendingCount() > 0) {
+      this.scheduleNextSlice();
+    }
+  }
+
+  /**
+   * Incrementally pop elements from the DFS stack into the read/write work queue
+   * (including open Shadow DOM roots), bounded by `targetCount` and the slice clock.
    */
   private pumpWalkStack(
-    limit: number,
+    targetCount: number,
     startMs?: number,
     budgetMs?: number,
   ): void {
@@ -1403,151 +780,234 @@ export class AdaptiveHarmonizer {
       return;
     }
     const preserveMedia = config.preserveMedia;
-    let added = 0;
+    const gen = this.scanGeneration;
+    let enqueued = 0;
 
     while (
-      added < limit &&
       this.walkEls.length > 0 &&
+      enqueued < targetCount &&
       this.getQueueLength() < MAX_QUEUE_SIZE
     ) {
       if (
         startMs !== undefined &&
         budgetMs !== undefined &&
-        (added & 7) === 7 &&
+        enqueued > 0 &&
+        (enqueued & 15) === 0 &&
         performance.now() - startMs >= budgetMs
       ) {
         break;
       }
 
       const el = this.walkEls.pop()!;
-      const inheritedInCode = this.walkInCode.pop()!;
-
+      const parentInCode = this.walkInCode.pop()!;
       if (this.shouldSkipElementStatic(el, preserveMedia)) {
         continue;
       }
 
       const tag = el.tagName.toUpperCase();
-      const isCodeContainer = tag === 'PRE' || tag === 'CODE';
-      const elInCode = inheritedInCode || isCodeContainer;
-      if (elInCode) {
+      const thisInCode = parentInCode || tag === 'PRE' || tag === 'CODE';
+      if (thisInCode) {
         this.inCodeSet.add(el);
       }
 
-      if (!this.visited.has(el) && !this.queued.has(el)) {
-        this.queued.add(el);
+      const dirty = this.dirtyStyleResample.has(el);
+      const alreadyProcessed = !dirty && this.processedGen.get(el) === gen;
+      const alreadyQueued = this.queuedGen.get(el) === gen;
+      if (!alreadyProcessed && !alreadyQueued) {
+        this.queuedGen.set(el, gen);
         this.queue.push(el);
-        this.queueInCode.push(inheritedInCode);
-        added++;
+        this.queueInCode.push(parentInCode);
+        enqueued++;
       }
 
-      // Push children in reverse so pop() visits them in document top-down order
+      // Open Shadow DOM traversal (managed `<style data-ctp-managed="1">` only)
+      const shadow = el.shadowRoot;
+      if (shadow && shadow.mode === 'open') {
+        this.ensureShadowRootThemed(shadow);
+        const sChildren = shadow.children;
+        for (let i = sChildren.length - 1; i >= 0; i--) {
+          const child = sChildren[i];
+          if (child) {
+            this.walkEls.push(child);
+            this.walkInCode.push(thisInCode);
+          }
+        }
+      }
+
       const children = el.children;
       for (let i = children.length - 1; i >= 0; i--) {
         const child = children[i];
         if (child) {
           this.walkEls.push(child);
-          this.walkInCode.push(elInCode);
+          this.walkInCode.push(thisInCode);
         }
       }
     }
   }
 
-  private stripHarmonizerAttributes(): void {
-    const selector = `[${ATTR_BG}],[${ATTR_TINT}],[${ATTR_FG}],[${ATTR_BORDER}]`;
-    const nodes = this.doc.querySelectorAll(selector);
-    for (let i = 0; i < nodes.length; i++) {
-      const el = nodes[i];
-      if (!el) continue;
-      el.removeAttribute(ATTR_BG);
-      el.removeAttribute(ATTR_TINT);
-      el.removeAttribute(ATTR_FG);
-      el.removeAttribute(ATTR_BORDER);
+  private ensureShadowRootThemed(shadow: ShadowRoot): void {
+    if (!this.active || !this.currentShadowCss) {
+      return;
     }
-  }
 
-  private shouldSkipElementStatic(el: Element, preserveMedia: boolean): boolean {
-    const tag = el.tagName.toUpperCase();
-    if (ALWAYS_SKIP_TAGS.has(tag)) {
-      return true;
+    if (!this.shadowRoots.has(shadow)) {
+      this.shadowRoots.add(shadow);
     }
-    if (el.hasAttribute('data-ctp-managed')) {
-      return true;
-    }
-    if (preserveMedia) {
-      if (MEDIA_SKIP_TAGS.has(tag)) {
-        return true;
+
+    let styleEl = this.shadowStyles.get(shadow);
+    if (!styleEl || !styleEl.isConnected) {
+      styleEl = this.doc.createElement('style');
+      styleEl.setAttribute(STYLE_MANAGED_ATTR, '1');
+      styleEl.setAttribute(SHADOW_STYLE_ATTR, '1');
+      const nonce = detectPageNonce(this.doc);
+      if (nonce) {
+        styleEl.setAttribute('nonce', nonce);
+        try {
+          (styleEl as HTMLStyleElement & { nonce?: string }).nonce = nonce;
+        } catch {
+          // Ignore read-only nonce IDL property in restricted environments.
+        }
       }
-      if (el.namespaceURI === SVG_NS) {
-        return true;
+      styleEl.textContent = this.currentShadowCss;
+      shadow.appendChild(styleEl);
+      this.shadowStyles.set(shadow, styleEl);
+    } else if (styleEl.textContent !== this.currentShadowCss) {
+      styleEl.textContent = this.currentShadowCss;
+    }
+
+    const ObserverCtor = this.getMutationObserverCtor();
+    if (!this.shadowObservers.has(shadow) && ObserverCtor) {
+      const obs = new ObserverCtor((records) => {
+        this.handleMutationRecords(records);
+      });
+      obs.observe(shadow, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: VISIBILITY_ATTRIBUTES,
+      });
+      this.shadowObservers.set(shadow, obs);
+    }
+  }
+
+  private pruneDisconnectedShadowRoots(): void {
+    for (const shadow of this.shadowRoots) {
+      if (!shadow.host || !shadow.host.isConnected) {
+        const obs = this.shadowObservers.get(shadow);
+        if (obs) {
+          obs.disconnect();
+          this.shadowObservers.delete(shadow);
+        }
+        const styleEl = this.shadowStyles.get(shadow);
+        if (styleEl) {
+          styleEl.parentNode?.removeChild(styleEl);
+          this.shadowStyles.delete(shadow);
+        }
+        this.shadowRoots.delete(shadow);
       }
     }
-    return false;
   }
 
-  private isSyntaxCodeToken(tagUpper: string, insideCodeBlock: boolean): boolean {
-    if (!insideCodeBlock) {
-      return false;
+  private refreshShadowStyles(): void {
+    if (this.shadowRoots.size === 0) {
+      return;
     }
-    return (
-      tagUpper === 'SPAN' ||
-      tagUpper === 'FONT' ||
-      tagUpper === 'B' ||
-      tagUpper === 'I'
-    );
+    this.pruneDisconnectedShadowRoots();
+    for (const shadow of this.shadowRoots) {
+      const styleEl = this.shadowStyles.get(shadow);
+      if (styleEl && styleEl.isConnected) {
+        if (styleEl.textContent !== this.currentShadowCss) {
+          styleEl.textContent = this.currentShadowCss;
+        }
+      } else {
+        this.shadowStyles.delete(shadow);
+      }
+    }
   }
 
-  private resolveEffectiveParentBg(el: Element, palette: FlavorPalette): RgbTuple {
-    let cursor = el.parentElement;
+  private teardownShadowRoots(): void {
+    for (const obs of this.shadowObservers.values()) {
+      obs.disconnect();
+    }
+    this.shadowObservers.clear();
+
+    for (const shadow of this.shadowRoots) {
+      const styleEl = this.shadowStyles.get(shadow);
+      if (styleEl) {
+        styleEl.parentNode?.removeChild(styleEl);
+      }
+      try {
+        this.stripHarmonizerAttributes(shadow);
+      } catch {
+        // Ignore detached shadow roots.
+      }
+    }
+    this.shadowStyles = new WeakMap<ShadowRoot, HTMLStyleElement>();
+    this.shadowRoots.clear();
+  }
+
+  private getParentOrShadowHost(el: Element): Element | null {
+    if (el.parentElement) {
+      return el.parentElement;
+    }
+    const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+    if (root && 'host' in root) {
+      const host = (root as ShadowRoot).host;
+      return host && host !== el ? host : null;
+    }
+    return null;
+  }
+
+  private resolveEffectiveParentBg(
+    el: Element,
+    palette: FlavorPalette,
+  ): RgbTuple {
+    let cur = this.getParentOrShadowHost(el);
     let depth = 0;
-    while (cursor && depth < 6) {
-      const cached = this.resolvedBgCache.get(cursor);
+
+    while (cur && depth < 8) {
+      const cached = this.resolvedBgCache.get(cur);
       if (cached) {
         return cached;
       }
-      const attrBg = cursor.getAttribute(ATTR_BG);
-      if (attrBg && BG_TIER_SET.has(attrBg)) {
-        return palette.colors[attrBg as BgTier].rgb;
+      const tier = cur.getAttribute(ATTR_BG);
+      if (tier && BG_TIER_SET.has(tier)) {
+        return palette.colors[tier as BgTier].rgb;
       }
-      const attrTint = cursor.getAttribute(ATTR_TINT);
-      if (attrTint && TINT_HUE_SET.has(attrTint)) {
+      const tint = cur.getAttribute(ATTR_TINT);
+      if (tint && TINT_HUE_SET.has(tint)) {
         return getTintedDarkSurfaceRgb(
-          attrTint as TintHue,
+          tint as TintHue,
           palette,
           palette.colors.base.rgb,
         );
       }
-      cursor = cursor.parentElement;
+      cur = this.getParentOrShadowHost(cur);
       depth++;
     }
+
     return palette.colors.base.rgb;
   }
 
   private scheduleNextSlice(): void {
-    if (
-      !this.active ||
-      this.scheduledHandle !== null ||
-      this.getPendingCount() === 0
-    ) {
+    if (!this.active || this.scheduledHandle !== null) {
       return;
     }
 
     if (hasIdleCallback(this.win)) {
       const id = this.win.requestIdleCallback(
-        (deadline) => {
+        () => {
           this.scheduledHandle = null;
-          const remaining = Math.max(1, deadline.timeRemaining());
-          this.runBudgetedSlice(Math.min(this.sliceBudgetMs, remaining));
+          this.runBudgetedSlice(this.sliceBudgetMs);
         },
         { timeout: IDLE_TIMEOUT_MS },
       );
       this.scheduledHandle = { kind: 'idle', id };
     } else {
-      const id = Number(
-        setTimeout(() => {
-          this.scheduledHandle = null;
-          this.runBudgetedSlice(this.sliceBudgetMs);
-        }, 16),
-      );
+      const id = this.win.setTimeout(() => {
+        this.scheduledHandle = null;
+        this.runBudgetedSlice(this.sliceBudgetMs);
+      }, 16);
       this.scheduledHandle = { kind: 'timeout', id };
     }
   }
@@ -1563,23 +1023,20 @@ export class AdaptiveHarmonizer {
         this.win.cancelIdleCallback(id);
       }
     } else {
-      clearTimeout(id);
+      this.win.clearTimeout(id);
     }
   }
 
-  /**
-   * Execute a single strictly time-boxed work slice (`<= sliceBudgetMs`,
-   * `<= maxBatchPerSlice`), covering both incremental DFS walking and style
-   * harmonization so first paint never overruns the 4ms budget.
-   */
   private runBudgetedSlice(budgetMs: number): void {
     if (!this.active || !this.config || !this.palette) {
       return;
     }
+    if (!this.isRuntimeAlive()) {
+      this.detachAsOrphan();
+      return;
+    }
 
     const startMs = performance.now();
-    // Reserve a safety margin inside the slice so getComputedStyle never
-    // carries a batch past the hard 4ms frame budget.
     const effectiveBudget = Math.max(0.5, budgetMs - 0.6);
     let processed = 0;
 
@@ -1591,19 +1048,27 @@ export class AdaptiveHarmonizer {
       const remainingBatch = this.maxBatchPerSlice - processed;
       const chunkSize = Math.min(READ_WRITE_CHUNK_SIZE, remainingBatch);
 
-      if (this.getQueueLength() < chunkSize && this.walkEls.length > 0) {
+      const readyCount = this.deferredCandidates.length + this.getQueueLength();
+      if (readyCount < chunkSize && this.walkEls.length > 0) {
         this.pumpWalkStack(
-          chunkSize - this.getQueueLength(),
+          chunkSize - readyCount,
           startMs,
           effectiveBudget,
         );
       }
 
-      if (this.getQueueLength() === 0) {
+      if (this.deferredCandidates.length === 0 && this.getQueueLength() === 0) {
         break;
       }
 
       processed += this.processChunk(chunkSize, startMs, effectiveBudget);
+    }
+
+    if (this.getPendingCount() === 0 && this.queueOverflowed && this.active && this.doc.body) {
+      // Queue saturated earlier under heavy DOM load; run one bounded catch-up
+      // walk from `<body>` skipping already-processed nodes (`processedGen === gen`).
+      this.queueOverflowed = false;
+      this.enqueueSubtree(this.doc.body, true);
     }
 
     if (this.getPendingCount() > 0 && this.active) {
@@ -1611,9 +1076,6 @@ export class AdaptiveHarmonizer {
     }
   }
 
-  /**
-   * Compact the O(1) cursor queue periodically to release references without O(n^2) shift().
-   */
   private maybeCompactQueue(): void {
     if (this.queueHead === 0) {
       return;
@@ -1622,10 +1084,81 @@ export class AdaptiveHarmonizer {
       this.queue.length = 0;
       this.queueInCode.length = 0;
       this.queueHead = 0;
-    } else if (this.queueHead > 256 && this.queueHead * 2 >= this.queue.length) {
+    } else if (
+      this.queueHead > 256 &&
+      this.queueHead * 2 >= this.queue.length
+    ) {
       this.queue = this.queue.slice(this.queueHead);
       this.queueInCode = this.queueInCode.slice(this.queueHead);
       this.queueHead = 0;
+    }
+  }
+
+  /**
+   * Recursively clear stale generation & cached surface RGB entries across all
+   * descendants of a newly revealed container (bounded by `MAX_QUEUE_SIZE`) so
+   * depth-2+ descendants (e.g. `#modal > .body > p`) re-evaluate against the
+   * container's true surface instead of stale `base` cached while hidden.
+   */
+  private invalidateDescendantsForRevisit(container: Element): void {
+    const stack: Element[] = [];
+    const shadow = container.shadowRoot;
+    if (shadow) {
+      const sChildren = shadow.children;
+      for (let i = sChildren.length - 1; i >= 0; i--) {
+        const child = sChildren[i];
+        if (child) stack.push(child);
+      }
+    }
+    const direct = container.children;
+    for (let i = direct.length - 1; i >= 0; i--) {
+      const child = direct[i];
+      if (child) stack.push(child);
+    }
+
+    let cleared = 0;
+    while (stack.length > 0 && cleared < MAX_QUEUE_SIZE) {
+      const node = stack.pop()!;
+      cleared++;
+      this.processedGen.delete(node);
+      this.queuedGen.delete(node);
+      this.resolvedBgCache.delete(node);
+      if (
+        !node.hasAttribute(ATTR_BG) &&
+        !node.hasAttribute(ATTR_TINT) &&
+        !node.hasAttribute(ATTR_FG) &&
+        !node.hasAttribute(ATTR_BORDER) &&
+        !node.hasAttribute(ATTR_BORDER_EDGES)
+      ) {
+        this.originalSamples.delete(node);
+      }
+
+      const nodeShadow = node.shadowRoot;
+      if (nodeShadow) {
+        const sc = nodeShadow.children;
+        for (let i = sc.length - 1; i >= 0; i--) {
+          const child = sc[i];
+          if (child) stack.push(child);
+        }
+      }
+      const children = node.children;
+      for (let i = children.length - 1; i >= 0; i--) {
+        const child = children[i];
+        if (child) stack.push(child);
+      }
+    }
+  }
+
+  private registerDeferredHidden(el: Element): void {
+    this.deferredHidden.add(el);
+    let ancestor = el.parentElement;
+    let depth = 0;
+    while (ancestor && depth < HIDDEN_ANCESTOR_DEPTH) {
+      const tag = ancestor.tagName.toUpperCase();
+      if (tag === 'HTML') break;
+      this.hiddenContainers.add(ancestor);
+      ancestor = ancestor.parentElement;
+      depth++;
     }
   }
 
@@ -1646,135 +1179,461 @@ export class AdaptiveHarmonizer {
 
     const preserveMedia = config.preserveMedia;
     const contrastBoost = config.adaptiveContrastBoost;
+    const gen = this.scanGeneration;
+    const candidates: ChunkCandidate[] = [];
     const writes: PendingWrite[] = [];
-    let count = 0;
+    let hasAnyUnstrippedResample = false;
+    let dequeued = 0;
+    let processedInChunk = 0;
 
-    // --- READ PHASE (no DOM mutations; O(1) cursor dequeue) ---
-    while (count < chunkLimit && this.queueHead < this.queue.length) {
-      if (
-        startMs !== undefined &&
-        budgetMs !== undefined &&
-        count > 0 &&
-        performance.now() - startMs >= budgetMs
-      ) {
-        break;
+    // --- PHASE 1: DEQUEUE CANDIDATES (zero getComputedStyle / zero DOM writes) ---
+    // Drain budget-deferred Phase-3 candidates first (preserving exact DFS order
+    // without re-walking children or double-counting `totalProcessed`).
+    while (dequeued < chunkLimit && this.deferredCandidates.length > 0) {
+      const deferred = this.deferredCandidates.pop()!;
+      if (!deferred.el.isConnected) {
+        if (deferred.strippedInPhase2 && deferred.alreadyTagged) {
+          this.nodesStyled = Math.max(0, this.nodesStyled - 1);
+        }
+        this.dirtyStyleResample.delete(deferred.el);
+        this.processedGen.set(deferred.el, gen);
+        processedInChunk++;
+        this.totalProcessed++;
+        dequeued++;
+        continue;
       }
 
+      const dirty = this.dirtyStyleResample.has(deferred.el);
+      if (!deferred.needsResample && !dirty && this.processedGen.get(deferred.el) === gen) {
+        continue;
+      }
+      if (dirty) {
+        this.dirtyStyleResample.delete(deferred.el);
+      }
+      if (deferred.needsResample && deferred.alreadyTagged && !deferred.strippedInPhase2) {
+        hasAnyUnstrippedResample = true;
+      }
+      candidates.push(deferred);
+      dequeued++;
+    }
+
+    while (dequeued < chunkLimit && this.queueHead < this.queue.length) {
       const idx = this.queueHead++;
       const el = this.queue[idx]!;
       const insideCodeBlock = this.queueInCode[idx]!;
 
-      if (this.visited.has(el)) {
+      const needsResample = this.dirtyStyleResample.has(el);
+      if (!needsResample && this.processedGen.get(el) === gen) {
         continue;
       }
-      this.visited.add(el);
-      count++;
-      this.totalProcessed++;
+
+      dequeued++;
 
       if (!el.isConnected || this.shouldSkipElementStatic(el, preserveMedia)) {
+        if (needsResample) {
+          this.dirtyStyleResample.delete(el);
+        }
+        this.processedGen.set(el, gen);
+        processedInChunk++;
+        this.totalProcessed++;
         continue;
       }
 
-      // Root html/body canvas is handled synchronously by Layer A CSS
       const tag = el.tagName.toUpperCase();
       if (tag === 'HTML' || tag === 'BODY') {
+        if (needsResample) {
+          this.dirtyStyleResample.delete(el);
+        }
+        this.processedGen.set(el, gen);
         this.resolvedBgCache.set(el, palette.colors.base.rgb);
+        processedInChunk++;
+        this.totalProcessed++;
         continue;
       }
 
-      let style: CSSStyleDeclaration;
-      try {
-        style = this.win.getComputedStyle(el);
-      } catch {
-        continue;
+      const alreadyTagged =
+        el.hasAttribute(ATTR_BG) ||
+        el.hasAttribute(ATTR_TINT) ||
+        el.hasAttribute(ATTR_FG) ||
+        el.hasAttribute(ATTR_BORDER) ||
+        el.hasAttribute(ATTR_BORDER_EDGES);
+
+      let prevResolvedBg: RgbTuple | undefined;
+      if (needsResample) {
+        this.dirtyStyleResample.delete(el);
+        prevResolvedBg = this.resolvedBgCache.get(el);
+        this.originalSamples.delete(el);
+        this.resolvedBgCache.delete(el);
+        if (alreadyTagged) {
+          hasAnyUnstrippedResample = true;
+        }
       }
 
-      if (style.display === 'none' || style.visibility === 'hidden') {
-        continue;
+      candidates.push({
+        el,
+        tag,
+        insideCodeBlock,
+        alreadyTagged,
+        needsResample,
+        prevResolvedBg,
+        strippedInPhase2: false,
+      });
+    }
+
+    // --- PHASE 2: BATCHED PRE-READ STRIP (single write batch before ANY getComputedStyle) ---
+    if (hasAnyUnstrippedResample) {
+      for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i]!;
+        if (c.needsResample && c.alreadyTagged && !c.strippedInPhase2) {
+          c.el.removeAttribute(ATTR_BG);
+          c.el.removeAttribute(ATTR_TINT);
+          c.el.removeAttribute(ATTR_FG);
+          c.el.removeAttribute(ATTR_BORDER);
+          c.el.removeAttribute(ATTR_BORDER_EDGES);
+          c.strippedInPhase2 = true;
+        }
+      }
+    }
+
+    // --- PHASE 3: PURE READ PHASE (zero DOM mutations; strict <= 4ms budget on every chunk) ---
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i]!;
+      if (
+        startMs !== undefined &&
+        budgetMs !== undefined &&
+        i > 0 &&
+        performance.now() - startMs >= budgetMs
+      ) {
+        // Park unconsumed candidates in the dedicated LIFO retry buffer so the
+        // next slice resumes in exact DFS order without re-pushing children.
+        for (let r = candidates.length - 1; r >= i; r--) {
+          this.deferredCandidates.push(candidates[r]!);
+        }
+        break;
       }
 
-      const bg = parseCssColor(style.backgroundColor);
-      const fg = parseCssColor(style.color);
-      const border = detectVisibleBorderColor(style);
-      const hasVisibleBorder = border !== null;
-      const surfaceRole = resolveSurfaceRole(el, style, hasVisibleBorder);
+      processedInChunk++;
+      this.totalProcessed++;
 
-      const bgImage = style.backgroundImage || '';
-      const hasBgImageUrl = bgImage.includes('url(');
+      const { el, tag, insideCodeBlock, alreadyTagged, needsResample, prevResolvedBg } = c;
+      let sample = this.originalSamples.get(el);
+      let wasHidden = false;
 
-      const fontSize = parseFloat(style.fontSize || '16');
-      const fontWeight = parseInt(style.fontWeight || '400', 10);
-      const isLargeText =
-        fontSize >= 24 ||
-        (fontSize >= 18.66 && Number.isFinite(fontWeight) && fontWeight >= 700);
+      if (!sample) {
+        let style: CSSStyleDeclaration;
+        try {
+          style = this.win.getComputedStyle(el);
+        } catch {
+          if (needsResample && alreadyTagged) {
+            this.nodesStyled = Math.max(0, this.nodesStyled - 1);
+          }
+          this.processedGen.set(el, gen);
+          continue;
+        }
+
+        // Do NOT mark hidden elements as processed — defer them so CSS-toggled
+        // dropdowns, modals, and tabs harmonize the instant they become visible!
+        if (style.display === 'none' || style.visibility === 'hidden') {
+          if (needsResample && alreadyTagged) {
+            this.nodesStyled = Math.max(0, this.nodesStyled - 1);
+          }
+          this.registerDeferredHidden(el);
+          this.queuedGen.delete(el);
+          continue;
+        }
+
+        wasHidden = this.deferredHidden.has(el);
+        if (wasHidden) {
+          this.deferredHidden.delete(el);
+        }
+
+        const bg = parseCssColor(style.backgroundColor);
+        const fg = parseCssColor(style.color);
+        const detectedBorder = detectVisibleBorders(style);
+        const hasVisibleBorder = detectedBorder !== null;
+        const surfaceRole = resolveSurfaceRole(el, style, hasVisibleBorder);
+        const bgMedia = hasPreservedBackgroundImage(style.backgroundImage || '');
+        const fontSize = parseFloat(style.fontSize || '16');
+        const fontWeight = parseInt(style.fontWeight || '400', 10);
+        const isLargeText =
+          fontSize >= 24 ||
+          (fontSize >= 18.66 && Number.isFinite(fontWeight) && fontWeight >= 700);
+
+        sample = {
+          bg,
+          fg,
+          detectedBorder,
+          surfaceRole,
+          hasBgImageUrl: bgMedia.hasUrl,
+          hasBgGradient: bgMedia.hasGradient,
+          isLargeText,
+        };
+        this.originalSamples.set(el, sample);
+      }
+
+      this.processedGen.set(el, gen);
 
       const effectiveParentBgRgb = this.resolveEffectiveParentBg(el, palette);
       const result = classifyElementColors({
-        bg,
-        fg,
-        border,
-        hasVisibleBorder,
+        bg: sample.bg,
+        fg: sample.fg,
+        border: sample.detectedBorder?.color ?? null,
+        hasVisibleBorder: sample.detectedBorder !== null,
         effectiveParentBgRgb,
         palette,
         contrastBoost,
-        surfaceRole,
+        surfaceRole: sample.surfaceRole,
         isSyntaxToken: this.isSyntaxCodeToken(tag, insideCodeBlock),
-        hasBgImageUrl,
-        isLargeText,
+        hasBgImageUrl: sample.hasBgImageUrl,
+        hasBgGradient: sample.hasBgGradient,
+        isLargeText: sample.isLargeText,
       });
 
       this.resolvedBgCache.set(el, result.resolvedSurfaceRgb);
 
-      if (result.bgTier || result.tintHue || result.fgTier || result.borderTier) {
+      // If a visible class/style mutation changed this element's resolved surface
+      // color (e.g. tab becoming active with a brand fill), re-evaluate its
+      // direct children's contrast against the updated surface.
+      if (
+        needsResample &&
+        prevResolvedBg &&
+        (prevResolvedBg[0] !== result.resolvedSurfaceRgb[0] ||
+          prevResolvedBg[1] !== result.resolvedSurfaceRgb[1] ||
+          prevResolvedBg[2] !== result.resolvedSurfaceRgb[2])
+      ) {
+        const childInCode = insideCodeBlock || tag === 'PRE' || tag === 'CODE';
+        const children = el.children;
+        for (let c = children.length - 1; c >= 0; c--) {
+          const child = children[c];
+          if (child) {
+            this.processedGen.delete(child);
+            this.queuedGen.delete(child);
+            this.resolvedBgCache.delete(child);
+            this.walkEls.push(child);
+            this.walkInCode.push(childInCode);
+          }
+        }
+      }
+
+      // Whenever a previously hidden container becomes visible (opaque OR transparent
+      // wrapper like `.modal { display: none } -> .modal.open { display: block }`),
+      // clear cached processing/sample state recursively across descendants and
+      // re-enqueue its subtree so revealed styles & contrast are re-evaluated cleanly.
+      if (wasHidden) {
+        this.invalidateDescendantsForRevisit(el);
+        const childInCode = insideCodeBlock || tag === 'PRE' || tag === 'CODE';
+        const shadow = el.shadowRoot;
+        if (shadow) {
+          const sChildren = shadow.children;
+          for (let c = sChildren.length - 1; c >= 0; c--) {
+            const child = sChildren[c];
+            if (child) {
+              this.walkEls.push(child);
+              this.walkInCode.push(childInCode);
+            }
+          }
+        }
+        const children = el.children;
+        for (let c = children.length - 1; c >= 0; c--) {
+          const child = children[c];
+          if (child) {
+            this.walkEls.push(child);
+            this.walkInCode.push(childInCode);
+          }
+        }
+      }
+
+      if (
+        result.bgTier ||
+        result.tintHue ||
+        result.fgTier ||
+        result.borderTier ||
+        alreadyTagged
+      ) {
         writes.push({
           el,
+          hadTagBefore: alreadyTagged,
           bgTier: result.bgTier,
           tintHue: result.tintHue,
           fgTier: result.fgTier,
           borderTier: result.borderTier,
+          borderEdges:
+            result.borderTier && sample.detectedBorder
+              ? sample.detectedBorder.opaqueEdgesOnly
+              : null,
         });
       }
     }
 
     this.maybeCompactQueue();
 
-    // --- WRITE PHASE (batched attribute updates) ---
+    // --- WRITE PHASE (batched in-place attribute updates) ---
     for (let i = 0; i < writes.length; i++) {
       const w = writes[i]!;
-      let mutated = false;
-      const alreadyTagged =
-        w.el.hasAttribute(ATTR_BG) ||
-        w.el.hasAttribute(ATTR_TINT) ||
-        w.el.hasAttribute(ATTR_FG) ||
-        w.el.hasAttribute(ATTR_BORDER);
+      const alreadyTagged = w.hadTagBefore;
 
-      if (w.bgTier && w.el.getAttribute(ATTR_BG) !== w.bgTier) {
-        w.el.setAttribute(ATTR_BG, w.bgTier);
-        mutated = true;
-      }
-      if (w.tintHue && w.el.getAttribute(ATTR_TINT) !== w.tintHue) {
-        w.el.setAttribute(ATTR_TINT, w.tintHue);
-        mutated = true;
-      }
-      if (w.fgTier && w.el.getAttribute(ATTR_FG) !== w.fgTier) {
-        w.el.setAttribute(ATTR_FG, w.fgTier);
-        mutated = true;
-      }
-      if (w.borderTier && w.el.getAttribute(ATTR_BORDER) !== w.borderTier) {
-        w.el.setAttribute(ATTR_BORDER, w.borderTier);
-        mutated = true;
-      }
+      this.syncAttr(w.el, ATTR_BG, w.bgTier);
+      this.syncAttr(w.el, ATTR_TINT, w.tintHue);
+      this.syncAttr(w.el, ATTR_FG, w.fgTier);
+      this.syncAttr(w.el, ATTR_BORDER, w.borderTier);
+      this.syncAttr(w.el, ATTR_BORDER_EDGES, w.borderEdges);
 
-      if (mutated && !alreadyTagged) {
+      const nowTagged =
+        w.bgTier !== null ||
+        w.tintHue !== null ||
+        w.fgTier !== null ||
+        w.borderTier !== null;
+
+      if (nowTagged && !alreadyTagged) {
         this.nodesStyled++;
+      } else if (!nowTagged && alreadyTagged) {
+        this.nodesStyled = Math.max(0, this.nodesStyled - 1);
       }
     }
 
-    return count;
+    return processedInChunk;
+  }
+
+  private syncAttr(el: Element, attr: string, value: string | null): void {
+    if (value) {
+      if (el.getAttribute(attr) !== value) {
+        el.setAttribute(attr, value);
+      }
+    } else if (el.hasAttribute(attr)) {
+      el.removeAttribute(attr);
+    }
+  }
+
+  private queuePendingMutation(el: Element): void {
+    if (this.pendingMutations.has(el)) {
+      return;
+    }
+    if (this.pendingMutations.size >= MAX_QUEUE_SIZE) {
+      this.queueOverflowed = true;
+      return;
+    }
+    let ancestor = el.parentElement;
+    let depth = 0;
+    while (ancestor && depth < MUTATION_ANCESTOR_DEDUP_DEPTH) {
+      if (this.pendingMutations.has(ancestor)) {
+        return;
+      }
+      ancestor = ancestor.parentElement;
+      depth++;
+    }
+    this.pendingMutations.add(el);
+  }
+
+  private handleMutationRecords(records: MutationRecord[]): void {
+    if (!this.active) {
+      return;
+    }
+    if (!this.isRuntimeAlive()) {
+      this.detachAsOrphan();
+      return;
+    }
+
+    let sawRemovals = false;
+    for (let i = 0; i < records.length; i++) {
+      const rec = records[i]!;
+      if (rec.type === 'attributes') {
+        const target = rec.target as Element;
+        if (target.nodeType === 1) {
+          if (
+            this.deferredHidden.has(target) ||
+            this.hiddenContainers.has(target)
+          ) {
+            this.queuePendingMutation(target);
+          } else if (
+            (rec.attributeName === 'class' || rec.attributeName === 'style') &&
+            this.processedGen.get(target) === this.scanGeneration
+          ) {
+            const tag = target.tagName.toUpperCase();
+            if (tag !== 'HTML' && tag !== 'BODY') {
+              const now = performance.now();
+              const prevAt = this.lastResampleAt.get(target);
+              if (prevAt === undefined || now - prevAt >= RESAMPLE_COOLDOWN_MS) {
+                this.throttledResamples.delete(target);
+                this.lastResampleAt.set(target, now);
+                this.dirtyStyleResample.add(target);
+                this.processedGen.delete(target);
+                this.queuedGen.delete(target);
+                this.queuePendingMutation(target);
+              } else if (!this.throttledResamples.has(target)) {
+                if (this.throttledResamples.size >= MAX_QUEUE_SIZE) {
+                  this.queueOverflowed = true;
+                } else {
+                  const readyAt = prevAt + RESAMPLE_COOLDOWN_MS;
+                  this.throttledResamples.set(target, readyAt);
+                  this.scheduleThrottledResampleFlush(now, readyAt);
+                }
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      if (rec.removedNodes.length > 0) {
+        sawRemovals = true;
+      }
+      const added = rec.addedNodes;
+      for (let j = 0; j < added.length; j++) {
+        const node = added[j];
+        if (node && node.nodeType === 1) {
+          this.queuePendingMutation(node as Element);
+        }
+      }
+    }
+
+    if (sawRemovals && this.shadowRoots.size > 0) {
+      this.pruneDisconnectedShadowRoots();
+    }
+
+    if (this.pendingMutations.size === 0) {
+      return;
+    }
+
+    if (this.mutationDebounceTimer === null) {
+      this.mutationDebounceTimer = this.win.setTimeout(() => {
+        this.mutationDebounceTimer = null;
+        if (!this.active) {
+          this.pendingMutations.clear();
+          return;
+        }
+        if (!this.isRuntimeAlive()) {
+          this.detachAsOrphan();
+          return;
+        }
+        if (this.shadowRoots.size > 0) {
+          this.pruneDisconnectedShadowRoots();
+        }
+        const batch = Array.from(this.pendingMutations);
+        this.pendingMutations.clear();
+        for (let i = 0; i < batch.length; i++) {
+          const el = batch[i];
+          if (el && el.isConnected) {
+            if (this.dirtyStyleResample.has(el)) {
+              this.processedGen.delete(el);
+              this.queuedGen.delete(el);
+            }
+            this.enqueueSubtree(el, false, true);
+          }
+        }
+      }, MUTATION_DEBOUNCE_MS);
+    }
+  }
+
+  private getMutationObserverCtor(): typeof MutationObserver | undefined {
+    if (typeof this.win.MutationObserver === 'function') {
+      return this.win.MutationObserver;
+    }
+    return typeof MutationObserver !== 'undefined' ? MutationObserver : undefined;
   }
 
   private attachObserver(): void {
-    if (typeof MutationObserver === 'undefined') {
+    const ObserverCtor = this.getMutationObserverCtor();
+    if (!ObserverCtor) {
       return;
     }
     const target = this.doc.body ?? this.doc.documentElement;
@@ -1790,56 +1649,115 @@ export class AdaptiveHarmonizer {
     }
     this.observedBody = target;
 
-    this.observer = new MutationObserver((records) => {
-      if (!this.active) return;
-
-      for (const rec of records) {
-        const added = rec.addedNodes;
-        for (let i = 0; i < added.length; i++) {
-          const node = added[i];
-          if (node && node.nodeType === 1) {
-            this.pendingMutations.push(node as Element);
-          }
-        }
-      }
-
-      if (this.pendingMutations.length === 0) {
-        return;
-      }
-
-      if (this.mutationDebounceTimer === null) {
-        this.mutationDebounceTimer = setTimeout(() => {
-          this.mutationDebounceTimer = null;
-          if (!this.active) {
-            this.pendingMutations = [];
-            return;
-          }
-          const batch = this.pendingMutations;
-          this.pendingMutations = [];
-          for (let i = 0; i < batch.length; i++) {
-            const el = batch[i];
-            if (el && el.isConnected) {
-              this.enqueueSubtree(el);
-            }
-          }
-        }, MUTATION_DEBOUNCE_MS);
-      }
+    this.observer = new ObserverCtor((records) => {
+      this.handleMutationRecords(records);
     });
 
-    // Watch childList ONLY (never attributes!) so our own `data-ctp-*` writes never re-trigger.
-    this.observer.observe(target, { childList: true, subtree: true });
+    // Watch childList + visibility attributes only (NEVER `data-ctp-*` so zero self-triggering).
+    this.observer.observe(target, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: VISIBILITY_ATTRIBUTES,
+    });
+  }
+
+  private scheduleThrottledResampleFlush(now: number, readyAt: number): void {
+    if (this.resampleThrottleTimer !== null && readyAt >= this.resampleThrottleDueAt) {
+      return;
+    }
+    if (this.resampleThrottleTimer !== null) {
+      this.win.clearTimeout(this.resampleThrottleTimer);
+      this.resampleThrottleTimer = null;
+    }
+    this.resampleThrottleDueAt = readyAt;
+    const delayMs = Math.max(1, Math.ceil(readyAt - now));
+    this.resampleThrottleTimer = this.win.setTimeout(() => {
+      this.resampleThrottleTimer = null;
+      this.resampleThrottleDueAt = Number.POSITIVE_INFINITY;
+      this.flushThrottledResamples();
+    }, delayMs);
+  }
+
+  private flushThrottledResamples(): void {
+    if (!this.active) {
+      this.throttledResamples.clear();
+      return;
+    }
+    if (!this.isRuntimeAlive()) {
+      this.detachAsOrphan();
+      return;
+    }
+    if (this.throttledResamples.size === 0) {
+      return;
+    }
+
+    const now = performance.now();
+    const readyEls: Element[] = [];
+    const readySet = new Set<Element>();
+    let nextDueAt = Number.POSITIVE_INFINITY;
+
+    for (const [el, readyAt] of this.throttledResamples) {
+      if (!el.isConnected) {
+        this.throttledResamples.delete(el);
+        continue;
+      }
+      if (readyAt <= now + 2) {
+        this.throttledResamples.delete(el);
+        this.lastResampleAt.set(el, now);
+        this.dirtyStyleResample.add(el);
+        this.processedGen.delete(el);
+        this.queuedGen.delete(el);
+        readyEls.push(el);
+        readySet.add(el);
+      } else if (readyAt < nextDueAt) {
+        nextDueAt = readyAt;
+      }
+    }
+
+    for (let i = 0; i < readyEls.length; i++) {
+      const el = readyEls[i]!;
+      let ancestor = el.parentElement;
+      let depth = 0;
+      let coveredByAncestor = false;
+      while (ancestor && depth < MUTATION_ANCESTOR_DEDUP_DEPTH) {
+        if (readySet.has(ancestor)) {
+          coveredByAncestor = true;
+          break;
+        }
+        ancestor = ancestor.parentElement;
+        depth++;
+      }
+      if (!coveredByAncestor) {
+        this.enqueueSubtree(el, false, true);
+      }
+    }
+
+    if (this.throttledResamples.size > 0 && Number.isFinite(nextDueAt)) {
+      this.scheduleThrottledResampleFlush(now, nextDueAt);
+    }
+  }
+
+  private cancelThrottledResamples(): void {
+    if (this.resampleThrottleTimer !== null) {
+      this.win.clearTimeout(this.resampleThrottleTimer);
+      this.resampleThrottleTimer = null;
+    }
+    this.resampleThrottleDueAt = Number.POSITIVE_INFINITY;
+    this.throttledResamples.clear();
   }
 
   private disconnectObserver(): void {
     if (this.mutationDebounceTimer !== null) {
-      clearTimeout(this.mutationDebounceTimer);
+      this.win.clearTimeout(this.mutationDebounceTimer);
       this.mutationDebounceTimer = null;
     }
+    this.cancelThrottledResamples();
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;
     }
     this.observedBody = null;
-    this.pendingMutations = [];
+    this.pendingMutations.clear();
   }
 }

@@ -23,13 +23,13 @@ Rules and invariants for coding agents and automated contributors working in thi
 - **Upstream-First Curated Styles**:
   - Prefer official compiled `catppuccin/userstyles` vendored under `vendor/catppuccin-userstyles/` and compiled offline via `npm run compile:styles`.
   - Patch vendored `.user.less` files surgically **only** where upstream is broken on the live site (e.g., YouTube 2026 `v2_0` tokens or Gmail GM3 selectors), strictly following Section 1.
-  - Maintain **100.000% byte-for-byte LESS fidelity** verified via `npm run compile:styles:verify`.
+  - Verify **every single one of the 130/130** compiled bundles via `npm run compile:styles:verify` (all 56 flavor×accent combos on flagship/custom bundles + representative dark/light combos across every remaining bundle = **878/878** fresh LESS+custom byte-for-byte checks, plus **390/390** OLED exactness checks).
 - **All 4 Flavors × 14 Accents × Both Native Polarities**:
   - Every site theme and adaptive rule must render cleanly in **Latte**, **Frappé**, **Macchiato**, and **Mocha** across all **14 accents**, regardless of whether the target site is currently in native Light or native Dark mode.
   - Keep surface hierarchy monotonic (`crust` → `mantle` → `base` → `surface0` → `surface1` → `surface2`) and preserve WCAG AA text contrast.
 - **Media & Artwork Preservation**:
   - Never apply blanket color, background, or `filter: invert(...)` overrides to `img`, `picture`, `video`, `canvas`, `iframe`, `embed`, `object`, or arbitrary `svg`/`path` elements.
-  - Preserve intentional mid-luminance brand and semantic fills unless contrast fails WCAG readability.
+  - Preserve intentional mid-luminance brand/semantic fills, CSS gradients, and transparent border sides (CSS triangles/carets) unless contrast fails WCAG readability.
 - **No Fragile Selectors in Custom Code**:
   - Avoid volatile hashed CSS-in-JS/Tailwind classes in custom adapters (`src/adapters/sites/`) and the Adaptive Engine (`src/content/adaptive.ts`). Prefer stable design tokens, semantic HTML, ARIA roles, and `data-testid` hooks.
 
@@ -37,30 +37,35 @@ Rules and invariants for coding agents and automated contributors working in thi
 
 ## 3. Performance, Privacy & Zero-Flash Invariants
 
-- **Keep `content.js` Lean & Private**:
-  - Lazy-load compiled upstream styles (`styles/*.json`) and the 656-icon pack (`icons-pack/file-explorer-icons.json`) via `src/background/index.ts`.
+- **Keep `content.js` Lean, Private & Least-Privilege**:
+  - Lazy-load compiled upstream styles (`styles/*.json`) and the 656-icon pack (`icons-pack/file-explorer-icons.json`) via `src/background/`.
+  - Keep `FileExplorerIconsEngine` split in dynamic `file-icons.js` (loaded only on enabled git hosts + `customDomains`) and `AdaptiveHarmonizer` split in dynamic `adaptive.js` (`ctp-adaptive`, loaded only on sites needing Auto-theme or on-demand via `ENSURE_ADAPTIVE_RUNTIME` — 0 bytes parsed on curated/disabled sites), and never bundle `ADAPTER_METADATA` or inline site CSS into `content.js`.
+  - **Zero Host-Origin Storage Footprint**: NEVER write cached CSS or extension metadata to host `window.localStorage` or `window.sessionStorage`; warm caches MUST stay strictly in `TRUSTED_CONTEXTS`-only extension-private `storage.session` (`src/background/warm-cache.ts`), accessed by content scripts solely via origin-bound `GET_WARM_CACHE` / `SET_WARM_CACHE` background messages (zero cross-origin exposure, zero cross-tab index races, zero host quota impact).
   - Never expose `styles/*`, `icons-pack/*`, or `prepaint/*` in `web_accessible_resources` (prevents extension fingerprinting).
-  - Never load external fonts, CDNs, or remote `@import url(https://...)` rules; keep MV3 extension pages free of inline scripts/handlers (strict CSP compliance).
+  - Validate every runtime message payload and enforce fail-closed own-extension sender checks (`sender.id` + `sender.url` matching own extension origin, and own `sender.tab.url` when `sender.tab` is populated — permitting both the Popup and own-extension `options.html` tabs under `options_ui.open_in_tab: true`, while rejecting all web content scripts, missing-URL senders, external pages, and foreign extensions) in `src/background/message-router.ts`.
+  - Never load external fonts, CDNs, or remote `@import url(https://...)` rules; keep MV3 extension pages free of inline scripts/handlers and `innerHTML` (strict CSP compliance).
 - **Preserve the 4-Layer Zero-Flash Pipeline**:
-  1. **Native MV3 Pre-Paint CSS** (`src/shared/prepaint.ts` + `syncPrepaintContentScript` registering `prepaint/*.css` at `document_start` with disabled-site `excludeMatches`).
-  2. **0.1 ms Synchronous Origin Fast-Cache** (`src/content/fast-cache.ts` mounting full cached CSS or `data-ctp-disabled="1"` before `loadSettings()` resolves, with a 150 ms `data-ctp-pending="1"` failsafe on cold visits).
-  3. **0 ms Microtask Style-Order Guard & SPA Recovery** (`src/content/injector.ts` & `src/content/observer.ts` — no debounce delay restoring `#ctp-ext-style` or handling `turbo:*` / `yt-navigate-*` / `popstate`).
-  4. **Synchronous Above-the-Fold Adaptive Pass** (`src/content/adaptive.ts`, top-frame only, `<= 4 ms` per slice).
-- **Cross-Browser Chrome & Firefox MV3 Compatibility**:
+  1. **Native MV3 Pre-Paint CSS & Scoped Dynamic Scripts** (`src/shared/prepaint.ts` + `src/background/script-sync.ts` registering/updating `prepaint/*.css` and `ctp-adaptive` (`adaptive.js`) at `document_start` scoped cleanly to enabled sites & disabled `excludeMatches`, while `manifests/base.json` runs `content.js` top-frame only (`all_frames: false`) and a dynamic `ctp-curated-frames` script targets only dedicated curated iframe host/path patterns — zero double-evaluation on ordinary top-level pages (dedicated iframe patterns like `/embed/*`, `/live_chat*`, `/widget*`, and `ogs.google.com` only match embed URLs, with `window.__ctpContentLoaded` guarding direct top-level navigation to an embed URL) and zero `content.js` evaluation in unrelated ad/embed iframes).
+  2. **Trusted-Context Session Warm-Cache** (`src/background/warm-cache.ts` + `src/content/fast-cache.ts` storing serialized LRU warm CSS strictly in `TRUSTED_CONTEXTS`-only `storage.session`, queried/stored via origin-bound `GET_WARM_CACHE` / `SET_WARM_CACHE` messages whose origin is derived exclusively from `sender.url` / `sender.tab.url` — zero cross-origin reads/poisoning, zero cross-tab index races, zero host storage footprint, and a 150 ms `data-ctp-pending="1"` failsafe on cold visits).
+  3. **0 ms Microtask Style-Order Guard & SPA Recovery** (`src/content/injector.ts` & `src/content/observer.ts` — zero debounce delay restoring `#ctp-ext-style`, re-attaching detached Turbo `<body>` observers, or syncing on `navigatesuccess` / `hashchange` / `turbo:*` / `yt-navigate-*` / `popstate` / bfcache `pageshow`).
+  4. **Bounded Above-the-Fold Adaptive Pass** (dynamic `adaptive.js` via `src/content/adaptive-entry.ts` + `src/content/adaptive.ts`, top-frame only, 0 bytes parsed on curated/disabled sites, `<= 4 ms` per slice, CSS Color 4 / OKLCH aware, in-place generation rescanning, and revealed-hidden-element recovery).
+- **Cross-Browser Chrome (121+) & Firefox (140+ ESR) MV3 Compatibility**:
   - Do not rely on `document.adoptedStyleSheets` in content scripts (fails under Firefox Xray wrappers); use `<style>` injection + `scripting.insertCSS`/`removeCSS` CSP fallback via the background worker.
+  - Omit empty `excludeMatches` arrays when calling `scripting.registerContentScripts` / `updateContentScripts` (Firefox MV3 rejects `excludeMatches: []`), provide a user-gesture `permissions.request` flow for optional Firefox MV3 host permissions (with `permissions.onAdded` open-tab activation), and always invoke native WebExtension API methods on their receiver objects to avoid `Illegal invocation` errors.
 
 ---
 
 ## 4. Agent Verification Checklist
 
-Run and confirm all checks pass before finishing any change:
+Run and confirm all checks pass in order before finishing any change:
 
 ```bash
+npm run lint                  # Static TypeScript, CSP, and MV3 security/privacy checks
 npm run typecheck             # 0 TypeScript errors across src/, scripts/, tests/
-npm run compile:styles:verify # 100.000% byte-for-byte LESS fidelity across compiled bundles
+npm run compile:styles:verify # All 130/130 bundles verified (878/878 fresh LESS+custom byte-for-byte + 390/390 OLED)
 npm run compile:icons:verify  # 656/656 SVGs & 2,372 associations verified
-npm test                      # Full Vitest unit, integration, manifest & fidelity suite
-npm run package               # Strict Chrome MV3 (.zip) & Firefox MV3 (.xpi) build
+npm run package               # Strict Chrome MV3 (.zip) & Firefox MV3 (.xpi) build with licenses/
+npm test                      # Full Vitest unit, integration, manifest & fidelity suite (pretest builds dist/ on fresh clones)
 ```
 
-For visual or site-styling changes, run local headless Chromium verification (`npx tsx tests/visual-verify.ts`) and inspect rendered screenshots to confirm faithful, theme-only Catppuccin styling with zero invented elements and zero regressions.
+For visual, MV3 runtime, or site-styling changes, run local headless Chromium visual verification (`npm run audit:visual` / `npx tsx tests/visual-verify.ts`), real unpacked Chromium MV3 E2E (`npm run e2e:chrome` / `npx tsx tests/e2e-extension.ts`), real Firefox MV3 BiDi E2E (`FIREFOX_BIN=/path/to/firefox npx tsx tests/e2e-firefox.ts` / `npm run e2e:firefox`), and pinned Mozilla `npx --yes web-ext@8.10.0 lint --source-dir dist/firefox` for Firefox AMO compliance (all enforced in CI), inspecting rendered screenshots to confirm faithful, theme-only Catppuccin styling with zero invented elements and zero regressions. Note: branded Google Chrome 137+ removed `--load-extension`, so local `tests/e2e-extension.ts` (and `tests/visual-verify.ts`, via `tests/cdp-helpers.ts`) require **Chrome for Testing** or **Playwright Chromium** (auto-detected if installed, or set `CHROME_BIN=/path/to/chrome-for-testing`); `tests/e2e-firefox.ts` auto-detects local Firefox or honors `FIREFOX_BIN=/path/to/firefox`.

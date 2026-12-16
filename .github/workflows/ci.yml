@@ -15,20 +15,27 @@ concurrency:
 
 jobs:
   verify:
-    name: Build, Verify & Test (Node 22)
+    name: Build, Verify & Test (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node-version }}
           cache: npm
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Static lint check
+        run: npm run lint
 
       - name: Compile & verify upstream userstyles (100% LESS fidelity)
         run: npm run compile:styles:verify
@@ -44,3 +51,91 @@ jobs:
 
       - name: Run full Vitest suite
         run: npm test
+
+  e2e-chrome:
+    name: Chrome MV3 Visual & E2E (Chrome ${{ matrix.chrome-version }})
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chrome-version: ['121', 'stable']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build strict Chrome MV3 bundle
+        run: npm run package
+
+      - name: Setup Chrome for Testing (${{ matrix.chrome-version }})
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+        with:
+          chrome-version: ${{ matrix.chrome-version }}
+
+      - name: Run headless Chromium visual, zero-flash & real-extension E2E checks
+        shell: bash
+        env:
+          CHROME_BIN: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
+            echo "::error::Chrome for Testing binary not found at '$CHROME_BIN'."
+            exit 1
+          fi
+          "$CHROME_BIN" --version
+          npx tsx tests/visual-verify.ts
+          npx tsx tests/e2e-extension.ts
+
+  e2e-firefox:
+    name: Firefox MV3 Lint & E2E (Firefox ${{ matrix.firefox-version }})
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        firefox-version: ['latest-esr', 'latest']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build strict Firefox MV3 bundle
+        run: npm run package
+
+      - name: Setup Firefox (${{ matrix.firefox-version }})
+        id: setup-firefox
+        uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1.7.2
+        with:
+          firefox-version: ${{ matrix.firefox-version }}
+
+      - name: Lint Firefox MV3 package (web-ext) & verify Firefox runtime
+        shell: bash
+        env:
+          FIREFOX_BIN: ${{ steps.setup-firefox.outputs.firefox-path }}
+        run: |
+          set -euo pipefail
+          npx --yes web-ext@8.10.0 lint --source-dir dist/firefox
+          if [ -z "$FIREFOX_BIN" ] || [ ! -x "$FIREFOX_BIN" ]; then
+            echo "::error::Firefox binary not found at '$FIREFOX_BIN'."
+            exit 1
+          fi
+          "$FIREFOX_BIN" --version
+          npx tsx tests/e2e-firefox.ts

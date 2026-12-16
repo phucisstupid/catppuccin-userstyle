@@ -7,8 +7,9 @@
  * eliminating white/dark flashes on cross-origin link navigations.
  */
 
+import { FILE_EXPLORER_PROVIDER_HOSTS } from './file-icons';
 import { FLAVOR_IDS, getFlavorPalette, PALETTES } from './palette';
-import { normalizeHostname } from './storage';
+import { normalizeHostname } from './storage-light';
 import type {
   ExtensionSettings,
   FileExplorerProviderId,
@@ -18,22 +19,51 @@ import type {
 
 export const PREPAINT_SCRIPT_ID = 'ctp-prepaint';
 export const FILE_ICONS_SCRIPT_ID = 'ctp-file-icons';
+export const CURATED_FRAMES_SCRIPT_ID = 'ctp-curated-frames';
+export const ADAPTIVE_SCRIPT_ID = 'ctp-adaptive';
+
+export const CURATED_IFRAME_PATTERNS_BY_ADAPTER: Readonly<
+  Record<string, readonly string[]>
+> = {
+  github: [
+    '*://viewscreen.githubusercontent.com/*',
+    '*://notebooks.githubusercontent.com/*',
+  ],
+  google: ['*://ogs.google.com/*'],
+  gmail: ['*://ogs.google.com/*'],
+  'google-drive': ['*://ogs.google.com/*'],
+  'google-gemini': ['*://ogs.google.com/*'],
+  'google-photos': ['*://ogs.google.com/*'],
+  youtube: [
+    '*://*.youtube.com/embed/*',
+    '*://youtube.com/embed/*',
+    '*://*.youtube.com/live_chat*',
+    '*://youtube.com/live_chat*',
+  ],
+  discord: ['*://discord.com/widget*'],
+  'spotify-web': ['*://open.spotify.com/embed/*'],
+  mdn: ['*://interactive-examples.mdn.mozilla.net/*'],
+  twitch: ['*://discuss.dev.twitch.com/embed/topics*'],
+};
 
 const IPV4_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const REGEXP_LITERAL_HOST_REGEX =
-  /^\^?https?\??:(?:\\\/|\/){2}([a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)+)(?=$|[\\/?:(])/i;
+  /^\^?https?\??:(?:\\\/|\/){2}([a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)+)(?:$|\\\/|\/|\\:|:|\?|\()/i;
+const REGEXP_HOST_ALTERNATION_REGEX =
+  /^\^?https?\??:(?:\\\/|\/){2}\(([^()]+)\)(?:(?:\\\.|\.)([a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)*))?(?:$|\\\/|\/|\\:|:|\?|\()/i;
+// Subdomain-constrained TLD-wildcard regexp (e.g. `^https?://(www\.|images\.)?google\..*`
+// or `^https?://(ogs\.)?google\..*`): extracts explicit subdomain-scoped hosts without
+// emitting a blanket `*://*.google.com/*` wildcard that would bleed into Docs/Maps/Calendar.
+const REGEXP_SUBDOMAIN_TLD_WILDCARD_REGEX =
+  /^\^?https?\??:(?:\\\/|\/){2}\(([^()]+)\)(\?)([a-z0-9-]+)(?:\\\.|\.)\.\*$/i;
+const LITERAL_SUBDOMAIN_PREFIX_REGEX = /^[a-z0-9-]+(?:\\\.|\.)$/i;
+const LITERAL_REGEXP_HOST_BRANCH_REGEX =
+  /^[a-z0-9-]+(?:(?:\\\.|\.)[a-z0-9-]+)*(?:\\?:\d{1,5})?$/i;
 
-const FILE_ICONS_PROVIDER_HOSTS: Readonly<
-  Record<FileExplorerProviderId, readonly string[]>
-> = {
-  github: ['github.com'],
-  gitlab: ['gitlab.com'],
-  gitea: ['gitea.com'],
-  forgejo: ['codeberg.org'],
-  bitbucket: ['bitbucket.org'],
-  tangled: ['tangled.org'],
-  sourcehut: ['git.sr.ht', 'hg.sr.ht'],
-};
+interface ScopedAdapterHost {
+  readonly host: string;
+  readonly exactOnly: boolean;
+}
 
 export interface PrepaintVariant {
   readonly path: string;
@@ -44,8 +74,11 @@ function buildFlavorRules(flavor: FlavorId, oledCrust: boolean): string {
   const palette = getFlavorPalette(flavor, oledCrust);
   const base = palette.colors.base.hex;
   const scheme = palette.dark ? 'dark' : 'light';
+  // Gate on `:not([data-ctp-flavor])` so native pre-paint yields `<html>`
+  // background & color-scheme the instant StyleInjector mounts `#ctp-ext-style`
+  // (preventing specificity hijacks on live flavor switches and per-site overrides).
   return (
-    `:root:not([data-ctp-disabled="1"]){background-color:${base}!important;color-scheme:${scheme}!important}` +
+    `:root:not([data-ctp-disabled="1"]):not([data-ctp-flavor]){background-color:${base}!important;color-scheme:${scheme}!important}` +
     `html[data-ctp-pending="1"]:not([data-ctp-disabled="1"]) body{opacity:0!important;background-color:${base}!important}`
   );
 }
@@ -135,19 +168,145 @@ export function resolvePrepaintCssPath(settings: ExtensionSettings): string {
   return `prepaint/${settings.flavor}${useOled ? '-oled' : ''}.css`;
 }
 
-function addHostMatchPatterns(rawHost: string, patterns: Set<string>): void {
+function addHostMatchPatterns(
+  rawHost: string,
+  patterns: Set<string>,
+  exactOnly = false,
+): boolean {
   const host = normalizeHostname(rawHost);
   if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
-    return;
+    return false;
   }
 
   patterns.add(`*://${host}/*`);
 
   // Add wildcard subdomain match only for real multi-label domain names
-  // (avoiding invalid `*://*.127.0.0.1/*` or `*://*.localhost/*`).
-  if (host.includes('.') && !IPV4_REGEX.test(host)) {
+  // (avoiding invalid `*://*.127.0.0.1/*` or `*://*.localhost/*`, and omitting
+  // wildcards for subdomain-scoped adapters like Google Search).
+  if (!exactOnly && host.includes('.') && !IPV4_REGEX.test(host)) {
     patterns.add(`*://*.${host}/*`);
   }
+  return true;
+}
+
+function extractScopedHostsFromRegexp(
+  pattern: string,
+  fallbackHosts: readonly string[],
+): ScopedAdapterHost[] {
+  const tldWildcardMatch = pattern.match(REGEXP_SUBDOMAIN_TLD_WILDCARD_REGEX);
+  if (tldWildcardMatch?.[1] && tldWildcardMatch[3]) {
+    const rawBranches = tldWildcardMatch[1].split('|');
+    const isOptionalPrefix = tldWildcardMatch[2] === '?';
+    const baseLabel = tldWildcardMatch[3].toLowerCase();
+    const prefixes: string[] = [];
+    for (let i = 0; i < rawBranches.length; i++) {
+      const branch = rawBranches[i]!;
+      if (!LITERAL_SUBDOMAIN_PREFIX_REGEX.test(branch)) {
+        return [];
+      }
+      prefixes.push(branch.replace(/\\?\.$/, '').toLowerCase());
+    }
+    const matchingRootDomains = fallbackHosts
+      .map((h) => normalizeHostname(h))
+      .filter((h) => h.startsWith(`${baseLabel}.`));
+    const rootDomains =
+      matchingRootDomains.length > 0
+        ? matchingRootDomains
+        : [`${baseLabel}.com`];
+    const results: ScopedAdapterHost[] = [];
+    for (const rootDomain of rootDomains) {
+      if (isOptionalPrefix) {
+        results.push({ host: rootDomain, exactOnly: true });
+      }
+      for (const prefix of prefixes) {
+        results.push({ host: `${prefix}.${rootDomain}`, exactOnly: true });
+      }
+    }
+    return results;
+  }
+
+  const altMatch = pattern.match(REGEXP_HOST_ALTERNATION_REGEX);
+  if (altMatch?.[1]) {
+    const rawBranches = altMatch[1].split('|');
+    const suffix = altMatch[2] ? altMatch[2].replace(/\\\./g, '.') : '';
+    const hosts: ScopedAdapterHost[] = [];
+    for (let i = 0; i < rawBranches.length; i++) {
+      const branch = rawBranches[i]!;
+      if (!LITERAL_REGEXP_HOST_BRANCH_REGEX.test(branch)) {
+        return [];
+      }
+      const cleaned = branch
+        .replace(/\\?:\d{1,5}$/, '')
+        .replace(/\\\./g, '.');
+      hosts.push({
+        host: suffix ? `${cleaned}.${suffix}` : cleaned,
+        exactOnly: false,
+      });
+    }
+    return hosts;
+  }
+
+  const literalMatch = pattern.match(REGEXP_LITERAL_HOST_REGEX);
+  if (literalMatch?.[1]) {
+    return [{ host: literalMatch[1].replace(/\\\./g, '.'), exactOnly: false }];
+  }
+  return [];
+}
+
+function collectAdapterScopedHosts(
+  adapter: SiteAdapterMetadata,
+): ScopedAdapterHost[] {
+  const byHost = new Map<string, boolean>();
+  const record = (rawHost: string, exactOnly: boolean): boolean => {
+    const host = normalizeHostname(rawHost);
+    if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
+      return false;
+    }
+    const prev = byHost.get(host);
+    // Wildcard (`exactOnly === false`) takes precedence if another rule matches the whole domain.
+    byHost.set(host, prev === undefined ? exactOnly : prev && exactOnly);
+    return true;
+  };
+
+  let extractedFromRules = false;
+  if (adapter.matchRules) {
+    for (let j = 0; j < adapter.matchRules.length; j++) {
+      const rule = adapter.matchRules[j]!;
+      if (
+        rule.type === 'domain' ||
+        rule.type === 'url-prefix' ||
+        rule.type === 'url'
+      ) {
+        if (record(rule.value, false)) {
+          extractedFromRules = true;
+        }
+      } else if (rule.type === 'regexp') {
+        const regexpHosts = extractScopedHostsFromRegexp(
+          rule.value,
+          adapter.hosts,
+        );
+        for (let k = 0; k < regexpHosts.length; k++) {
+          const entry = regexpHosts[k]!;
+          if (record(entry.host, entry.exactOnly)) {
+            extractedFromRules = true;
+          }
+        }
+      }
+    }
+  }
+
+  // Fall back to metadata `hosts` only when `matchRules` is absent or yielded
+  // zero concrete hosts (e.g. generic TLD-wildcard regexps like Pinterest/Desmos).
+  if (!extractedFromRules) {
+    for (let j = 0; j < adapter.hosts.length; j++) {
+      record(adapter.hosts[j]!, false);
+    }
+  }
+
+  return Array.from(byHost.entries()).map(([host, exactOnly]) => ({
+    host,
+    exactOnly,
+  }));
 }
 
 /**
@@ -177,21 +336,10 @@ export function computePrepaintMatchPatterns(
     if (disabledSet.has(adapter.id)) {
       continue;
     }
-    for (let j = 0; j < adapter.hosts.length; j++) {
-      addHostMatchPatterns(adapter.hosts[j]!, patterns);
-    }
-    if (adapter.matchRules) {
-      for (let j = 0; j < adapter.matchRules.length; j++) {
-        const rule = adapter.matchRules[j]!;
-        if (rule.type === 'domain' || rule.type === 'url-prefix' || rule.type === 'url') {
-          addHostMatchPatterns(rule.value, patterns);
-        } else if (rule.type === 'regexp') {
-          const match = rule.value.match(REGEXP_LITERAL_HOST_REGEX);
-          if (match?.[1]) {
-            addHostMatchPatterns(match[1].replace(/\\\./g, '.'), patterns);
-          }
-        }
-      }
+    const scopedHosts = collectAdapterScopedHosts(adapter);
+    for (let j = 0; j < scopedHosts.length; j++) {
+      const entry = scopedHosts[j]!;
+      addHostMatchPatterns(entry.host, patterns, entry.exactOnly);
     }
   }
 
@@ -209,19 +357,42 @@ export function computePrepaintMatchPatterns(
  * Compute valid Chrome & Firefox MV3 `excludeMatches` patterns for every explicitly
  * disabled site rule (`enabled === false || mode === 'off'`).
  *
- * Emits `*://<host>/*` for all valid hosts plus `*://*.<host>/*` for multi-label
- * non-IPv4 domains (avoiding invalid `*://*.127.0.0.1/*` or `*://*.localhost/*`).
+ * Emits `*://<host>/*` for all valid disabled hosts plus `*://*.<host>/*` for
+ * multi-label non-IPv4 domains UNLESS an explicitly enabled subdomain rule exists
+ * under `<host>` (e.g. `example.com` disabled + `docs.example.com` enabled), so
+ * parent wildcards never block enabled subdomains.
  */
 export function computePrepaintExcludeMatches(
   settings: ExtensionSettings,
 ): string[] {
+  const enabledHosts: string[] = [];
+  for (const rule of Object.values(settings.siteRules)) {
+    if (!rule.enabled || rule.mode === 'off') {
+      continue;
+    }
+    const host = normalizeHostname(rule.hostname);
+    if (host) {
+      enabledHosts.push(host);
+    }
+  }
+
   const patterns = new Set<string>();
 
   for (const rule of Object.values(settings.siteRules)) {
     if (rule.enabled && rule.mode !== 'off') {
       continue;
     }
-    addHostMatchPatterns(rule.hostname, patterns);
+    const host = normalizeHostname(rule.hostname);
+    if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
+      continue;
+    }
+    patterns.add(`*://${host}/*`);
+    const hasEnabledSubdomain = enabledHosts.some((enabledHost) =>
+      enabledHost.endsWith(`.${host}`),
+    );
+    if (!hasEnabledSubdomain && host.includes('.') && !IPV4_REGEX.test(host)) {
+      patterns.add(`*://*.${host}/*`);
+    }
   }
 
   return Array.from(patterns).sort();
@@ -242,10 +413,9 @@ export function computeFileIconsMatchPatterns(
 
   const patterns = new Set<string>();
 
-  for (const [providerId, hosts] of Object.entries(FILE_ICONS_PROVIDER_HOSTS) as [
-    FileExplorerProviderId,
-    readonly string[],
-  ][]) {
+  for (const [providerId, hosts] of Object.entries(
+    FILE_EXPLORER_PROVIDER_HOSTS,
+  ) as [FileExplorerProviderId, readonly string[]][]) {
     if (!iconsConfig.providers[providerId]) {
       continue;
     }
@@ -259,14 +429,7 @@ export function computeFileIconsMatchPatterns(
   }
 
   for (const rawDomain of iconsConfig.customDomains) {
-    const host = normalizeHostname(rawDomain);
-    if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
-      continue;
-    }
-    patterns.add(`*://${host}/*`);
-    if (host.includes('.') && !IPV4_REGEX.test(host)) {
-      patterns.add(`*://*.${host}/*`);
-    }
+    addHostMatchPatterns(rawDomain, patterns);
   }
 
   return Array.from(patterns).sort();
@@ -279,4 +442,152 @@ export function computeFileIconsExcludeMatches(
   settings: ExtensionSettings,
 ): string[] {
   return computePrepaintExcludeMatches(settings);
+}
+
+/**
+ * Compute Chrome & Firefox MV3 match patterns for dynamic `ctp-curated-frames`
+ * registration (`allFrames: true`), scoped strictly to dedicated curated iframe
+ * host/path patterns (never matching ordinary top-level web pages so flagship
+ * sites do not double-parse `content.js` and ad/embed iframes pay zero cost).
+ */
+export function computeCuratedFramesMatchPatterns(
+  settings: ExtensionSettings,
+): string[] {
+  if (!settings.globalEnabled) {
+    return [];
+  }
+
+  const disabledSet = new Set(settings.disabledAdapters);
+  const patterns = new Set<string>();
+
+  for (const [adapterId, adapterPatterns] of Object.entries(
+    CURATED_IFRAME_PATTERNS_BY_ADAPTER,
+  )) {
+    if (disabledSet.has(adapterId)) {
+      continue;
+    }
+    for (const pattern of adapterPatterns) {
+      patterns.add(pattern);
+    }
+  }
+
+  return Array.from(patterns).sort();
+}
+
+/**
+ * Compute MV3 `excludeMatches` patterns for dynamic `ctp-curated-frames` registration.
+ */
+export function computeCuratedFramesExcludeMatches(
+  settings: ExtensionSettings,
+): string[] {
+  return computePrepaintExcludeMatches(settings);
+}
+
+function collectEnabledCuratedAdapterHosts(
+  settings: ExtensionSettings,
+  adapters: readonly SiteAdapterMetadata[],
+): ScopedAdapterHost[] {
+  const disabledSet = new Set(settings.disabledAdapters);
+  const byHost = new Map<string, boolean>();
+
+  for (let i = 0; i < adapters.length; i++) {
+    const adapter = adapters[i]!;
+    if (disabledSet.has(adapter.id) || adapter.overlayOnly) {
+      continue;
+    }
+    const scoped = collectAdapterScopedHosts(adapter);
+    for (let j = 0; j < scoped.length; j++) {
+      const entry = scoped[j]!;
+      const prev = byHost.get(entry.host);
+      byHost.set(
+        entry.host,
+        prev === undefined ? entry.exactOnly : prev && entry.exactOnly,
+      );
+    }
+  }
+
+  return Array.from(byHost.entries()).map(([host, exactOnly]) => ({
+    host,
+    exactOnly,
+  }));
+}
+
+/**
+ * Compute MV3 `matches` patterns for dynamic `ctp-adaptive` (`adaptive.js`,
+ * `runAt: 'document_start'`, `allFrames: false`):
+ * - Returns `[]` when global theming is disabled (0 bytes parsed anywhere).
+ * - Returns `['http://*\/*', 'https://*\/*']` when `adaptiveFallback` is enabled.
+ * - When `adaptiveFallback` is disabled, matches ONLY explicitly enabled site
+ *   rules configured with `mode: 'adaptive'`.
+ */
+export function computeAdaptiveMatchPatterns(
+  settings: ExtensionSettings,
+): string[] {
+  if (!settings.globalEnabled) {
+    return [];
+  }
+
+  if (settings.adaptiveFallback) {
+    return ['http://*/*', 'https://*/*'];
+  }
+
+  const patterns = new Set<string>();
+  for (const rule of Object.values(settings.siteRules)) {
+    if (!rule.enabled || rule.mode !== 'adaptive') {
+      continue;
+    }
+    addHostMatchPatterns(rule.hostname, patterns);
+  }
+  return Array.from(patterns).sort();
+}
+
+/**
+ * Compute MV3 `excludeMatches` patterns for dynamic `ctp-adaptive` (`adaptive.js`).
+ *
+ * Excludes all explicitly disabled sites AND (when `adaptiveFallback` is enabled)
+ * all enabled curated adapter hosts unless overridden to `mode: 'adaptive'` — so
+ * curated websites pay 0 bytes for `adaptive.js` on normal page loads while
+ * unadapted sites receive `adaptive.js` natively at `document_start`.
+ */
+export function computeAdaptiveExcludeMatches(
+  settings: ExtensionSettings,
+  adapters: readonly SiteAdapterMetadata[] = [],
+): string[] {
+  const patterns = new Set<string>(computePrepaintExcludeMatches(settings));
+
+  if (!settings.adaptiveFallback || adapters.length === 0) {
+    return Array.from(patterns).sort();
+  }
+
+  // Never exclude any host (or ancestor wildcard of a host) explicitly forced to
+  // `mode: 'adaptive'` so adaptive.js loads natively at `document_start` there.
+  const adaptiveOverrideHosts: string[] = [];
+  for (const rule of Object.values(settings.siteRules)) {
+    if (!rule.enabled || rule.mode !== 'adaptive') {
+      continue;
+    }
+    const host = normalizeHostname(rule.hostname);
+    if (host) {
+      adaptiveOverrideHosts.push(host);
+    }
+  }
+
+  const curatedHosts = collectEnabledCuratedAdapterHosts(settings, adapters);
+  for (let i = 0; i < curatedHosts.length; i++) {
+    const { host, exactOnly } = curatedHosts[i]!;
+    const hasExactAdaptiveOverride = adaptiveOverrideHosts.includes(host);
+    if (!hasExactAdaptiveOverride) {
+      patterns.add(`*://${host}/*`);
+    }
+    if (!exactOnly && host.includes('.') && !IPV4_REGEX.test(host)) {
+      const hasChildAdaptiveOverride = adaptiveOverrideHosts.some(
+        (override) => override.endsWith(`.${host}`),
+      );
+      if (!hasChildAdaptiveOverride) {
+        patterns.add(`*://*.${host}/*`);
+      }
+    }
+  }
+
+  return Array.from(patterns).sort();
 }

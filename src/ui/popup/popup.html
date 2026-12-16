@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-ctp-flavor="mocha" data-ctp-accent="mauve" data-ctp-dark="true">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -41,13 +41,30 @@
 
       <!-- Main Body -->
       <div class="pop-body" id="popup-body">
+        <!-- Optional Host-Permissions Banner (Firefox MV3 when site access is missing) -->
+        <section
+          class="pop-group perm-banner"
+          id="host-permission-banner"
+          role="status"
+          aria-live="polite"
+          hidden
+        >
+          <div class="perm-banner-copy">
+            <span class="perm-banner-title">Site access needed to theme pages</span>
+            <span class="perm-banner-hint">Allow Catppuccin on websites to apply themes automatically.</span>
+          </div>
+          <button type="button" class="perm-banner-btn" id="grant-host-permission-btn">
+            Grant access
+          </button>
+        </section>
+
         <!-- Current Site Group -->
         <section class="pop-group site-group" aria-label="Current website">
           <div class="pop-row site-main-row">
             <div class="site-copy">
-              <span class="site-hostname" id="site-hostname">github.com</span>
+              <span class="site-hostname" id="site-hostname"></span>
               <div class="site-meta" id="site-status-line">
-                <span class="site-status-text" id="site-status-text" aria-live="polite">Built-in theme</span>
+                <span class="site-status-text" id="site-status-text" aria-live="polite">Checking…</span>
                 <span class="site-meta-sep" id="site-icons-sep" hidden aria-hidden="true">·</span>
                 <button
                   type="button"
@@ -203,12 +220,19 @@
                 stroke-linejoin="round"
               />
             </svg>
-            <span id="reapply-label" aria-live="polite">Reapply</span>
+            <span id="reapply-label">Reapply</span>
           </button>
+          <span
+            id="reapply-status"
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+          ></span>
 
-          <span class="footer-sep" aria-hidden="true">·</span>
+          <span class="footer-sep" id="footer-sep" aria-hidden="true">·</span>
           <span
             class="footer-shortcut mono"
+            id="footer-shortcut"
             title="Shortcut: Toggle theme for current website"
           >
             Alt+Shift+C

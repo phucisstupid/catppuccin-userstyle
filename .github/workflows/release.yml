@@ -7,30 +7,34 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (defaults to v<package.json version>, e.g. v1.1.0)'
+        description: 'Release tag (defaults to v<package.json version>, e.g. v1.2.0)'
         required: false
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: Build, Verify & Publish GitHub Release
+  build:
+    name: Build, Verify & Package Release Artifacts
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      sha: ${{ steps.meta.outputs.sha }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: npm
 
-      - name: Resolve and validate release tag
+      - name: Resolve, checkout, and validate release tag
         id: meta
         shell: bash
         env:
@@ -39,32 +43,47 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          PKG_VERSION="$(node -p "require('./package.json').version")"
+          HEAD_PKG_VERSION="$(node -p "require('./package.json').version")"
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="$REF_NAME"
           elif [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           else
-            TAG="v${PKG_VERSION}"
+            TAG="v${HEAD_PKG_VERSION}"
           fi
 
           if [[ "$TAG" != v* ]]; then
-            echo "::error::Release tag '$TAG' must start with 'v' (e.g. v${PKG_VERSION})."
+            echo "::error::Release tag '$TAG' must start with 'v' (e.g. v${HEAD_PKG_VERSION})."
             exit 1
           fi
 
+          if ! git rev-parse --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Git tag '${TAG}' does not exist in this repository."
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" != "push" ]; then
+            git checkout --detach "refs/tags/${TAG}"
+          fi
+
+          PKG_VERSION="$(node -p "require('./package.json').version")"
           TAG_VERSION="${TAG#v}"
           if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
-            echo "::error::Tag version '$TAG_VERSION' does not match package.json version '$PKG_VERSION'."
+            echo "::error::Tag version '$TAG_VERSION' does not match package.json version '$PKG_VERSION' at '${TAG}'."
             exit 1
           fi
 
+          TAG_SHA="$(git rev-parse HEAD)"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release tag: ${TAG} (package.json version: ${PKG_VERSION})"
+          echo "sha=${TAG_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG} at ${TAG_SHA} (package.json version: ${PKG_VERSION})"
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Static lint check
+        run: npm run lint
 
       - name: Compile & verify upstream userstyles (100% LESS fidelity)
         run: npm run compile:styles:verify
@@ -81,11 +100,53 @@ jobs:
       - name: Run full Vitest suite
         run: npm test
 
-      - name: Build AMO-ready source archive and SHA-256 checksums
+      - name: Setup Chrome for Testing
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+        with:
+          chrome-version: 'stable'
+
+      - name: Run headless Chromium visual, zero-flash & real-extension E2E checks
         shell: bash
+        env:
+          CHROME_BIN: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
           set -euo pipefail
-          git archive --format=zip --output=dist/catppuccin-source.zip HEAD
+          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
+            echo "::error::Chrome for Testing binary not found at '$CHROME_BIN'."
+            exit 1
+          fi
+          "$CHROME_BIN" --version
+          npx tsx tests/visual-verify.ts
+          npx tsx tests/e2e-extension.ts
+
+      - name: Setup Firefox
+        id: setup-firefox
+        uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1.7.2
+        with:
+          firefox-version: 'latest'
+
+      - name: Lint Firefox MV3 package (web-ext) & verify Firefox runtime
+        shell: bash
+        env:
+          FIREFOX_BIN: ${{ steps.setup-firefox.outputs.firefox-path }}
+        run: |
+          set -euo pipefail
+          npx --yes web-ext@8.10.0 lint --source-dir dist/firefox
+          if [ -z "$FIREFOX_BIN" ] || [ ! -x "$FIREFOX_BIN" ]; then
+            echo "::error::Firefox binary not found at '$FIREFOX_BIN'."
+            exit 1
+          fi
+          "$FIREFOX_BIN" --version
+          npx tsx tests/e2e-firefox.ts
+
+      - name: Build AMO-ready source archive and SHA-256 checksums
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git archive --format=zip --output=dist/catppuccin-source.zip "$RELEASE_TAG"
           (
             cd dist
             sha256sum catppuccin-chrome.zip catppuccin-firefox.xpi catppuccin-source.zip > SHA256SUMS.txt
@@ -98,43 +159,92 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           CHECKSUMS="$(cat dist/SHA256SUMS.txt)"
-          ARCHIVE_SIZE="$(node -p "(require('node:fs').statSync('dist/catppuccin-chrome.zip').size / (1024 * 1024)).toFixed(2) + ' MiB'")"
-          cat <<EOF > dist/RELEASE_NOTES.md
+          CHROME_SIZE="$(node -p "(require('node:fs').statSync('dist/catppuccin-chrome.zip').size / (1024 * 1024)).toFixed(2) + ' MiB'")"
+          FIREFOX_SIZE="$(node -p "(require('node:fs').statSync('dist/catppuccin-firefox.xpi').size / (1024 * 1024)).toFixed(2) + ' MiB'")"
+          PREV_TAG="$(git describe --tags --abbrev=0 "${RELEASE_TAG}^" 2>/dev/null || true)"
+          if [ -n "$PREV_TAG" ]; then
+            CHANGELOG="$(git log "${PREV_TAG}..${RELEASE_TAG}" --no-merges --pretty=format:'- %s (%h)')"
+            COMPARE_LINE="Full changelog: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${RELEASE_TAG}"
+          else
+            CHANGELOG="$(git log -n 20 "${RELEASE_TAG}" --no-merges --pretty=format:'- %s (%h)')"
+            COMPARE_LINE=""
+          fi
+          if [ -z "$CHANGELOG" ]; then
+            CHANGELOG="- Release ${RELEASE_TAG}"
+          fi
+          {
+            cat <<EOF
           ## Catppuccin Web Theme ${RELEASE_TAG}
 
-          Fast, zero-flash **Catppuccin** theming extension for **Chrome** and **Firefox** (Manifest V3).
+          Fast, zero-flash **Catppuccin** theming extension for **Chrome (112+)** and **Firefox (121+)** (Manifest V3).
 
-          ### Highlights
-          - **4 Official Flavors × 14 Pastel Accents**: Latte, Frappé, Macchiato, and Mocha with optional **OLED Crust** mode and automatic system light/dark switching.
-          - **129 Curated Websites**: 127 official [\`catppuccin/userstyles\`](https://github.com/catppuccin/userstyles) compiled offline with 100% byte-for-byte LESS fidelity (including updated YouTube 2026 \`v2_0\` and Gmail GM3 fixes), plus lazy-loaded custom **Discord** & **GitLab** bundles and a **7TV** Twitch overlay.
-          - **Universal Adaptive Engine v2**: Cleanly themes any other website while preserving images, videos, canvases, and SVGs.
-          - **656 Web File Explorer Icons (Enabled by Default)**: Flavor-synced Catppuccin file & folder icons from [\`catppuccin/web-file-explorer-icons\`](https://github.com/catppuccin/web-file-explorer-icons) dynamically injected only on enabled git hosts (GitHub, GitLab, Gitea, Codeberg/Forgejo, Bitbucket, Tangled, SourceHut, and self-hosted Git domains).
-          - **Zero-Flash Navigation**: 4-layer zero-FOUC pipeline (native MV3 pre-paint CSS, 0.1 ms synchronous origin fast-cache, 0 ms microtask style-order guard & SPA hooks, and synchronous above-the-fold adaptive pass).
-
-          ### Performance & Architecture
-          - **Compact Extension Archives (${ARCHIVE_SIZE})**: Schema v2 unified 4-flavor style bundles with bundle-level \`shared\` SVG & rule-body pooling (100.000% byte-for-byte LESS & OLED fidelity), Schema v2 compact icon pack, minified UI HTML/CSS, and \`zip -9\`.
-          - **Lean Content & Popup Scripts**: \`FileExplorerIconsEngine\` split into a dynamic MV3 script (\`file-icons.js\`) loaded only on enabled git hosts, lightweight zero-CSS/zero-description URL matcher, and lazy-loaded custom Discord & GitLab bundles.
-          - **Fast Runtime & Zero-Work Subframes**: Slot-level cached OLED deepening, cross-URL rendered-CSS LRU caching, zero-IPC/observer early exit on non-matching iframes, incremental File Explorer Icon updates, and deduplicated single-apply settings propagation.
+          ### Changes
+          ${CHANGELOG}
+          EOF
+            if [ -n "$COMPARE_LINE" ]; then
+              echo ""
+              echo "${COMPARE_LINE}"
+            fi
+            cat <<EOF
 
           ### Downloads & Installation
-          - **Chrome / Brave / Edge / Arc / Vivaldi (Chrome 109+)**: Download \`catppuccin-chrome.zip\`, extract it, open \`chrome://extensions\`, enable **Developer mode**, and click **Load unpacked** on the extracted folder.
-          - **Firefox (Firefox 109+)**: Download \`catppuccin-firefox.xpi\` (for temporary testing: open \`about:debugging#/runtime/this-firefox\`, click **Load Temporary Add-on…**, and select \`catppuccin-firefox.xpi\` or extracted \`manifest.json\`).
-          - **Source Archive (AMO Review / Offline Reproducible Build)**: Download \`catppuccin-source.zip\` and run \`npm ci && npm run build:all && npm run package\` (Node.js 20+).
+          - **Chrome / Brave / Edge / Arc / Vivaldi (Chrome 112+)**: Download \`catppuccin-chrome.zip\` (${CHROME_SIZE}), extract it, open \`chrome://extensions\`, enable **Developer mode**, and click **Load unpacked** on the extracted folder.
+          - **Firefox (Firefox 121+)**: Download \`catppuccin-firefox.xpi\` (${FIREFOX_SIZE}) (for temporary testing: open \`about:debugging#/runtime/this-firefox\`, click **Load Temporary Add-on…**, and select \`catppuccin-firefox.xpi\` or extracted \`manifest.json\`).
+          - **Source Archive (AMO Review / Offline Reproducible Build)**: Download \`catppuccin-source.zip\` and run \`npm ci && npm run build:all && npm run package\` (Node.js 20+, zero external CLI dependencies).
 
           ### SHA-256 Checksums
           \`\`\`text
           ${CHECKSUMS}
           \`\`\`
           EOF
+          } > dist/RELEASE_NOTES.md
+
+      - name: Upload verified release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-artifacts
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            dist/catppuccin-chrome.zip
+            dist/catppuccin-firefox.xpi
+            dist/catppuccin-source.zip
+            dist/SHA256SUMS.txt
+            dist/RELEASE_NOTES.md
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-artifacts
+          path: dist
+
+      - name: Verify artifact SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum -c SHA256SUMS.txt
+          )
 
       - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          RELEASE_SHA: ${{ needs.build.outputs.sha }}
         run: |
           set -euo pipefail
           ASSETS=(
@@ -143,16 +253,18 @@ jobs:
             dist/catppuccin-source.zip
             dist/SHA256SUMS.txt
           )
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release ${RELEASE_TAG} already exists; updating notes and assets..."
-            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --repo "$GH_REPO" --clobber
             gh release edit "$RELEASE_TAG" \
+              --repo "$GH_REPO" \
               --title "Catppuccin Web Theme ${RELEASE_TAG}" \
               --notes-file dist/RELEASE_NOTES.md
           else
             gh release create "$RELEASE_TAG" \
+              --repo "$GH_REPO" \
               "${ASSETS[@]}" \
-              --target "${GITHUB_SHA}" \
+              --target "${RELEASE_SHA}" \
               --title "Catppuccin Web Theme ${RELEASE_TAG}" \
               --notes-file dist/RELEASE_NOTES.md
           fi

@@ -4,7 +4,7 @@
  */
 
 import { getFlavorPalette, PALETTES } from './palette';
-import { normalizeHostname } from './storage';
+import { normalizeHostname } from './storage-light';
 import type {
   AccentId,
   CompiledStyleBundle,

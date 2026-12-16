@@ -6,7 +6,7 @@ import {
   clearFileIconsPackCache,
   handleRuntimeMessage,
   setFileIconsPackLoader,
-} from '../src/background/index';
+} from '../src/background/testing';
 import {
   FILE_ICONS_ATTR,
   FILE_ICONS_OPEN_ATTR,
@@ -16,6 +16,11 @@ import {
   OPEN_ICON_CSS_VAR,
   resetFileIconsPackCache,
 } from '../src/content/file-explorer-icons';
+import { FileIconsStyleSheetManager } from '../src/content/file-icons/styles';
+import {
+  CONTENT_OBSERVERS_ACTIVE_KEY,
+  CONTENT_SETTINGS_ACTIVE_KEY,
+} from '../src/content/file-icons-bridge';
 import {
   FILE_ICONS_RUNTIME_KEY,
   FileIconsRuntimeController,
@@ -25,12 +30,10 @@ import {
   ContentThemeController,
   createContentController,
   type FallbackTransport,
-} from '../src/content/index';
+} from '../src/content/testing';
 import { createDefaultSettings } from '../src/shared/defaults';
 import {
-  FILE_EXPLORER_PROVIDERS,
   FILE_EXPLORER_PROVIDER_IDS,
-  FILE_ICON_PREVIEW_SAMPLES,
   areAllFileExplorerProvidersEnabled,
   countEnabledFileExplorerProviders,
   createDefaultFileExplorerIconsConfig,
@@ -38,11 +41,14 @@ import {
   enableAllFileExplorerIcons,
   expandFileIconsAssociations,
   matchFileExplorerProvider,
-  renderFileIconSvg,
   renderPackFileIconSvg,
   resolveFileIconName,
   svgToDataUri,
 } from '../src/shared/file-icons';
+import {
+  FILE_EXPLORER_PROVIDERS,
+  FILE_ICON_PREVIEW_SAMPLES,
+} from '../src/shared/file-icons-meta';
 import { FLAVOR_IDS, PALETTES } from '../src/shared/palette';
 import {
   exportSettingsJson,
@@ -53,7 +59,6 @@ import {
 import type {
   ExtensionSettings,
   FileIconsPack,
-  FlavorId,
 } from '../src/shared/types';
 
 const ROOT = process.cwd();
@@ -670,6 +675,9 @@ describe('FileExplorerIconsEngine across all 7 platforms + custom domains', () =
         provider: 'sourcehut',
         html: `
           <div class="tree-list">
+            <div class="name" id="sh-first-no-prev"><a href="/Makefile">Makefile</a></div>
+          </div>
+          <div class="tree-list">
             <div class="mode"><span title="040000">drwxr-xr-x</span></div>
             <div class="name tree" id="sh-dir"><a href="/src/">src/</a></div>
             <div class="mode"><span title="160000">m---------</span></div>
@@ -681,6 +689,7 @@ describe('FileExplorerIconsEngine across all 7 platforms + custom domains', () =
           </div>
         `,
         assertions: [
+          { id: 'sh-first-no-prev', expectedIcon: 'makefile' },
           { id: 'sh-dir', expectedIcon: 'folder_src' },
           { id: 'sh-sub', expectedIcon: 'folder_git' },
           { id: 'sh-sym', expectedIcon: 'symlink' },
@@ -925,6 +934,31 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
               ...(msg.patch as Partial<ExtensionSettings>),
             });
             response = { ok: true, settings: storedSettings };
+          } else if (msg.type === 'UPSERT_SITE_RULE') {
+            const host = String(msg.hostname ?? '');
+            const prevHost =
+              typeof msg.previousHostname === 'string'
+                ? msg.previousHostname
+                : undefined;
+            const nextRules = { ...storedSettings.siteRules };
+            if (prevHost && prevHost !== host) {
+              delete nextRules[prevHost];
+            }
+            nextRules[host] = msg.rule as ExtensionSettings['siteRules'][string];
+            storedSettings = migrateSettings({
+              ...storedSettings,
+              siteRules: nextRules,
+            });
+            response = { ok: true, hostname: host, settings: storedSettings };
+          } else if (msg.type === 'REMOVE_SITE_RULE') {
+            const host = String(msg.hostname ?? '');
+            const nextRules = { ...storedSettings.siteRules };
+            delete nextRules[host];
+            storedSettings = migrateSettings({
+              ...storedSettings,
+              siteRules: nextRules,
+            });
+            response = { ok: true, hostname: host, settings: storedSettings };
           }
           if (cb) cb(response);
           return Promise.resolve(response);
@@ -1334,6 +1368,240 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
       } else {
         g.chrome = prevChrome;
       }
+    }
+  });
+
+  it('runs 0 querySelectorAll calls inside MutationObserver microtasks and deduplicates file-icons-entry lifecycle when content.js is active', async () => {
+    resetDom();
+    document.body.innerHTML = `
+      <div id="repo-root">
+        <div class="react-directory-filename-column">
+          <svg class="octicon-file"></svg>
+          <div class="react-directory-filename-cell"><a>README.md</a></div>
+        </div>
+      </div>
+    `;
+    const pack = loadRealIconsPack();
+
+    // Hold requestAnimationFrame so we measure strictly inside the MutationObserver microtask!
+    const queuedRafs: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      queuedRafs.push(cb);
+      return queuedRafs.length;
+    });
+
+    const engine = new FileExplorerIconsEngine({
+      doc: document,
+      win: window,
+      fetchPackFn: async () => ({ ok: true, pack }),
+    });
+    engine.sync({
+      provider: 'github',
+      flavor: 'mocha',
+      specificFolders: true,
+      monochrome: false,
+    });
+    await engine.flushPending();
+    expect(engine.getStyledCount()).toBe(1);
+
+    const qsaSpy = vi.spyOn(Element.prototype, 'querySelectorAll');
+    const docQsaSpy = vi.spyOn(document, 'querySelectorAll');
+
+    // Append 10 unrelated nodes + 1 file row -> MutationObserver microtask MUST run 0 querySelectorAll!
+    for (let i = 0; i < 10; i++) {
+      const noise = document.createElement('div');
+      noise.className = 'comment-body';
+      noise.textContent = `Comment ${i}`;
+      document.body.appendChild(noise);
+    }
+    const newRow = document.createElement('div');
+    newRow.className = 'react-directory-filename-column';
+    newRow.innerHTML =
+      '<svg class="octicon-file"></svg><div class="react-directory-filename-cell"><a>Cargo.toml</a></div>';
+    document.getElementById('repo-root')!.appendChild(newRow);
+
+    // Flush MutationObserver delivery BEFORE rAF runs (works across happy-dom v17 & v20)
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(qsaSpy).not.toHaveBeenCalled();
+    expect(docQsaSpy).not.toHaveBeenCalled();
+    expect(queuedRafs.length).toBeGreaterThan(0);
+
+    // Now fire the single coalesced rAF -> new file row gets themed cleanly
+    while (queuedRafs.length > 0) {
+      queuedRafs.shift()?.(performance.now());
+    }
+    expect(engine.getStyledCount()).toBe(2);
+
+    qsaSpy.mockRestore();
+    docQsaSpy.mockRestore();
+    rafSpy.mockRestore();
+    engine.teardown();
+
+    // Lifecycle dedup: when content.js marks CONTENT_SETTINGS_ACTIVE_KEY & CONTENT_OBSERVERS_ACTIVE_KEY,
+    // FileIconsRuntimeController skips duplicate subscribeSettings & turbo/pageshow rescans
+    resetDom();
+    const bag = window as unknown as Record<string, unknown>;
+    bag[CONTENT_SETTINGS_ACTIVE_KEY] = true;
+    bag[CONTENT_OBSERVERS_ACTIVE_KEY] = true;
+    const settingsCallbacks: Array<(s: ExtensionSettings) => void> = [];
+    try {
+      const ctrl = new FileIconsRuntimeController({
+        doc: document,
+        win: window,
+        hostname: 'github.com',
+        loadSettingsFn: async () => createDefaultSettings(),
+        subscribeSettingsFn: (cb) => {
+          settingsCallbacks.push(cb);
+          return () => {
+            const idx = settingsCallbacks.indexOf(cb);
+            if (idx >= 0) settingsCallbacks.splice(idx, 1);
+          };
+        },
+        fetchFileIconsPackFn: async () => ({ ok: true, pack }),
+        disableObserver: true,
+        disableMediaWatcher: true,
+      });
+      await ctrl.start();
+      const syncSpy = vi.spyOn(ctrl, 'syncFromSettings');
+      const rescanSpy = vi.spyOn(ctrl.getEngine(), 'rescanSync');
+
+      // Duplicate storage callback & turbo:load must be no-ops while content.js owns lifecycle
+      for (const cb of settingsCallbacks) {
+        cb({ ...createDefaultSettings(), flavor: 'latte' });
+      }
+      document.dispatchEvent(new Event('turbo:load'));
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(rescanSpy).not.toHaveBeenCalled();
+
+      ctrl.destroy();
+    } finally {
+      delete bag[CONTENT_SETTINGS_ACTIVE_KEY];
+      delete bag[CONTENT_OBSERVERS_ACTIVE_KEY];
+    }
+  });
+
+  it('clears orphaned sheet.insertRule() CSSOM rules via cssomDirty when a full flush returns to pre-insertRule textContent', () => {
+    resetDom();
+    const mgr = new FileIconsStyleSheetManager(document);
+
+    // 1. Initial mount with platform rule + rule A
+    mgr.setPlatformCss('.ctp-base{display:inline-block;}');
+    mgr.setIconRule('a', '[data-catppuccin-file-explorer-icons="a"]{color:red;}');
+    mgr.flush();
+
+    const styleEl = mgr.getStyleElement()!;
+    expect(styleEl).not.toBeNull();
+    const initialText = styleEl.textContent;
+    expect(styleEl.sheet?.cssRules.length).toBe(2);
+
+    // 2. Incrementally append rule B via sheet.insertRule() (mutates CSSOM without touching styleEl.textContent)
+    mgr.setIconRule('b', '[data-catppuccin-file-explorer-icons="b"]{color:blue;}');
+    mgr.applyPendingRules(['[data-catppuccin-file-explorer-icons="b"]{color:blue;}'], false);
+    expect(styleEl.textContent).toBe(initialText);
+    expect(styleEl.sheet?.cssRules.length).toBe(3);
+
+    // 3. Full rebuild returning to the EXACT pre-insertRule CSS (only platform + rule A)
+    // cssomDirty MUST force reassigning styleEl.textContent so orphaned rule B is removed from styleEl.sheet!
+    mgr.clearIconRules();
+    mgr.setIconRule('a', '[data-catppuccin-file-explorer-icons="a"]{color:red;}');
+    mgr.flush();
+
+    expect(styleEl.textContent).toBe(initialText);
+    expect(styleEl.sheet?.cssRules.length).toBe(2);
+    const liveCssTexts = Array.from(styleEl.sheet?.cssRules ?? []).map((r) => r.cssText);
+    expect(liveCssTexts.some((t) => t.includes('="b"'))).toBe(false);
+
+    mgr.teardown();
+  });
+
+  it('passes dynamic custom-domain Bitbucket [data-qa="bk-file__header"] mutations through the microtask hint filter and avoids duplicate matchMedia listeners when content.js owns observers (Round 10)', async () => {
+    // 1. Custom self-hosted domain wrapping a Bitbucket [data-qa="bk-file__header"] element (no <table>/<tr>/GitHub classes)
+    resetDom();
+    document.body.innerHTML = `<main id="bb-root"></main>`;
+
+    const queuedRafs: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      queuedRafs.push(cb);
+      return queuedRafs.length;
+    });
+
+    const engine = new FileExplorerIconsEngine({
+      doc: document,
+      win: window,
+      fetchPackFn: async () => ({ ok: true, pack }),
+    });
+    engine.sync({
+      provider: 'custom',
+      flavor: 'mocha',
+      specificFolders: true,
+      monochrome: false,
+    });
+    await engine.flushPending();
+    expect(engine.getStyledCount()).toBe(0);
+
+    // Dynamically append a Bitbucket file header wrapped inside a plain <section> container
+    const wrapper = document.createElement('section');
+    wrapper.innerHTML = `
+      <div data-qa="bk-file__header">
+        <div><svg viewBox="0 0 16 16"></svg></div>
+        <span>Cargo.toml</span>
+        <div><button type="button" aria-label="Copy File Path"></button></div>
+      </div>
+    `;
+    document.getElementById('bb-root')!.appendChild(wrapper);
+
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 15));
+    // Bounded data-qa subtree fallback MUST schedule a coalesced rAF rescan!
+    expect(queuedRafs.length).toBeGreaterThan(0);
+    while (queuedRafs.length > 0) {
+      queuedRafs.shift()?.(performance.now());
+    }
+    expect(engine.getStyledCount()).toBeGreaterThan(0);
+    expect(wrapper.querySelector(`[${FILE_ICONS_ATTR}]`)).not.toBeNull();
+
+    rafSpy.mockRestore();
+    engine.teardown();
+
+    // 2. When content.js owns observers (CONTENT_OBSERVERS_ACTIVE_KEY = true),
+    //    FileIconsRuntimeController MUST attach 0 duplicate matchMedia listeners!
+    resetDom();
+    const bag = window as unknown as Record<string, unknown>;
+    bag[CONTENT_SETTINGS_ACTIVE_KEY] = true;
+    bag[CONTENT_OBSERVERS_ACTIVE_KEY] = true;
+    const mqlAddSpy = vi.fn();
+    const mqlRemoveSpy = vi.fn();
+    const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockReturnValue({
+      matches: true,
+      media: '(prefers-color-scheme: dark)',
+      onchange: null,
+      addEventListener: mqlAddSpy,
+      removeEventListener: mqlRemoveSpy,
+      addListener: mqlAddSpy,
+      removeListener: mqlRemoveSpy,
+      dispatchEvent: () => true,
+    } as unknown as MediaQueryList);
+
+    try {
+      const ctrl = new FileIconsRuntimeController({
+        doc: document,
+        win: window,
+        hostname: 'github.com',
+        loadSettingsFn: async () => createDefaultSettings(),
+        subscribeSettingsFn: () => () => {},
+        fetchFileIconsPackFn: async () => ({ ok: true, pack }),
+        disableObserver: true,
+        // Notice: disableMediaWatcher is intentionally FALSE to test the production delegation guard!
+        disableMediaWatcher: false,
+      });
+      await ctrl.start();
+      expect(mqlAddSpy).not.toHaveBeenCalled();
+      ctrl.destroy();
+    } finally {
+      matchMediaSpy.mockRestore();
+      delete bag[CONTENT_SETTINGS_ACTIVE_KEY];
+      delete bag[CONTENT_OBSERVERS_ACTIVE_KEY];
     }
   });
 });

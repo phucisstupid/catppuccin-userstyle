@@ -1,6 +1,6 @@
 /**
- * Shared CSS generation, minification, scrollbar, selection, and
- * media-preservation utilities for curated Catppuccin site adapters.
+ * Shared CSS generation and minification utilities for curated Catppuccin site
+ * adapters.
  *
  * Every `--ctp-*` reference in this file is guaranteed to be emitted by
  * `src/shared/palette.ts`.
@@ -163,64 +163,4 @@ export function buildColorSchemeCss(
   const selectors = [':root', 'html', ...extraSelectors];
   const suffix = important ? '!important;' : ';';
   return `${selectors.join(',')}{color-scheme:${isDark ? 'dark' : 'light'}${suffix}}`;
-}
-
-/**
- * Catppuccin scrollbar styling compatible with both Firefox (`scrollbar-color`)
- * and Chromium (`::-webkit-scrollbar*`).
- */
-export function buildScrollbarCss(): string {
-  return `
-html {
-  scrollbar-color: var(--ctp-surface2) var(--ctp-mantle);
-  scrollbar-width: thin;
-}
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-::-webkit-scrollbar-track {
-  background: var(--ctp-mantle);
-}
-::-webkit-scrollbar-thumb {
-  background: var(--ctp-surface2);
-  border-radius: 9999px;
-  border: 2px solid var(--ctp-mantle);
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--ctp-overlay0);
-}
-::-webkit-scrollbar-corner {
-  background: var(--ctp-mantle);
-}
-`;
-}
-
-/**
- * Catppuccin text-selection styling for Chromium & Firefox.
- */
-export function buildSelectionCss(): string {
-  return `
-::selection {
-  background-color: var(--ctp-selection-bg);
-  color: var(--ctp-selection-fg);
-}
-::-moz-selection {
-  background-color: var(--ctp-selection-bg);
-  color: var(--ctp-selection-fg);
-}
-`;
-}
-
-/**
- * Isolate explicit video/media player containers so host dark chrome remains
- * intact even when Latte (light) is active, without touching raw media tags.
- */
-export function buildPlayerProtectionCss(
-  playerSelectors: readonly string[],
-): string {
-  if (playerSelectors.length === 0) {
-    return '';
-  }
-  return `${playerSelectors.join(',')}{color-scheme:dark;isolation:isolate;}`;
 }

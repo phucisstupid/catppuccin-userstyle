@@ -1,18 +1,19 @@
 /**
- * Shared Catppuccin Web File Explorer Icons metadata, provider matcher,
- * vscode-icons file/folder name resolver, and flavor-synced SVG colorizer.
+ * Shared Catppuccin Web File Explorer Icons provider matcher, vscode-icons
+ * file/folder name resolver, and flavor-synced SVG colorizer.
  *
  * Supports both Schema v1 (full `<svg>` + `var(--vscode-ctp-*)` + direct maps)
  * and compact Schema v2 (stripped standard `16x16` `<svg>` wrapper, leading `!`
  * hoisted `<g>`, `~0`..`~f` 16-color tokens, and lazily expanded inverted maps).
  *
- * Pure constants are annotated with `/*#__PURE__*\/` so UI-only provider labels
- * and preview samples tree-shake cleanly out of `content.js`.
+ * UI-only provider labels and preview samples live in `src/shared/file-icons-meta.ts`
+ * so zero UI description text ever enters `content.js` or `popup.js`.
  */
 
 import { PALETTES } from './palette';
 import type {
   ColorId,
+  DeepReadonly,
   FileExplorerIconsConfig,
   FileExplorerProviderId,
   FileIconsAssociationsDirect,
@@ -20,13 +21,6 @@ import type {
   FlavorId,
   InvertedAssociationMap,
 } from './types';
-
-export interface FileExplorerProviderMeta {
-  readonly id: FileExplorerProviderId;
-  readonly name: string;
-  readonly hosts: readonly string[];
-  readonly description: string;
-}
 
 export const FILE_EXPLORER_PROVIDER_IDS: readonly FileExplorerProviderId[] = [
   'github',
@@ -70,67 +64,22 @@ export function isFileExplorerProviderId(
   return typeof value === 'string' && PROVIDER_ID_SET.has(value);
 }
 
-export const FILE_EXPLORER_PROVIDERS: readonly FileExplorerProviderMeta[] =
-  /*#__PURE__*/ Object.freeze([
-    /*#__PURE__*/ Object.freeze({
-      id: 'github',
-      name: 'GitHub',
-      hosts: /*#__PURE__*/ Object.freeze(['github.com']),
-      description:
-        'Repository side trees, file tables, PR/commit diff trees, and release assets.',
-    }),
-    /*#__PURE__*/ Object.freeze({
-      id: 'gitlab',
-      name: 'GitLab',
-      hosts: /*#__PURE__*/ Object.freeze(['gitlab.com']),
-      description:
-        'Repository tables, file tree browsers, blob headers, and merge request diffs.',
-    }),
-    /*#__PURE__*/ Object.freeze({
-      id: 'gitea',
-      name: 'Gitea',
-      hosts: /*#__PURE__*/ Object.freeze(['gitea.com']),
-      description:
-        'Repository file lists, side trees, diff trees, and release downloads.',
-    }),
-    /*#__PURE__*/ Object.freeze({
-      id: 'forgejo',
-      name: 'Forgejo / Codeberg',
-      hosts: /*#__PURE__*/ Object.freeze(['codeberg.org']),
-      description:
-        'Repository tables, diff trees, and release lists on Codeberg and Forgejo.',
-    }),
-    /*#__PURE__*/ Object.freeze({
-      id: 'bitbucket',
-      name: 'Bitbucket',
-      hosts: /*#__PURE__*/ Object.freeze(['bitbucket.org']),
-      description: 'Repository directory tables and file view headers.',
-    }),
-    /*#__PURE__*/ Object.freeze({
-      id: 'tangled',
-      name: 'Tangled',
-      hosts: /*#__PURE__*/ Object.freeze(['tangled.org']),
-      description: 'Repository file trees and diff directory views.',
-    }),
-    /*#__PURE__*/ Object.freeze({
-      id: 'sourcehut',
-      name: 'SourceHut',
-      hosts: /*#__PURE__*/ Object.freeze(['git.sr.ht', 'hg.sr.ht']),
-      description: 'Git and Mercurial repository tree listings on SourceHut.',
-    }),
-  ]);
-
-export const FILE_ICON_PREVIEW_SAMPLES: readonly string[] =
-  /*#__PURE__*/ Object.freeze([
-    'folder_src_open',
-    'typescript',
-    'rust',
-    'python',
-    'json',
-    'markdown',
-    'docker',
-    'git',
-  ]);
+/**
+ * Single source of truth for built-in git provider hostnames, shared by
+ * runtime host matching (`matchFileExplorerProvider`) and MV3 dynamic
+ * content-script registration (`computeFileIconsMatchPatterns`).
+ */
+export const FILE_EXPLORER_PROVIDER_HOSTS: Readonly<
+  Record<FileExplorerProviderId, readonly string[]>
+> = /*#__PURE__*/ Object.freeze({
+  github: /*#__PURE__*/ Object.freeze(['github.com']),
+  gitlab: /*#__PURE__*/ Object.freeze(['gitlab.com']),
+  gitea: /*#__PURE__*/ Object.freeze(['gitea.com']),
+  forgejo: /*#__PURE__*/ Object.freeze(['codeberg.org']),
+  bitbucket: /*#__PURE__*/ Object.freeze(['bitbucket.org']),
+  tangled: /*#__PURE__*/ Object.freeze(['tangled.org']),
+  sourcehut: /*#__PURE__*/ Object.freeze(['git.sr.ht', 'hg.sr.ht']),
+});
 
 /**
  * Default File Explorer Icons configuration (all 7 platforms & 656 icons enabled by default).
@@ -154,7 +103,7 @@ export function createDefaultFileExplorerIconsConfig(): FileExplorerIconsConfig 
 }
 
 export function cloneFileExplorerIconsConfig(
-  config: FileExplorerIconsConfig,
+  config: DeepReadonly<FileExplorerIconsConfig>,
 ): FileExplorerIconsConfig {
   return {
     enabled: config.enabled,
@@ -242,19 +191,20 @@ function normalizeHostForIconMatch(hostname: string): string {
   return clean.startsWith('www.') ? clean.slice(4) : clean;
 }
 
-// Compact built-in host -> provider table (avoids referencing UI descriptions in content.js)
+// Derived host -> provider map built once from FILE_EXPLORER_PROVIDER_HOSTS
 const BUILTIN_HOST_TO_PROVIDER: Readonly<
   Record<string, FileExplorerProviderId>
-> = {
-  'github.com': 'github',
-  'gitlab.com': 'gitlab',
-  'gitea.com': 'gitea',
-  'codeberg.org': 'forgejo',
-  'bitbucket.org': 'bitbucket',
-  'tangled.org': 'tangled',
-  'git.sr.ht': 'sourcehut',
-  'hg.sr.ht': 'sourcehut',
-};
+> = /*#__PURE__*/ (() => {
+  const map: Record<string, FileExplorerProviderId> = Object.create(
+    null,
+  ) as Record<string, FileExplorerProviderId>;
+  for (const id of FILE_EXPLORER_PROVIDER_IDS) {
+    for (const host of FILE_EXPLORER_PROVIDER_HOSTS[id]) {
+      map[host] = id;
+    }
+  }
+  return map;
+})();
 
 /**
  * Match a page hostname against enabled File Explorer Icon providers and custom domains.

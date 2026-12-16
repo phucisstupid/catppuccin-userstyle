@@ -547,33 +547,64 @@ function main(): void {
     const pack = buildFileIconsPack();
     fs.mkdirSync(OUTPUT_DIR, { recursive: true });
     const serialized = JSON.stringify(pack);
-    fs.writeFileSync(OUTPUT_PACK_PATH, serialized, 'utf8');
 
-    const rawBytes = Buffer.byteLength(serialized, 'utf8');
-    const deflateBytes = zlib.deflateRawSync(Buffer.from(serialized, 'utf8'), {
-      level: 9,
-    }).byteLength;
-    const elapsedMs = (performance.now() - t0).toFixed(1);
+    // Stage output to a temp file and verify BEFORE promoting to
+    // `generated/icons/file-explorer-icons.json` so a failed `--verify` never
+    // leaves corrupted or unverified artifacts in `generated/`.
+    const tmpPath = path.join(
+      OUTPUT_DIR,
+      `.file-explorer-icons.${process.pid}.${Date.now()}.tmp.json`,
+    );
+    try {
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
 
-    console.log(
-      `[compile-file-icons] Built Schema v2 pack (${pack.iconCount} icons, ` +
-        `${Object.keys(pack.viewBoxes ?? {}).length} custom viewBoxes) ` +
-        `-> generated/icons/file-explorer-icons.json in ${elapsedMs}ms`,
-    );
-    console.log(
-      `[compile-file-icons] Raw: ${(rawBytes / 1024).toFixed(1)} KiB | Zipped (DEFLATE-9): ${(deflateBytes / 1024).toFixed(1)} KiB`,
-    );
+      const rawBytes = Buffer.byteLength(serialized, 'utf8');
+      const deflateBytes = zlib.deflateRawSync(
+        Buffer.from(serialized, 'utf8'),
+        { level: 9 },
+      ).byteLength;
+      const elapsedMs = (performance.now() - t0).toFixed(1);
+
+      console.log(
+        `[compile-file-icons] Built Schema v2 pack (${pack.iconCount} icons, ` +
+          `${Object.keys(pack.viewBoxes ?? {}).length} custom viewBoxes) ` +
+          `-> generated/icons/file-explorer-icons.json in ${elapsedMs}ms`,
+      );
+      console.log(
+        `[compile-file-icons] Raw: ${(rawBytes / 1024).toFixed(1)} KiB | Zipped (DEFLATE-9): ${(deflateBytes / 1024).toFixed(1)} KiB`,
+      );
+
+      if (verify) {
+        const report = verifyFileIconsPack(tmpPath);
+        console.log(
+          `[verify-file-icons] PASSED: ${report.iconCount}/${report.iconCount} SVGs x 4 flavors x mono round-trip ` +
+            `(${report.openFolderCount} open-folder, ${report.hoistedGroupCount} hoisted-<g>, ${report.customViewBoxCount} custom-viewBox), ` +
+            `${report.associationCount} associations, ${report.paletteTokensUsed.length} tokens, ` +
+            `raw=${(report.rawBytes / 1024).toFixed(1)} KiB, gzip=${(report.gzipBytes / 1024).toFixed(1)} KiB, zipped=${(report.deflateBytes / 1024).toFixed(1)} KiB`,
+        );
+      }
+
+      fs.renameSync(tmpPath, OUTPUT_PACK_PATH);
+    } catch (err) {
+      fs.rmSync(tmpPath, { force: true });
+      throw err;
+    }
+    return;
   }
 
-  if (verify || verifyOnly) {
-    const report = verifyFileIconsPack(OUTPUT_PACK_PATH);
-    console.log(
-      `[verify-file-icons] PASSED: ${report.iconCount}/${report.iconCount} SVGs x 4 flavors x mono round-trip ` +
-        `(${report.openFolderCount} open-folder, ${report.hoistedGroupCount} hoisted-<g>, ${report.customViewBoxCount} custom-viewBox), ` +
-        `${report.associationCount} associations, ${report.paletteTokensUsed.length} tokens, ` +
-        `raw=${(report.rawBytes / 1024).toFixed(1)} KiB, gzip=${(report.gzipBytes / 1024).toFixed(1)} KiB, zipped=${(report.deflateBytes / 1024).toFixed(1)} KiB`,
-    );
-  }
+  const report = verifyFileIconsPack(OUTPUT_PACK_PATH);
+  console.log(
+    `[verify-file-icons] PASSED: ${report.iconCount}/${report.iconCount} SVGs x 4 flavors x mono round-trip ` +
+      `(${report.openFolderCount} open-folder, ${report.hoistedGroupCount} hoisted-<g>, ${report.customViewBoxCount} custom-viewBox), ` +
+      `${report.associationCount} associations, ${report.paletteTokensUsed.length} tokens, ` +
+      `raw=${(report.rawBytes / 1024).toFixed(1)} KiB, gzip=${(report.gzipBytes / 1024).toFixed(1)} KiB, zipped=${(report.deflateBytes / 1024).toFixed(1)} KiB`,
+  );
 }
 
-main();
+const isDirectExecution =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectExecution) {
+  main();
+}

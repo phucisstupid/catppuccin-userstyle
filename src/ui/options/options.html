@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-ctp-flavor="mocha" data-ctp-accent="mauve" data-ctp-dark="true">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -10,7 +10,7 @@
     <script src="options.js" defer></script>
   </head>
   <body>
-    <div class="settings-shell">
+    <div class="settings-shell" id="options-root">
       <!-- Calm Sidebar Navigation -->
       <aside class="sidebar" aria-label="Settings sections">
         <div class="sidebar-brand">
@@ -121,6 +121,23 @@
       <!-- Main Settings Content -->
       <main class="content">
         <div class="content-inner">
+          <!-- Optional Host-Permissions Banner (Firefox MV3 when site access is revoked/ungranted) -->
+          <div
+            class="perm-banner"
+            id="host-permission-banner"
+            role="status"
+            aria-live="polite"
+            hidden
+          >
+            <div class="row-copy">
+              <span class="row-label">Site access needed to theme pages</span>
+              <span class="row-hint">Allow Catppuccin on websites so themes and file icons apply automatically.</span>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="grant-host-permission-btn">
+              Grant access
+            </button>
+          </div>
+
           <!-- VIEW 1: THEME -->
           <section
             class="view-panel"
@@ -133,7 +150,7 @@
             </header>
 
             <!-- Quiet Compact Live Preview -->
-            <div class="theme-preview" aria-label="Live theme preview">
+            <div class="theme-preview" role="group" aria-label="Live theme preview">
               <div class="preview-left">
                 <div class="preview-copy">
                   <p class="preview-heading">Theme preview</p>
@@ -244,7 +261,12 @@
                     <span class="row-hint" id="oled-hint" hidden>Applies to dark flavors</span>
                   </div>
                   <label class="opt-switch">
-                    <input type="checkbox" role="switch" id="opt-oled-crust" />
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      id="opt-oled-crust"
+                      aria-describedby="oled-hint"
+                    />
                     <span class="opt-switch-track"></span>
                   </label>
                 </div>
@@ -288,13 +310,25 @@
             <div class="section-block">
               <div class="section-head-row">
                 <h2 class="section-label">Custom rules</h2>
-                <button type="button" class="link-btn" id="add-rule-btn">
+                <button
+                  type="button"
+                  class="link-btn"
+                  id="add-rule-btn"
+                  aria-controls="rule-editor-form"
+                  aria-expanded="false"
+                >
                   + Add website
                 </button>
               </div>
 
               <!-- Collapsible Inline Rule Editor -->
-              <form class="setting-group rule-editor" id="rule-editor-form" hidden novalidate>
+              <form
+                class="setting-group rule-editor"
+                id="rule-editor-form"
+                aria-labelledby="rule-editor-heading"
+                hidden
+                novalidate
+              >
                 <div class="rule-editor-header">
                   <span class="row-label" id="rule-editor-heading">Add website rule</span>
                   <button type="button" class="link-btn link-btn--muted" id="rule-cancel-btn">
@@ -470,6 +504,7 @@
                 <div
                   class="icons-preview-grid"
                   id="icons-preview-grid"
+                  role="group"
                   aria-label="Live file explorer icon preview"
                 ></div>
               </div>
@@ -679,8 +714,8 @@
             <footer class="colophon">
               <div class="colophon-row">
                 <span>Catppuccin Web Theme <span class="mono" id="colophon-version">v1.2.0</span></span>
-                <span class="colophon-sep" aria-hidden="true">·</span>
-                <span>Toggle site: <kbd class="colophon-kbd">Alt+Shift+C</kbd></span>
+                <span class="colophon-sep" id="colophon-shortcut-sep" aria-hidden="true">·</span>
+                <span class="colophon-shortcut-wrap" id="colophon-shortcut-wrap">Toggle site: <kbd class="colophon-kbd" id="colophon-shortcut">Alt+Shift+C</kbd></span>
               </div>
               <div class="colophon-row">
                 <span>Themes from catppuccin/userstyles &amp; catppuccin/web-file-explorer-icons (MIT)</span>
