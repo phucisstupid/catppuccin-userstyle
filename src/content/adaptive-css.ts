@@ -18,6 +18,24 @@ export const ATTR_BORDER = 'data-ctp-border';
 export const ATTR_BORDER_EDGES = 'data-ctp-border-edges';
 export const ATTR_TINT = 'data-ctp-tint';
 
+export const MEDIA_SKIP_TAG_NAMES = [
+  'img',
+  'picture',
+  'video',
+  'canvas',
+  'iframe',
+  'embed',
+  'object',
+  'svg',
+  'audio',
+  'map',
+  'portal',
+] as const;
+
+export const MEDIA_GUARD_SELECTOR = MEDIA_SKIP_TAG_NAMES.map(
+  (tag) => `:not(${tag})`,
+).join('');
+
 const BORDER_TIER_VARS: ReadonlyArray<readonly [string, string]> = [
   ['subtle', 'var(--ctp-border)'],
   ['strong', 'var(--ctp-border-strong)'],
@@ -92,9 +110,7 @@ export function buildAdaptiveCss(config: EffectiveSiteConfig): string {
   const scope = 'html[data-ctp-engine="adaptive"]';
   const visitedColor =
     config.accent === 'mauve' ? 'var(--ctp-lavender)' : 'var(--ctp-mauve)';
-  const mediaGuard = config.preserveMedia
-    ? ':not(img):not(picture):not(video):not(canvas):not(iframe):not(embed):not(object):not(svg)'
-    : '';
+  const mediaGuard = config.preserveMedia ? MEDIA_GUARD_SELECTOR : '';
   const mutedColor = config.adaptiveContrastBoost
     ? 'var(--ctp-text-secondary)'
     : 'var(--ctp-text-muted)';
@@ -151,9 +167,7 @@ export function buildAdaptiveCss(config: EffectiveSiteConfig): string {
  * Inherits `--ctp-*` custom properties naturally from `:root` across the shadow boundary.
  */
 export function buildAdaptiveShadowCss(config: EffectiveSiteConfig): string {
-  const mediaGuard = config.preserveMedia
-    ? ':not(img):not(picture):not(video):not(canvas):not(iframe):not(embed):not(object):not(svg)'
-    : '';
+  const mediaGuard = config.preserveMedia ? MEDIA_GUARD_SELECTOR : '';
   const mutedColor = config.adaptiveContrastBoost
     ? 'var(--ctp-text-secondary)'
     : 'var(--ctp-text-muted)';

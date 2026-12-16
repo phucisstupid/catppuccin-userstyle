@@ -155,11 +155,14 @@ export async function handleInsertCssFallback(
       tracked && tracked.documentId === documentId ? tracked : undefined;
     const prevCss = sameDocumentTracked?.css ?? sanitizedPrevFallback;
     const prevOrigin = sameDocumentTracked?.origin ?? origin;
+    // Signal `previousCssUnknown` whenever a live caller omitted `previousCss`
+    // (proven by a non-empty `expectedWorkerSessionId`) and no tracked entry
+    // exists for this document — whether due to a Service Worker restart OR a
+    // mid-session `clearFallbackCssForTab()` triggered by `tabs.onUpdated`.
     const previousCssUnknown = Boolean(
       !sameDocumentTracked &&
         !sanitizedPrevFallback &&
-        message.expectedWorkerSessionId &&
-        message.expectedWorkerSessionId !== state.workerSessionId,
+        message.expectedWorkerSessionId,
     );
 
     if (!sanitizedCss) {

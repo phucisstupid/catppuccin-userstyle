@@ -20,6 +20,7 @@ import {
 } from '../src/background/testing';
 import {
   MAX_FALLBACK_CSS_BYTES,
+  clearFallbackCssForTab,
   handleInsertCssFallback,
   handleRemoveCssFallback,
 } from '../src/background/csp-fallback';
@@ -3651,6 +3652,84 @@ describe('background runtime message routing', () => {
       expect(broadcastTargets).not.toContain(10);
     } finally {
       resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('signals previousCssUnknown: true after same-worker-session clearFallbackCssForTab() and removes only the orphaned backdrop on follow-up REMOVE_CSS_FALLBACK (Round 22 #1)', async () => {
+    const extId = 'r22-csp-clear-ext';
+    const tabSender: BrowserMessageSender = {
+      id: extId,
+      frameId: 0,
+      documentId: 'doc-live-42',
+      url: 'https://strict-csp.example/app',
+      tab: { id: 42, url: 'https://strict-csp.example/app' },
+    };
+    const ops: Array<{ op: 'insert' | 'remove'; css: string }> = [];
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: extId, lastError: undefined },
+      scripting: {
+        insertCSS: async (inj: ScriptingCssInjection) => {
+          ops.push({ op: 'insert', css: inj.css ?? '' });
+        },
+        removeCSS: async (inj: ScriptingCssInjection) => {
+          ops.push({ op: 'remove', css: inj.css ?? '' });
+        },
+      },
+    };
+
+    try {
+      const bg = createBackgroundState();
+      const backdrop = '.ctp-backdrop{background:#1e1e2e}';
+      const fullTheme = '.ctp-full{background:#1e1e2e;color:#cdd6f4}';
+      const nextTheme = '.ctp-next{background:#eff1f5;color:#4c4f69}';
+
+      // 1. Initial document_start instant backdrop insert
+      const r1 = await handleInsertCssFallback(bg, { css: backdrop }, tabSender);
+      expect(r1.ok).toBe(true);
+      expect('workerSessionId' in r1 && r1.workerSessionId).toBe(bg.workerSessionId);
+      expect('previousCssUnknown' in r1 ? r1.previousCssUnknown : undefined).toBeUndefined();
+
+      // 2. Simulate tabs.onUpdated(status: 'loading') clearing fallbackCssByFrame within the SAME worker session
+      clearFallbackCssForTab(bg, 42);
+      expect(bg.fallbackCssByFrame.size).toBe(0);
+
+      // 3. Steady-state hot-swap omits previousCss & sends same workerSessionId -> MUST signal previousCssUnknown: true!
+      const r2 = await handleInsertCssFallback(
+        bg,
+        { css: fullTheme, expectedWorkerSessionId: bg.workerSessionId },
+        tabSender,
+      );
+      expect(r2.ok).toBe(true);
+      expect('workerSessionId' in r2 && r2.workerSessionId).toBe(bg.workerSessionId);
+      expect('previousCssUnknown' in r2 && r2.previousCssUnknown).toBe(true);
+
+      // 4. Content script follows up with REMOVE_CSS_FALLBACK(previousCss: backdrop) -> removes ONLY backdrop & preserves fullTheme tracking!
+      const remRes = await handleRemoveCssFallback(bg, { previousCss: backdrop }, tabSender);
+      expect(remRes).toEqual({ ok: true, removed: true });
+      expect(ops).toEqual([
+        { op: 'insert', css: backdrop },
+        { op: 'insert', css: fullTheme },
+        { op: 'remove', css: backdrop },
+      ]);
+      expect(bg.fallbackCssByFrame.get('42:0')?.css).toBe(fullTheme);
+
+      // 5. Next steady-state hot-swap removes fullTheme inline cleanly with previousCssUnknown omitted
+      const r3 = await handleInsertCssFallback(
+        bg,
+        { css: nextTheme, expectedWorkerSessionId: bg.workerSessionId },
+        tabSender,
+      );
+      expect(r3.ok).toBe(true);
+      expect('previousCssUnknown' in r3 ? r3.previousCssUnknown : undefined).toBeUndefined();
+      expect(ops.slice(3)).toEqual([
+        { op: 'insert', css: nextTheme },
+        { op: 'remove', css: fullTheme },
+      ]);
+      expect(bg.fallbackCssByFrame.get('42:0')?.css).toBe(nextTheme);
+    } finally {
       (globalThis as Record<string, unknown>).chrome = prevChrome;
     }
   });

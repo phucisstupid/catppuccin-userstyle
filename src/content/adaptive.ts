@@ -42,6 +42,7 @@ import {
   ATTR_FG,
   ATTR_TINT,
   buildAdaptiveShadowCss,
+  MEDIA_SKIP_TAG_NAMES,
 } from './adaptive-css';
 import './file-icons-bridge';
 import { detectPageNonce, STYLE_MANAGED_ATTR } from './injector';
@@ -75,6 +76,8 @@ export {
   ATTR_TINT,
   buildAdaptiveCss,
   buildAdaptiveShadowCss,
+  MEDIA_GUARD_SELECTOR,
+  MEDIA_SKIP_TAG_NAMES,
 } from './adaptive-css';
 
 export interface AdaptiveHarmonizerOptions {
@@ -121,19 +124,9 @@ const ALWAYS_SKIP_TAGS: ReadonlySet<string> = new Set([
   'COLGROUP',
 ]);
 
-const MEDIA_SKIP_TAGS: ReadonlySet<string> = new Set([
-  'IMG',
-  'PICTURE',
-  'VIDEO',
-  'AUDIO',
-  'CANVAS',
-  'IFRAME',
-  'EMBED',
-  'OBJECT',
-  'SVG',
-  'MAP',
-  'PORTAL',
-]);
+const MEDIA_SKIP_TAGS: ReadonlySet<string> = new Set(
+  MEDIA_SKIP_TAG_NAMES.map((tag) => tag.toUpperCase()),
+);
 
 const CHROME_TAGS: ReadonlySet<string> = new Set([
   'HEADER',
@@ -467,6 +460,16 @@ export class AdaptiveHarmonizer {
     }
 
     if (needsRescan) {
+      if (prev && !prev.preserveMedia && config.preserveMedia) {
+        this.stripPreservedMediaInRoot(this.doc);
+        for (const shadow of this.shadowRoots) {
+          try {
+            this.stripPreservedMediaInRoot(shadow);
+          } catch {
+            // Ignore detached shadow roots.
+          }
+        }
+      }
       this.rescanDocumentInPlace();
     }
   }
@@ -692,6 +695,51 @@ export class AdaptiveHarmonizer {
       this.enqueueSubtree(this.doc.body, true);
       this.runBudgetedSlice(this.sliceBudgetMs);
       this.attachObserver();
+    }
+  }
+
+  private stripPreservedMediaInRoot(root: Document | ShadowRoot): void {
+    const mediaNodes = root.querySelectorAll(MEDIA_SKIP_TAG_NAMES.join(','));
+    if (mediaNodes.length === 0) {
+      return;
+    }
+    const attrSelector = `[${ATTR_BG}],[${ATTR_FG}],[${ATTR_BORDER}],[${ATTR_BORDER_EDGES}],[${ATTR_TINT}]`;
+    const seen = new Set<Element>();
+    const stripOne = (el: Element): void => {
+      if (seen.has(el)) {
+        return;
+      }
+      seen.add(el);
+      const hadTag =
+        el.hasAttribute(ATTR_BG) ||
+        el.hasAttribute(ATTR_TINT) ||
+        el.hasAttribute(ATTR_FG) ||
+        el.hasAttribute(ATTR_BORDER) ||
+        el.hasAttribute(ATTR_BORDER_EDGES);
+      if (hadTag) {
+        el.removeAttribute(ATTR_BG);
+        el.removeAttribute(ATTR_FG);
+        el.removeAttribute(ATTR_BORDER);
+        el.removeAttribute(ATTR_BORDER_EDGES);
+        el.removeAttribute(ATTR_TINT);
+        this.nodesStyled = Math.max(0, this.nodesStyled - 1);
+      }
+      this.originalSamples.delete(el);
+      this.processedGen.delete(el);
+      this.queuedGen.delete(el);
+      this.resolvedBgCache.delete(el);
+      this.dirtyStyleResample.delete(el);
+    };
+
+    for (let i = 0; i < mediaNodes.length; i++) {
+      const media = mediaNodes[i];
+      if (!media) continue;
+      stripOne(media);
+      const taggedDescendants = media.querySelectorAll(attrSelector);
+      for (let j = 0; j < taggedDescendants.length; j++) {
+        const desc = taggedDescendants[j];
+        if (desc) stripOne(desc);
+      }
     }
   }
 

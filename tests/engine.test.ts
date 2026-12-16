@@ -16,6 +16,11 @@ import {
   parseCssColor,
 } from '../src/content/adaptive';
 import {
+  MEDIA_GUARD_SELECTOR,
+  MEDIA_SKIP_TAG_NAMES,
+  buildAdaptiveShadowCss,
+} from '../src/content/adaptive-css';
+import {
   buildScrollbarsCss,
 } from '../src/content/base-css';
 import {
@@ -3112,6 +3117,113 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     } finally {
       oldHarmonizer.teardown();
       newHarmonizer.teardown();
+    }
+  });
+
+  it('keeps MEDIA_GUARD_SELECTOR in 1:1 parity with MEDIA_SKIP_TAG_NAMES and strips media data-ctp-* attributes + nodesStyled cleanly on live preserveMedia false -> true toggle (Round 22 #2)', () => {
+    const cfgPreserveTrue = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve', preserveMedia: true },
+      'preserve-media-toggle.example',
+      true,
+    );
+    const cfgPreserveFalse = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve', preserveMedia: false },
+      'preserve-media-toggle.example',
+      true,
+    );
+
+    // 1. MEDIA_GUARD_SELECTOR matches MEDIA_SKIP_TAG_NAMES 1-to-1 (including audio, map, portal) in both Layer A & Shadow CSS
+    expect(MEDIA_SKIP_TAG_NAMES).toContain('audio');
+    expect(MEDIA_SKIP_TAG_NAMES).toContain('map');
+    expect(MEDIA_SKIP_TAG_NAMES).toContain('portal');
+
+    const layerACssTrue = buildAdaptiveCss(cfgPreserveTrue);
+    const shadowCssTrue = buildAdaptiveShadowCss(cfgPreserveTrue);
+    const layerACssFalse = buildAdaptiveCss(cfgPreserveFalse);
+    const shadowCssFalse = buildAdaptiveShadowCss(cfgPreserveFalse);
+
+    expect(layerACssTrue).toContain(MEDIA_GUARD_SELECTOR);
+    expect(shadowCssTrue).toContain(MEDIA_GUARD_SELECTOR);
+    expect(layerACssFalse).not.toContain(MEDIA_GUARD_SELECTOR);
+    expect(shadowCssFalse).not.toContain(MEDIA_GUARD_SELECTOR);
+    for (const tag of MEDIA_SKIP_TAG_NAMES) {
+      expect(MEDIA_GUARD_SELECTOR).toContain(`:not(${tag})`);
+      expect(layerACssTrue).toContain(`:not(${tag})`);
+      expect(shadowCssTrue).toContain(`:not(${tag})`);
+    }
+
+    // 2. Live preserveMedia: false -> true strips all media elements, nested descendants, & shadow media with exact nodesStyled
+    resetDom();
+    document.body.innerHTML = [
+      '<div id="pm-card" style="background-color: rgb(255, 255, 255); color: rgb(20, 20, 20);">Card</div>',
+      '<img id="pm-img" style="background-color: rgb(255, 255, 255);" />',
+      '<canvas id="pm-canvas" style="background-color: rgb(255, 255, 255);"></canvas>',
+      '<audio id="pm-audio" controls style="display: block; background-color: rgb(255, 255, 255);"></audio>',
+      '<map id="pm-map" name="m" style="display: block; background-color: rgb(255, 255, 255);"></map>',
+      '<portal id="pm-portal" style="display: block; background-color: rgb(255, 255, 255);"></portal>',
+      '<picture id="pm-pic" style="background-color: rgb(255, 255, 255);"><img id="pm-pic-img" style="background-color: rgb(255, 255, 255);" /></picture>',
+      '<object id="pm-obj" style="background-color: rgb(255, 255, 255);"><div id="pm-obj-div" style="background-color: rgb(255, 255, 255); color: rgb(20, 20, 20);">Fallback</div></object>',
+      '<div id="pm-shadow-host"></div>',
+    ].join('');
+
+    const shadowHost = document.getElementById('pm-shadow-host')!;
+    const shadow = shadowHost.attachShadow({ mode: 'open' });
+    shadow.innerHTML = [
+      '<div id="pm-shadow-card" style="background-color: rgb(255, 255, 255); color: rgb(20, 20, 20);">Shadow Card</div>',
+      '<img id="pm-shadow-img" style="background-color: rgb(255, 255, 255);" />',
+    ].join('');
+
+    const harmonizer = new AdaptiveHarmonizer({ doc: document, win: window });
+    const mediaNodes = [
+      document.getElementById('pm-img')!,
+      document.getElementById('pm-canvas')!,
+      document.getElementById('pm-audio')!,
+      document.getElementById('pm-map')!,
+      document.getElementById('pm-portal')!,
+      document.getElementById('pm-pic')!,
+      document.getElementById('pm-pic-img')!,
+      document.getElementById('pm-obj')!,
+      document.getElementById('pm-obj-div')!,
+      shadow.getElementById('pm-shadow-img')!,
+    ];
+    const normalCards = [
+      document.getElementById('pm-card')!,
+      shadow.getElementById('pm-shadow-card')!,
+    ];
+
+    try {
+      // Start with preserveMedia: false -> both normal cards AND all 10 media/nested media nodes are tagged
+      harmonizer.start(cfgPreserveFalse, getFlavorPalette('mocha'));
+      harmonizer.flushSync(200);
+      for (const el of [...normalCards, ...mediaNodes]) {
+        expect(el.getAttribute(ATTR_BG), `${el.id} tagged under preserveMedia=false`).toBeTruthy();
+      }
+      expect(harmonizer.getStyledCount()).toBe(12);
+
+      // Toggle live preserveMedia: false -> true -> strips all 10 media/nested/shadow media nodes, preserves 2 cards!
+      harmonizer.update(cfgPreserveTrue, getFlavorPalette('mocha'));
+      harmonizer.flushSync(200);
+      for (const el of mediaNodes) {
+        expect(el.hasAttribute(ATTR_BG), `${el.id} ATTR_BG stripped`).toBe(false);
+        expect(el.hasAttribute(ATTR_FG), `${el.id} ATTR_FG stripped`).toBe(false);
+        expect(el.hasAttribute(ATTR_BORDER), `${el.id} ATTR_BORDER stripped`).toBe(false);
+        expect(el.hasAttribute(ATTR_BORDER_EDGES), `${el.id} ATTR_BORDER_EDGES stripped`).toBe(false);
+        expect(el.hasAttribute(ATTR_TINT), `${el.id} ATTR_TINT stripped`).toBe(false);
+      }
+      for (const card of normalCards) {
+        expect(card.getAttribute(ATTR_BG), `${card.id} stays harmonized`).toBeTruthy();
+      }
+      expect(harmonizer.getStyledCount()).toBe(2);
+
+      // Toggle back live preserveMedia: true -> false -> cleanly re-tags all 10 media nodes!
+      harmonizer.update(cfgPreserveFalse, getFlavorPalette('mocha'));
+      harmonizer.flushSync(200);
+      for (const el of [...normalCards, ...mediaNodes]) {
+        expect(el.getAttribute(ATTR_BG), `${el.id} re-tagged under preserveMedia=false`).toBeTruthy();
+      }
+      expect(harmonizer.getStyledCount()).toBe(12);
+    } finally {
+      harmonizer.teardown();
     }
   });
 });
