@@ -62,9 +62,35 @@ export function mountAdaptiveRuntime(
   return runtime;
 }
 
+function isHtmlDocument(doc: Document): boolean {
+  const ct =
+    typeof doc.contentType === 'string' ? doc.contentType.toLowerCase() : '';
+  if (
+    typeof XMLDocument !== 'undefined' &&
+    doc instanceof XMLDocument &&
+    ct !== 'application/xhtml+xml'
+  ) {
+    return false;
+  }
+  if (
+    ct &&
+    (ct.startsWith('image/') ||
+      ct.startsWith('video/') ||
+      ct.startsWith('audio/') ||
+      ct === 'application/pdf' ||
+      ct === 'application/xml' ||
+      ct === 'text/xml' ||
+      (ct.endsWith('+xml') && ct !== 'application/xhtml+xml'))
+  ) {
+    return false;
+  }
+  const ns = doc.documentElement?.namespaceURI;
+  return !ns || ns === 'http://www.w3.org/1999/xhtml';
+}
+
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const proto = window.location?.protocol;
-  if (proto === 'http:' || proto === 'https:') {
+  if ((proto === 'http:' || proto === 'https:') && isHtmlDocument(document)) {
     mountAdaptiveRuntime(window);
   }
 }

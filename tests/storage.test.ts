@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ADAPTER_METADATA } from '../src/adapters/metadata';
 import {
   sanitizeCustomCss,
   stripRemoteCssImports,
   stripRemoteCssUrls,
 } from '../src/shared/css-sanitize';
+import {
+  computeAdaptiveExcludeMatches,
+  computePrepaintMatchPatterns,
+} from '../src/shared/prepaint';
 import {
   DEFAULT_SETTINGS,
   EXPORT_SCHEMA,
@@ -1399,5 +1404,50 @@ describe('async storage operations and subscriptions', () => {
     expect(sanitizedUrl).not.toContain('evil.test');
     expect(sanitizedUrl).toContain('url("data:,")');
     expect(sanitizeCustomCss(sanitizedUrl)).toBe(sanitizedUrl);
+  });
+
+  it('validates bare hostnames via WHATWG URL rules, canonicalizes shorthand IPv4, and prevents invalid MV3 match patterns (Round 24 #3)', () => {
+    // Invalid bare numeric / malformed hostnames MUST return '' (matching ://-prefixed URL path!)
+    for (const invalid of [
+      '999.999.999.999',
+      'https://999.999.999.999',
+      'foo.123',
+      'https://foo.123',
+      '1.2.3.4.5',
+      'foo@bar.com',
+      '[::1]',
+      'bad host.com',
+      'evil.com\\path',
+    ]) {
+      expect(normalizeHostname(invalid), `reject invalid host "${invalid}"`).toBe('');
+    }
+
+    // Shorthand IPv4 canonicalizes cleanly to dotted-quad IPv4
+    expect(normalizeHostname('127.1')).toBe('127.0.0.1');
+    expect(normalizeHostname('http://127.1:8080/path')).toBe('127.0.0.1');
+    expect(normalizeHostname('localhost')).toBe('localhost');
+    expect(normalizeHostname('github.com')).toBe('github.com');
+
+    // Even if malformed legacy siteRules keys exist in storage, prepaint & adaptive match patterns NEVER emit them!
+    const poisonedSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: false,
+      siteRules: {
+        '999.999.999.999': createDefaultSiteRule('999.999.999.999', {
+          enabled: true,
+          mode: 'adaptive',
+        }),
+        'foo.123': createDefaultSiteRule('foo.123', {
+          enabled: false,
+          mode: 'off',
+        }),
+      },
+    };
+    const prepaintPatterns = computePrepaintMatchPatterns(poisonedSettings, ADAPTER_METADATA);
+    const adaptiveExcludes = computeAdaptiveExcludeMatches(poisonedSettings, ADAPTER_METADATA);
+    for (const p of [...prepaintPatterns, ...adaptiveExcludes]) {
+      expect(p).not.toContain('999.999.999.999');
+      expect(p).not.toContain('foo.123');
+    }
   });
 });

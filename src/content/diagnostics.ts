@@ -214,13 +214,64 @@ export function resolveControllerHostname(
   return normalizeHostname(rawHost);
 }
 
-export function isThemeableBrowserDocument(): boolean {
+const NON_THEMEABLE_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  'application/pdf',
+  'application/xml',
+  'text/xml',
+  'application/rss+xml',
+  'application/atom+xml',
+]);
+
+/**
+ * Guard against non-HTML HTTP(S) documents (XML/RSS/Atom feeds, standalone SVGs,
+ * media viewer documents, PDFs) so we never mutate non-HTML roots or falsely
+ * trigger CSP fallback CSS injection. Preserves `text/html`, `application/xhtml+xml`,
+ * `text/plain`, and HTML-wrapped `application/json`.
+ */
+export function isHtmlThemeableDocument(doc: Document): boolean {
+  const ct =
+    typeof doc.contentType === 'string' ? doc.contentType.toLowerCase() : '';
   if (
-    typeof window === 'undefined' ||
-    typeof document === 'undefined' ||
-    typeof location === 'undefined'
+    typeof XMLDocument !== 'undefined' &&
+    doc instanceof XMLDocument &&
+    ct !== 'application/xhtml+xml'
   ) {
     return false;
   }
-  return location.protocol === 'http:' || location.protocol === 'https:';
+  if (
+    ct &&
+    (ct.startsWith('image/') ||
+      ct.startsWith('video/') ||
+      ct.startsWith('audio/') ||
+      NON_THEMEABLE_CONTENT_TYPES.has(ct) ||
+      (ct.endsWith('+xml') && ct !== 'application/xhtml+xml'))
+  ) {
+    return false;
+  }
+  const ns = doc.documentElement?.namespaceURI;
+  if (
+    typeof ns === 'string' &&
+    ns.length > 0 &&
+    ns !== 'http://www.w3.org/1999/xhtml'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isThemeableBrowserDocument(
+  doc?: Document,
+  loc?: Location,
+): boolean {
+  const targetDoc =
+    doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const targetLoc =
+    loc ?? (typeof location !== 'undefined' ? location : undefined);
+  if (typeof window === 'undefined' || !targetDoc || !targetLoc) {
+    return false;
+  }
+  if (targetLoc.protocol !== 'http:' && targetLoc.protocol !== 'https:') {
+    return false;
+  }
+  return isHtmlThemeableDocument(targetDoc);
 }

@@ -43,7 +43,6 @@ const IPV4_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 // hyphens, no empty labels (`a..b.com`), compatible with MV3 match patterns.
 const SAFE_HOSTNAME_REGEX =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const NON_ASCII_REGEX = /[^\x00-\x7f]/;
 const OPAQUE_SCHEME_REGEX =
   /^(?:about|blob|chrome|chrome-extension|data|edge|file|ftp|javascript|mailto|moz-extension|opera|tel|urn|view-source|ws|wss):/;
 const NUMERIC_PORT_REGEX = /^\d{1,5}$/;
@@ -103,16 +102,26 @@ export function normalizeHostname(input: string): string {
       host = host.slice(0, colonIdx);
     }
 
-    // Normalize bare internationalized (IDN) domain names to ASCII punycode
-    if (NON_ASCII_REGEX.test(host)) {
-      if (/[\s@\\]/.test(host)) {
+    // Reject whitespace, userinfo, backslashes, or IPv6 brackets before WHATWG
+    // URL parsing so bare inputs (`foo@bar.com`, `a b`, `[::1]`) never sneak
+    // past as valid hosts.
+    if (!host || /[\s@\\[\]]/.test(host)) {
+      return '';
+    }
+
+    // Validate & canonicalize every bare hostname via WHATWG `URL`:
+    // - Encodes bare IDN labels to ASCII punycode
+    // - Rejects invalid numeric hosts (`999.999.999.999`, `foo.123`)
+    // - Canonicalizes shorthand IPv4 (`127.1` -> `127.0.0.1`)
+    // matching the `://`-prefixed path 100%.
+    try {
+      const parsed = new URL(`http://${host}`);
+      if (parsed.username || parsed.password || parsed.port) {
         return '';
       }
-      try {
-        host = new URL(`http://${host}`).hostname.toLowerCase();
-      } catch {
-        return '';
-      }
+      host = parsed.hostname.toLowerCase();
+    } catch {
+      return '';
     }
   }
 

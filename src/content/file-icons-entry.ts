@@ -505,6 +505,32 @@ export function mountFileIconsRuntime(
 // Idempotent Dynamic Script Bootstrap (Guarded for Non-Browser / Test Imports)
 // ---------------------------------------------------------------------------
 
+function isHtmlDocument(doc: Document): boolean {
+  const ct =
+    typeof doc.contentType === 'string' ? doc.contentType.toLowerCase() : '';
+  if (
+    typeof XMLDocument !== 'undefined' &&
+    doc instanceof XMLDocument &&
+    ct !== 'application/xhtml+xml'
+  ) {
+    return false;
+  }
+  if (
+    ct &&
+    (ct.startsWith('image/') ||
+      ct.startsWith('video/') ||
+      ct.startsWith('audio/') ||
+      ct === 'application/pdf' ||
+      ct === 'application/xml' ||
+      ct === 'text/xml' ||
+      (ct.endsWith('+xml') && ct !== 'application/xhtml+xml'))
+  ) {
+    return false;
+  }
+  const ns = doc.documentElement?.namespaceURI;
+  return !ns || ns === 'http://www.w3.org/1999/xhtml';
+}
+
 function isThemeableTopDocument(): boolean {
   if (
     typeof window === 'undefined' ||
@@ -514,6 +540,9 @@ function isThemeableTopDocument(): boolean {
     return false;
   }
   if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+    return false;
+  }
+  if (!isHtmlDocument(document)) {
     return false;
   }
   return isTopWindow(window);

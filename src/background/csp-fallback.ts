@@ -20,6 +20,38 @@ import type { BackgroundState } from './state';
 const TEXT_ENCODER = new TextEncoder();
 export const MAX_FALLBACK_CSS_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
 
+function validateAndSanitizeFallbackCss(
+  rawCss: string,
+  label: string,
+):
+  | { readonly ok: true; readonly css: string; readonly bytes: number }
+  | { readonly ok: false; readonly error: string } {
+  // Short-circuit clearly oversize strings (> 2 MiB UTF-16 units) and enforce
+  // the 2 MiB UTF-8 byte cap BEFORE running the multi-pass lexical sanitizer.
+  if (rawCss.length > MAX_FALLBACK_CSS_BYTES) {
+    return {
+      ok: false,
+      error: `${label} exceeds maximum allowed size (${MAX_FALLBACK_CSS_BYTES} bytes).`,
+    };
+  }
+  const rawBytes = rawCss ? TEXT_ENCODER.encode(rawCss).byteLength : 0;
+  if (rawBytes > MAX_FALLBACK_CSS_BYTES) {
+    return {
+      ok: false,
+      error: `${label} exceeds maximum allowed size (${MAX_FALLBACK_CSS_BYTES} bytes).`,
+    };
+  }
+  const sanitizedCss = rawCss ? stripRemoteCssImports(rawCss) : '';
+  const bytes = sanitizedCss ? TEXT_ENCODER.encode(sanitizedCss).byteLength : 0;
+  if (bytes > MAX_FALLBACK_CSS_BYTES) {
+    return {
+      ok: false,
+      error: `${label} exceeds maximum allowed size (${MAX_FALLBACK_CSS_BYTES} bytes).`,
+    };
+  }
+  return { ok: true, css: sanitizedCss, bytes };
+}
+
 function fallbackFrameKey(tabId: number, frameId: number): string {
   return `${tabId}:${frameId}`;
 }
@@ -121,25 +153,27 @@ export async function handleInsertCssFallback(
   }
 
   // Validate size cap BEFORE queuing or mutating active fallback CSS.
-  // Short-circuit clearly oversize strings (> 2 MiB UTF-16 units) before
-  // sanitizing or encoding, then strip remote @import rules before insertCSS.
-  if (message.css.length > MAX_FALLBACK_CSS_BYTES) {
-    return {
-      ok: false,
-      error: `CSS fallback payload exceeds maximum allowed size (${MAX_FALLBACK_CSS_BYTES} bytes).`,
-    };
+  const validatedCss = validateAndSanitizeFallbackCss(
+    message.css,
+    'CSS fallback payload',
+  );
+  if (!validatedCss.ok) {
+    return validatedCss;
   }
-  const sanitizedCss = message.css ? stripRemoteCssImports(message.css) : '';
-  const bytes = sanitizedCss ? TEXT_ENCODER.encode(sanitizedCss).byteLength : 0;
-  if (bytes > MAX_FALLBACK_CSS_BYTES) {
-    return {
-      ok: false,
-      error: `CSS fallback payload exceeds maximum allowed size (${MAX_FALLBACK_CSS_BYTES} bytes).`,
-    };
+  const sanitizedCss = validatedCss.css;
+  const bytes = validatedCss.bytes;
+
+  let sanitizedPrevFallback: string | undefined;
+  if (message.previousCss) {
+    const validatedPrev = validateAndSanitizeFallbackCss(
+      message.previousCss,
+      'CSS fallback previousCss payload',
+    );
+    if (!validatedPrev.ok) {
+      return validatedPrev;
+    }
+    sanitizedPrevFallback = validatedPrev.css || undefined;
   }
-  const sanitizedPrevFallback = message.previousCss
-    ? stripRemoteCssImports(message.previousCss)
-    : undefined;
 
   const frameId = sender.frameId ?? 0;
   const documentId =
@@ -267,9 +301,17 @@ export async function handleRemoveCssFallback(
   if (tabId === undefined) {
     return { ok: true, removed: false };
   }
-  const sanitizedPrevFallback = message.previousCss
-    ? stripRemoteCssImports(message.previousCss)
-    : undefined;
+  let sanitizedPrevFallback: string | undefined;
+  if (message.previousCss) {
+    const validatedPrev = validateAndSanitizeFallbackCss(
+      message.previousCss,
+      'CSS fallback previousCss payload',
+    );
+    if (!validatedPrev.ok) {
+      return validatedPrev;
+    }
+    sanitizedPrevFallback = validatedPrev.css || undefined;
+  }
   const frameId = sender.frameId ?? 0;
   const documentId =
     typeof sender.documentId === 'string' && sender.documentId.length > 0

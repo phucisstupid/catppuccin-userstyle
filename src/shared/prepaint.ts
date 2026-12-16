@@ -80,7 +80,7 @@ function buildFlavorRules(flavor: FlavorId, oledCrust: boolean): string {
   // background & color-scheme the instant StyleInjector mounts `#ctp-ext-style`
   // (preventing specificity hijacks on live flavor switches and per-site overrides).
   return (
-    `:root:not([data-ctp-disabled="1"]):not([data-ctp-flavor]){background-color:${base}!important;color-scheme:${scheme}!important}` +
+    `html:not([data-ctp-disabled="1"]):not([data-ctp-flavor]){background-color:${base}!important;color-scheme:${scheme}!important}` +
     `html[data-ctp-pending="1"]:not([data-ctp-disabled="1"]) body{opacity:0!important;background-color:${base}!important}`
   );
 }
@@ -170,13 +170,32 @@ export function resolvePrepaintCssPath(settings: ExtensionSettings): string {
   return `prepaint/${settings.flavor}${useOled ? '-oled' : ''}.css`;
 }
 
+function isValidMatchPatternHost(host: string): boolean {
+  if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
+    return false;
+  }
+  // Defense-in-depth WHATWG host verification so invalid numeric hosts can
+  // never poison an entire MV3 `registerContentScripts` batch.
+  try {
+    const parsed = new URL(`http://${host}`);
+    return (
+      parsed.hostname.toLowerCase() === host &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port
+    );
+  } catch {
+    return false;
+  }
+}
+
 function addHostMatchPatterns(
   rawHost: string,
   patterns: Set<string>,
   exactOnly = false,
 ): boolean {
   const host = normalizeHostname(rawHost);
-  if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
+  if (!isValidMatchPatternHost(host)) {
     return false;
   }
 

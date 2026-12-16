@@ -94,6 +94,7 @@ export interface AdaptiveHarmonizerOptions {
 const SLICE_BUDGET_MS = 4;
 const MAX_BATCH_PER_SLICE = 64;
 const READ_WRITE_CHUNK_SIZE = 16;
+const MAX_RESAMPLE_PER_BUDGETED_CHUNK = 4;
 const MAX_QUEUE_SIZE = 2400;
 const MUTATION_DEBOUNCE_MS = 60;
 export const RESAMPLE_COOLDOWN_MS = 250;
@@ -1277,6 +1278,13 @@ export class AdaptiveHarmonizer {
     const candidates: ChunkCandidate[] = [];
     const writes: PendingWrite[] = [];
     let hasAnyUnstrippedResample = false;
+    let resampleTaggedCount = 0;
+    const resampleBudgetCap =
+      startMs !== undefined && budgetMs !== undefined
+        ? budgetMs - (performance.now() - startMs) < 1.5
+          ? 1
+          : MAX_RESAMPLE_PER_BUDGETED_CHUNK
+        : chunkLimit;
     let dequeued = 0;
     let processedInChunk = 0;
 
@@ -1312,12 +1320,20 @@ export class AdaptiveHarmonizer {
       }
       if (deferred.needsResample && deferred.alreadyTagged && !deferred.strippedInPhase2) {
         hasAnyUnstrippedResample = true;
+        resampleTaggedCount++;
       }
       candidates.push(deferred);
       dequeued++;
+      if (resampleTaggedCount >= resampleBudgetCap) {
+        break;
+      }
     }
 
-    while (dequeued < chunkLimit && this.queueHead < this.queue.length) {
+    while (
+      dequeued < chunkLimit &&
+      resampleTaggedCount < resampleBudgetCap &&
+      this.queueHead < this.queue.length
+    ) {
       const idx = this.queueHead++;
       const el = this.queue[idx]!;
       const insideCodeBlock = this.queueInCode[idx]!;
@@ -1366,6 +1382,7 @@ export class AdaptiveHarmonizer {
         this.resolvedBgCache.delete(el);
         if (alreadyTagged) {
           hasAnyUnstrippedResample = true;
+          resampleTaggedCount++;
         }
       }
 
@@ -1395,21 +1412,22 @@ export class AdaptiveHarmonizer {
       }
     }
 
-    // --- PHASE 3: PURE READ PHASE (zero DOM mutations; strict <= 4ms budget on every chunk) ---
+    // --- PHASE 3: PURE READ PHASE (zero DOM mutations; strict budget + zero stripped-across-frames flash) ---
+    const budgetDeferred: ChunkCandidate[] = [];
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[i]!;
       if (
+        !c.strippedInPhase2 &&
         startMs !== undefined &&
         budgetMs !== undefined &&
         i > 0 &&
         performance.now() - startMs >= budgetMs
       ) {
-        // Park unconsumed candidates in the dedicated LIFO retry buffer so the
-        // next slice resumes in exact DFS order without re-pushing children.
-        for (let r = candidates.length - 1; r >= i; r--) {
-          this.deferredCandidates.push(candidates[r]!);
-        }
-        break;
+        // Park unstripped candidates in the LIFO retry buffer; any candidate
+        // already stripped in Phase 2 (bounded <= 4 per budgeted chunk) MUST
+        // finish Phase 3 + Phase 4 in this turn so no element paints unstyled.
+        budgetDeferred.push(c);
+        continue;
       }
 
       processedInChunk++;
@@ -1546,6 +1564,12 @@ export class AdaptiveHarmonizer {
               ? sample.detectedBorder.opaqueEdgesOnly
               : null,
         });
+      }
+    }
+
+    if (budgetDeferred.length > 0) {
+      for (let r = budgetDeferred.length - 1; r >= 0; r--) {
+        this.deferredCandidates.push(budgetDeferred[r]!);
       }
     }
 

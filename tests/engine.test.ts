@@ -3226,4 +3226,132 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
       harmonizer.teardown();
     }
   });
+
+  it('leaves 0 cards stripped across frames when a 16-card resample batch hits the 4 ms slice budget (Round 24 #2)', async () => {
+    resetDom();
+    const styleEl = document.createElement('style');
+    styleEl.textContent = [
+      '.r24-card { background-color: rgb(255, 255, 255); color: rgb(20, 20, 20); }',
+      '.r24-card.shifted { background-color: rgb(236, 240, 246); color: rgb(20, 20, 20); }',
+    ].join('\n');
+    document.head.appendChild(styleEl);
+    document.body.innerHTML = Array.from(
+      { length: 16 },
+      (_, i) => `<div id="r24-c${i}" class="r24-card">Card ${i}</div>`,
+    ).join('');
+
+    const cfgMocha = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve' },
+      'mid-resample-zero-flash.example',
+      true,
+    );
+    const harmonizer = new AdaptiveHarmonizer({ doc: document, win: window });
+    const cards = Array.from({ length: 16 }, (_, i) => document.getElementById(`r24-c${i}`)!);
+
+    let virtualNow = 1000;
+    let nextTimerId = 1;
+    const timers = new Map<number, { dueAt: number; fn: () => void }>();
+    const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+    const flushMutations = async (): Promise<void> => {
+      await Promise.resolve();
+      await new Promise<void>((r) => realSetTimeout(r, 0));
+    };
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => virtualNow);
+    const setTimeoutSpy = vi
+      .spyOn(window, 'setTimeout')
+      .mockImplementation(((fn: TimerHandler, delay = 0): number => {
+        const id = nextTimerId++;
+        if (typeof fn === 'function') {
+          timers.set(id, {
+            dueAt: virtualNow + Math.max(0, Number(delay) || 0),
+            fn: fn as () => void,
+          });
+        }
+        return id;
+      }) as unknown as typeof window.setTimeout);
+    const clearTimeoutSpy = vi
+      .spyOn(window, 'clearTimeout')
+      .mockImplementation(((id?: number) => {
+        if (typeof id === 'number') {
+          timers.delete(id);
+        }
+      }) as typeof window.clearTimeout);
+
+    const origGcs = window.getComputedStyle.bind(window);
+    let slowReads = false;
+    let readsInBudgetSlice = 0;
+    const gcsSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      if (slowReads) {
+        readsInBudgetSlice++;
+        // Each getComputedStyle consumes 2.0 ms -> exceeds 4 ms budget after 2 reads!
+        virtualNow += 2.0;
+      }
+      return origGcs(el, pseudo);
+    });
+
+    try {
+      harmonizer.start(cfgMocha, getFlavorPalette('mocha'));
+      harmonizer.flushSync(200);
+      for (const c of cards) {
+        expect(c.getAttribute(ATTR_BG)).toBeTruthy();
+      }
+
+      // Mutate all 16 themed cards simultaneously -> wait for observer + fire 60ms debounce timer
+      // WITHOUT running the scheduled budgeted slice yet so all 16 enter queue cleanly.
+      for (const c of cards) {
+        c.classList.add('shifted');
+      }
+      await flushMutations();
+
+      // Advance exactly to the 60ms mutation debounce callback, enabling slowReads before enqueueSubtree
+      // kicks off its budgeted slice (or invoke runBudgetedSlice directly under slowReads).
+      const internals = harmonizer as unknown as {
+        deferredCandidates: Array<{ el: Element; strippedInPhase2: boolean }>;
+        dirtyStyleResample: WeakSet<Element>;
+      };
+
+      slowReads = true;
+      const targetTime = virtualNow + 100;
+      while (true) {
+        let nextId: number | null = null;
+        let nextDue = targetTime + 1;
+        for (const [id, entry] of timers) {
+          if (entry.dueAt <= targetTime && entry.dueAt < nextDue) {
+            nextDue = entry.dueAt;
+            nextId = id;
+          }
+        }
+        if (nextId === null) break;
+        const entry = timers.get(nextId)!;
+        timers.delete(nextId);
+        virtualNow = entry.dueAt;
+        entry.fn();
+        // Stop right after the first budgeted slice fires (leave follow-up slice pending for next frame!)
+        if (readsInBudgetSlice > 0) break;
+      }
+
+      // Critical invariant: bounded chunk read <= 4 cards, 0 cards left stripped across frames,
+      // and 0 stripped items parked in deferredCandidates!
+      expect(readsInBudgetSlice).toBeGreaterThan(0);
+      expect(readsInBudgetSlice).toBeLessThanOrEqual(4);
+      const strippedCards = cards.filter((c) => !c.hasAttribute(ATTR_BG));
+      expect(strippedCards).toHaveLength(0);
+      const strippedDeferred = internals.deferredCandidates.filter((c) => c.strippedInPhase2);
+      expect(strippedDeferred).toHaveLength(0);
+
+      // Draining remaining slices converges all 16 cards cleanly with zero leaked dirty entries
+      slowReads = false;
+      harmonizer.flushSync(200);
+      for (const c of cards) {
+        expect(c.getAttribute(ATTR_BG)).toBeTruthy();
+        expect(internals.dirtyStyleResample.has(c)).toBe(false);
+      }
+    } finally {
+      gcsSpy.mockRestore();
+      harmonizer.teardown();
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
 });

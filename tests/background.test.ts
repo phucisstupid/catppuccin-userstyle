@@ -3955,4 +3955,60 @@ describe('background runtime message routing', () => {
       (globalThis as Record<string, unknown>).chrome = prevChrome;
     }
   });
+
+  it('rejects oversize previousCss (> 2 MiB ASCII and multi-byte UTF-8) in BOTH handleInsertCssFallback() and handleRemoveCssFallback() before sanitization or scripting calls (Round 24 #4)', async () => {
+    const extId = 'r24-prev-css-cap-ext';
+    const tabSender: BrowserMessageSender = {
+      id: extId,
+      frameId: 0,
+      documentId: 'doc-cap-99',
+      url: 'https://csp.example/',
+      tab: { id: 99, url: 'https://csp.example/' },
+    };
+    const insertSpy = vi.fn(async () => {});
+    const removeSpy = vi.fn(async () => {});
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: extId, lastError: undefined },
+      scripting: {
+        insertCSS: insertSpy,
+        removeCSS: removeSpy,
+      },
+    };
+
+    try {
+      const bg = createBackgroundState();
+      const oversizeAsciiPrev = 'a'.repeat(MAX_FALLBACK_CSS_BYTES + 1);
+      // Multi-byte UTF-8 string whose UTF-16 length is < 2 MiB (~700k chars) but UTF-8 byte length is > 2 MiB (3 bytes/char)!
+      const oversizeUtf8Prev = '€'.repeat(Math.floor(MAX_FALLBACK_CSS_BYTES / 3) + 100);
+      expect(oversizeUtf8Prev.length).toBeLessThan(MAX_FALLBACK_CSS_BYTES);
+      expect(new TextEncoder().encode(oversizeUtf8Prev).byteLength).toBeGreaterThan(
+        MAX_FALLBACK_CSS_BYTES,
+      );
+
+      for (const [label, payload] of [
+        ['ASCII > 2 MiB', oversizeAsciiPrev],
+        ['UTF-8 > 2 MiB', oversizeUtf8Prev],
+      ] as const) {
+        const insRes = await handleInsertCssFallback(
+          bg,
+          { css: '.ok{color:#cdd6f4}', previousCss: payload },
+          tabSender,
+        );
+        expect(insRes.ok, `handleInsertCssFallback rejects ${label}`).toBe(false);
+        expect('error' in insRes && insRes.error).toMatch(/maximum allowed size/i);
+
+        const remRes = await handleRemoveCssFallback(bg, { previousCss: payload }, tabSender);
+        expect(remRes.ok, `handleRemoveCssFallback rejects ${label}`).toBe(false);
+        expect('error' in remRes && remRes.error).toMatch(/maximum allowed size/i);
+      }
+
+      expect(insertSpy).not.toHaveBeenCalled();
+      expect(removeSpy).not.toHaveBeenCalled();
+      expect(bg.fallbackCssByFrame.size).toBe(0);
+    } finally {
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
 });

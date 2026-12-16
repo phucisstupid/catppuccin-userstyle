@@ -16,6 +16,10 @@ import {
 } from '../src/background/warm-cache';
 import { AdaptiveHarmonizer } from '../src/content/adaptive';
 import {
+  isHtmlThemeableDocument,
+  isThemeableBrowserDocument,
+} from '../src/content/diagnostics';
+import {
   buildFastCacheSignature,
   clearFastThemeCache,
   computeAdaptiveCacheFlags,
@@ -268,7 +272,8 @@ describe('MV3 Pre-Paint CSS & Dynamic Content Script Registration (#70)', () => 
     expect(paths.has('prepaint/auto-latte-mocha-oled.css')).toBe(true);
 
     for (const v of variants) {
-      expect(v.css).toContain(':root:not([data-ctp-disabled="1"]):not([data-ctp-flavor])');
+      expect(v.css).toContain('html:not([data-ctp-disabled="1"]):not([data-ctp-flavor])');
+      expect(v.css).not.toContain(':root:not([data-ctp-disabled="1"]):not([data-ctp-flavor])');
       expect(v.css).toContain(
         'html[data-ctp-pending="1"]:not([data-ctp-disabled="1"]) body{opacity:0!important;',
       );
@@ -2073,5 +2078,52 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     expect(patterns).toContain('*://mail.google.com/*');
     expect(patterns).toContain('*://blog.example.org/*');
     expect(patterns).toContain('*://*.blog.example.org/*');
+  });
+
+  it('guards non-HTML HTTP(S) XML/RSS/Atom/SVG/media/PDF documents in isHtmlThemeableDocument() & isThemeableBrowserDocument() while preserving HTML/XHTML/plain/JSON (Round 24 P1 #1)', () => {
+    const httpsLoc = { protocol: 'https:', href: 'https://github.com/org/repo/commits/main.atom' } as Location;
+    const makeFakeDoc = (contentType: string, namespaceURI: string | null): Document =>
+      ({
+        contentType,
+        documentElement: namespaceURI === null ? null : { namespaceURI },
+      }) as unknown as Document;
+
+    // Non-HTML documents MUST return false (never mutated or triggering CSP fallback!)
+    const nonHtmlCases: ReadonlyArray<readonly [string, Document]> = [
+      ['image/svg+xml', makeFakeDoc('image/svg+xml', 'http://www.w3.org/2000/svg')],
+      ['SVG namespace with empty contentType', makeFakeDoc('', 'http://www.w3.org/2000/svg')],
+      ['application/atom+xml', makeFakeDoc('application/atom+xml', 'http://www.w3.org/2005/Atom')],
+      ['application/rss+xml', makeFakeDoc('application/rss+xml', null)],
+      ['application/xml', makeFakeDoc('application/xml', null)],
+      ['text/xml', makeFakeDoc('text/xml', null)],
+      ['custom +xml', makeFakeDoc('application/mathml+xml', null)],
+      ['application/pdf', makeFakeDoc('application/pdf', 'http://www.w3.org/1999/xhtml')],
+      ['image/png viewer', makeFakeDoc('image/png', 'http://www.w3.org/1999/xhtml')],
+      ['video/mp4 viewer', makeFakeDoc('video/mp4', 'http://www.w3.org/1999/xhtml')],
+      ['audio/mpeg viewer', makeFakeDoc('audio/mpeg', 'http://www.w3.org/1999/xhtml')],
+    ];
+    for (const [label, fakeDoc] of nonHtmlCases) {
+      expect(isHtmlThemeableDocument(fakeDoc), `isHtmlThemeableDocument(${label})`).toBe(false);
+      expect(
+        isThemeableBrowserDocument(fakeDoc, httpsLoc),
+        `isThemeableBrowserDocument(${label})`,
+      ).toBe(false);
+    }
+
+    // Standard HTML, XHTML, plain text, and HTML-wrapped JSON documents MUST remain themeable
+    const htmlCases: ReadonlyArray<readonly [string, Document]> = [
+      ['text/html', makeFakeDoc('text/html', 'http://www.w3.org/1999/xhtml')],
+      ['application/xhtml+xml', makeFakeDoc('application/xhtml+xml', 'http://www.w3.org/1999/xhtml')],
+      ['text/plain', makeFakeDoc('text/plain', 'http://www.w3.org/1999/xhtml')],
+      ['application/json (browser HTML wrapper)', makeFakeDoc('application/json', 'http://www.w3.org/1999/xhtml')],
+      ['default happy-dom document', document],
+    ];
+    for (const [label, fakeDoc] of htmlCases) {
+      expect(isHtmlThemeableDocument(fakeDoc), `isHtmlThemeableDocument(${label})`).toBe(true);
+      expect(
+        isThemeableBrowserDocument(fakeDoc, httpsLoc),
+        `isThemeableBrowserDocument(${label})`,
+      ).toBe(true);
+    }
   });
 });
