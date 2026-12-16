@@ -9,7 +9,7 @@
 
 import { FILE_EXPLORER_PROVIDER_HOSTS } from './file-icons';
 import { FLAVOR_IDS, getFlavorPalette, PALETTES } from './palette';
-import { normalizeHostname } from './storage-light';
+import { findMatchingSiteRule, normalizeHostname } from './storage-light';
 import type {
   ExtensionSettings,
   FileExplorerProviderId,
@@ -575,11 +575,22 @@ export function computeAdaptiveExcludeMatches(
   const curatedHosts = collectEnabledCuratedAdapterHosts(settings, adapters);
   for (let i = 0; i < curatedHosts.length; i++) {
     const { host, exactOnly } = curatedHosts[i]!;
-    const hasExactAdaptiveOverride = adaptiveOverrideHosts.includes(host);
-    if (!hasExactAdaptiveOverride) {
+    // Honor both exact and parent-domain `mode: 'adaptive'` inheritance matching
+    // `findMatchingSiteRule()` (while preserving explicit stricter child overrides
+    // such as `google.com` = adaptive + `mail.google.com` = curated).
+    const effectiveRule = findMatchingSiteRule(settings.siteRules, host)?.rule;
+    const isCoveredByAdaptiveRule = Boolean(
+      effectiveRule && effectiveRule.enabled && effectiveRule.mode === 'adaptive',
+    );
+    if (!isCoveredByAdaptiveRule) {
       patterns.add(`*://${host}/*`);
     }
-    if (!exactOnly && host.includes('.') && !IPV4_REGEX.test(host)) {
+    if (
+      !exactOnly &&
+      !isCoveredByAdaptiveRule &&
+      host.includes('.') &&
+      !IPV4_REGEX.test(host)
+    ) {
       const hasChildAdaptiveOverride = adaptiveOverrideHosts.some(
         (override) => override.endsWith(`.${host}`),
       );

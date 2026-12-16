@@ -120,27 +120,47 @@ export function normalizeDecodedCssUrl(raw: string): string {
     .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
 }
 
+function skipCssWsAndComments(input: string, startIdx: number): number {
+  const len = input.length;
+  let i = startIdx;
+  while (i < len) {
+    const ch = input[i]!;
+    if (ch === '/' && input[i + 1] === '*') {
+      const end = input.indexOf('*/', i + 2);
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
 function isRemoteImportBody(rawBody: string): boolean {
-  const withoutComments = rawBody.replace(/\/\*[\s\S]*?\*\//g, '').trimStart();
-  if (!withoutComments) {
+  const len = rawBody.length;
+  let idx = skipCssWsAndComments(rawBody, 0);
+  if (idx >= len) {
     return false;
   }
 
-  // Case 1: `@import "..."` / `@import '...'` (zero-or-more whitespace after @import)
-  const firstChar = withoutComments[0];
+  // Case 1: `@import "..."` / `@import '...'` (zero-or-more whitespace/comments after @import).
+  // Parsed lexically without stripping `/*...*/` inside quoted strings.
+  const firstChar = rawBody[idx];
   if (firstChar === '"' || firstChar === "'") {
-    const { value } = readQuotedString(withoutComments, 0);
+    const { value } = readQuotedString(rawBody, idx);
     return REMOTE_IMPORT_SCHEME_REGEX.test(normalizeDecodedCssUrl(value));
   }
 
   // Case 2: `@import url(...)` — parse quoted strings (including literal `)` or `\29 `)
   // and unquoted escaped URLs BEFORE decoding CSS escapes.
-  let idx = 0;
-  const len = withoutComments.length;
+  const identStart = idx;
   while (idx < len) {
-    const c = withoutComments[idx]!;
+    const c = rawBody[idx]!;
     if (c === '\\') {
-      idx = advanceCssEscape(withoutComments, idx);
+      idx = advanceCssEscape(rawBody, idx);
       continue;
     }
     if (/[a-zA-Z0-9_-]/.test(c)) {
@@ -150,36 +170,31 @@ function isRemoteImportBody(rawBody: string): boolean {
     break;
   }
 
-  const fnName = decodeCssEscapes(withoutComments.slice(0, idx)).toLowerCase();
+  const fnName = decodeCssEscapes(rawBody.slice(identStart, idx)).toLowerCase();
   if (fnName !== 'url') {
     return false;
   }
-  while (idx < len && /\s/.test(withoutComments[idx]!)) {
-    idx++;
-  }
-  if (withoutComments[idx] !== '(') {
+  idx = skipCssWsAndComments(rawBody, idx);
+  if (rawBody[idx] !== '(') {
     return false;
   }
-  idx++; // skip '('
-  while (idx < len && /\s/.test(withoutComments[idx]!)) {
-    idx++;
-  }
+  idx = skipCssWsAndComments(rawBody, idx + 1);
   if (idx >= len) {
     return false;
   }
 
-  const argStart = withoutComments[idx];
+  const argStart = rawBody[idx];
   if (argStart === '"' || argStart === "'") {
-    const { value } = readQuotedString(withoutComments, idx);
+    const { value } = readQuotedString(rawBody, idx);
     return REMOTE_IMPORT_SCHEME_REGEX.test(normalizeDecodedCssUrl(value));
   }
 
   // Unquoted `url(...)` — scan to unescaped `)` so `\)` and `\29 ` cannot terminate early
   const rawStart = idx;
   while (idx < len) {
-    const c = withoutComments[idx]!;
+    const c = rawBody[idx]!;
     if (c === '\\') {
-      idx = advanceCssEscape(withoutComments, idx);
+      idx = advanceCssEscape(rawBody, idx);
       continue;
     }
     if (c === ')') {
@@ -188,9 +203,7 @@ function isRemoteImportBody(rawBody: string): boolean {
     idx++;
   }
 
-  const decodedUrl = normalizeDecodedCssUrl(
-    withoutComments.slice(rawStart, idx),
-  );
+  const decodedUrl = normalizeDecodedCssUrl(rawBody.slice(rawStart, idx));
   return REMOTE_IMPORT_SCHEME_REGEX.test(decodedUrl);
 }
 
@@ -454,19 +467,7 @@ export function stripRemoteCssUrls(css: string): string {
       if (i < len && css[i] === '(') {
         const fnName = decodeCssEscapes(css.slice(identStart, i)).toLowerCase();
         if (fnName === 'url') {
-          let argIdx = i + 1; // skip '('
-          while (argIdx < len) {
-            if (css[argIdx] === '/' && css[argIdx + 1] === '*') {
-              const end = css.indexOf('*/', argIdx + 2);
-              argIdx = end === -1 ? len : end + 2;
-              continue;
-            }
-            if (/\s/.test(css[argIdx]!)) {
-              argIdx++;
-              continue;
-            }
-            break;
-          }
+          const argIdx = skipCssWsAndComments(css, i + 1);
 
           let rawUrl = '';
           let closeIdx = argIdx;
@@ -474,8 +475,10 @@ export function stripRemoteCssUrls(css: string): string {
             const quoted = readQuotedString(css, argIdx);
             rawUrl = quoted.value;
             closeIdx = quoted.endIdx;
-            // Advance to closing `)` (skipping whitespace/comments/modifiers)
-            while (closeIdx < len) {
+            // Advance to matching closing `)` respecting nested `<url-modifier>`
+            // functions (e.g. `cross-origin(anonymous)`), strings, comments, and escapes.
+            let parenDepth = 1;
+            while (closeIdx < len && parenDepth > 0) {
               const c = css[closeIdx]!;
               if (c === '/' && css[closeIdx + 1] === '*') {
                 const end = css.indexOf('*/', closeIdx + 2);
@@ -490,9 +493,15 @@ export function stripRemoteCssUrls(css: string): string {
                 closeIdx = advanceCssEscape(css, closeIdx);
                 continue;
               }
-              if (c === ')') {
+              if (c === '(') {
+                parenDepth++;
                 closeIdx++;
-                break;
+                continue;
+              }
+              if (c === ')') {
+                parenDepth--;
+                closeIdx++;
+                continue;
               }
               closeIdx++;
             }
@@ -595,7 +604,7 @@ export function sanitizeCustomCss(raw: unknown): string | undefined {
   const cleaned = stripped !== raw ? stripped.trim() : stripped;
   if (
     cleaned.length === 0 ||
-    (stripped !== raw && cleaned.replace(/\/\*\*\//g, '').trim().length === 0)
+    (stripped !== raw && /^(?:\s|\/\*\*\/)*$/.test(cleaned))
   ) {
     return undefined;
   }

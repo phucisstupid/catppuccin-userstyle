@@ -2565,4 +2565,85 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     slot2.teardown();
     slot3.teardown();
   });
+
+  it('re-harmonizes depth-2+ descendants and open Shadow DOM children when a visible class/style resample changes an ancestor preserved brand surface (Round 15 #3)', async () => {
+    resetDom();
+    const styleTag = document.createElement('style');
+    styleTag.textContent = [
+      '.card-neutral { background-color: rgb(255, 255, 255); color: rgb(20, 20, 20); }',
+      '.card-gold { background-color: rgb(255, 196, 0); color: rgb(20, 20, 20); }',
+      '.transparent-wrap { background-color: transparent; }',
+      '.deep-label { color: rgb(20, 20, 20); }',
+    ].join('\n');
+    document.head.appendChild(styleTag);
+    document.body.innerHTML = [
+      '<div id="card" class="card-neutral"><div id="wrapper" class="transparent-wrap"><span id="label" class="deep-label">Gold Label</span></div></div>',
+      '<div id="shadow-card" class="card-neutral"></div>',
+    ].join('');
+
+    const shadowCard = document.getElementById('shadow-card')!;
+    const shadowRoot = shadowCard.attachShadow({ mode: 'open' });
+    shadowRoot.innerHTML =
+      '<div class="transparent-wrap"><span id="s-label" style="color: rgb(20, 20, 20);">Shadow Label</span></div>';
+
+    const cfgMocha = resolveEffectiveConfig(
+      { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve' },
+      'depth2-resample.example',
+      true,
+    );
+    const harmonizer = new AdaptiveHarmonizer({ doc: document, win: window });
+    harmonizer.start(cfgMocha, getFlavorPalette('mocha'));
+    harmonizer.flushSync(200);
+
+    const card = document.getElementById('card')!;
+    const label = document.getElementById('label')!;
+    const sLabel = shadowRoot.getElementById('s-label')!;
+
+    // Initially on dark Mocha base -> depth-2 label and shadow label receive light text token (`text`)
+    expect(card.getAttribute(ATTR_BG)).toBeTruthy();
+    expect(label.getAttribute(ATTR_FG)).toBe('text');
+    expect(sLabel.getAttribute(ATTR_FG)).toBe('text');
+
+    const waitForCondition = async (
+      predicate: () => boolean,
+      maxWaitMs = 500,
+    ): Promise<void> => {
+      const deadline = Date.now() + maxWaitMs;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+        harmonizer.flushSync(200);
+        if (predicate()) return;
+      }
+    };
+
+    // Transition ancestors to bright preserved brand gold rgb(255, 196, 0) ->
+    // depth-2+ light DOM label AND open Shadow DOM label MUST re-harmonize to dark ink (`crust`)!
+    card.classList.replace('card-neutral', 'card-gold');
+    shadowCard.classList.replace('card-neutral', 'card-gold');
+    await waitForCondition(
+      () =>
+        !card.hasAttribute(ATTR_BG) &&
+        label.getAttribute(ATTR_FG) === 'crust' &&
+        sLabel.getAttribute(ATTR_FG) === 'crust',
+    );
+    expect(card.hasAttribute(ATTR_BG)).toBe(false);
+    expect(label.getAttribute(ATTR_FG)).toBe('crust');
+    expect(sLabel.getAttribute(ATTR_FG)).toBe('crust');
+
+    // Revert back to neutral after cooldown -> both restore light `text` token on Mocha base
+    await new Promise((r) => setTimeout(r, RESAMPLE_COOLDOWN_MS + 40));
+    card.classList.replace('card-gold', 'card-neutral');
+    shadowCard.classList.replace('card-gold', 'card-neutral');
+    await waitForCondition(
+      () =>
+        Boolean(card.getAttribute(ATTR_BG)) &&
+        label.getAttribute(ATTR_FG) === 'text' &&
+        sLabel.getAttribute(ATTR_FG) === 'text',
+    );
+    expect(card.getAttribute(ATTR_BG)).toBeTruthy();
+    expect(label.getAttribute(ATTR_FG)).toBe('text');
+    expect(sLabel.getAttribute(ATTR_FG)).toBe('text');
+
+    harmonizer.teardown();
+  });
 });

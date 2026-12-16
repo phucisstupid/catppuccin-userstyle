@@ -1391,35 +1391,19 @@ export class AdaptiveHarmonizer {
 
       this.resolvedBgCache.set(el, result.resolvedSurfaceRgb);
 
-      // If a visible class/style mutation changed this element's resolved surface
-      // color (e.g. tab becoming active with a brand fill), re-evaluate its
-      // direct children's contrast against the updated surface.
-      if (
+      const surfaceChanged =
         needsResample &&
-        prevResolvedBg &&
+        prevResolvedBg !== undefined &&
         (prevResolvedBg[0] !== result.resolvedSurfaceRgb[0] ||
           prevResolvedBg[1] !== result.resolvedSurfaceRgb[1] ||
-          prevResolvedBg[2] !== result.resolvedSurfaceRgb[2])
-      ) {
-        const childInCode = insideCodeBlock || tag === 'PRE' || tag === 'CODE';
-        const children = el.children;
-        for (let c = children.length - 1; c >= 0; c--) {
-          const child = children[c];
-          if (child) {
-            this.processedGen.delete(child);
-            this.queuedGen.delete(child);
-            this.resolvedBgCache.delete(child);
-            this.walkEls.push(child);
-            this.walkInCode.push(childInCode);
-          }
-        }
-      }
+          prevResolvedBg[2] !== result.resolvedSurfaceRgb[2]);
 
-      // Whenever a previously hidden container becomes visible (opaque OR transparent
-      // wrapper like `.modal { display: none } -> .modal.open { display: block }`),
-      // clear cached processing/sample state recursively across descendants and
-      // re-enqueue its subtree so revealed styles & contrast are re-evaluated cleanly.
-      if (wasHidden) {
+      // Whenever a visible class/style mutation changes this element's resolved
+      // surface color (e.g. card/tab switching to a bright/dark brand fill) OR a
+      // previously hidden container becomes visible, clear cached processing and
+      // surface state recursively across depth-2+ descendants and open Shadow DOM
+      // children so nested text contrast re-evaluates cleanly against the new surface.
+      if (surfaceChanged || wasHidden) {
         this.invalidateDescendantsForRevisit(el);
         const childInCode = insideCodeBlock || tag === 'PRE' || tag === 'CODE';
         const shadow = el.shadowRoot;

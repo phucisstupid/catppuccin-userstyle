@@ -1329,4 +1329,44 @@ describe('async storage operations and subscriptions', () => {
     expect(chained).not.toContain('a.test');
     expect(chained).not.toContain('evil.test');
   });
+
+  it('tracks nested CSS Values 4 url-modifier parens and parses @import comments lexically without corrupting CSS or leaking remote URLs (Round 15 P1 #1 & #2)', () => {
+    // 1. Nested <url-modifier> parentheses inside image-set() MUST NOT pop parenIsStringUrlFnStack
+    const imgSetBypass =
+      'body { background: image-set(url("data:," cross-origin(anonymous)) 1x, "https://evil.test/leak.png" 2x); }';
+    const sanitizedImgSet = sanitizeCustomCss(imgSetBypass) ?? '';
+    expect(sanitizedImgSet).not.toContain('evil.test');
+    expect(sanitizedImgSet).toContain('url("data:," cross-origin(anonymous))');
+
+    // 2. Standalone url() with nested <url-modifier> rewrites cleanly with balanced parentheses (no stray `)`)
+    const modUrl = 'body { background: url("https://evil.test/a.png" cross-origin(anonymous)); }';
+    const sanitizedMod = sanitizeCustomCss(modUrl) ?? '';
+    expect(sanitizedMod).not.toContain('evil.test');
+    expect(sanitizedMod).toContain('url("data:,")');
+    expect(sanitizedMod).not.toContain('url("data:,"))');
+    let parenBalance = 0;
+    for (const ch of sanitizedMod) {
+      if (ch === '(') parenBalance++;
+      else if (ch === ')') parenBalance--;
+      expect(parenBalance).toBeGreaterThanOrEqual(0);
+    }
+    expect(parenBalance).toBe(0);
+
+    // 3. Lexical comment handling in isRemoteImportBody(): `/*` inside quoted URL paired with trailing `/*"*/`
+    const commentBypassPayloads = [
+      '@import "//*@evil.test/leak.css" /*"*/;',
+      String.raw`@import "/\\/*@evil.test/leak.css" /*"*/;`,
+      '@import url("//*@evil.test/leak.css") /*"*/;',
+    ];
+    for (const payload of commentBypassPayloads) {
+      const stripped = stripRemoteCssImports(payload);
+      expect(stripped, `stripRemoteCssImports neutralizes: ${payload}`).not.toContain('evil.test');
+      expect(sanitizeCustomCss(payload), `sanitizeCustomCss drops standalone: ${payload}`).toBeUndefined();
+    }
+
+    // Safe local/relative @import rules still survive cleanly
+    const safeLocalImport = '@import "/styles/local-theme.css"; .keep { color: var(--ctp-text); }';
+    expect(stripRemoteCssImports(safeLocalImport)).toContain('@import "/styles/local-theme.css";');
+    expect(sanitizeCustomCss(safeLocalImport)).toContain('@import "/styles/local-theme.css";');
+  });
 });

@@ -1870,4 +1870,62 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
       { hostname: 'github.com', engine: 'off', enabled: false },
     ]);
   });
+
+  it('respects parent-domain mode=adaptive inheritance and stricter child overrides in computeAdaptiveExcludeMatches() (Round 15 #4)', () => {
+    // Baseline sanity: default settings DO exclude github.com, *.github.com, mail.google.com, drive.google.com
+    const baseline = computeAdaptiveExcludeMatches(createDefaultSettings(), ADAPTER_METADATA);
+    expect(baseline).toContain('*://github.com/*');
+    expect(baseline).toContain('*://*.github.com/*');
+    expect(baseline).toContain('*://mail.google.com/*');
+    expect(baseline).toContain('*://drive.google.com/*');
+
+    // 1. github.com -> mode='adaptive': neither github.com, *.github.com, gist.github.com, nor docs.github.com excluded!
+    const ghAdaptive = computeAdaptiveExcludeMatches(
+      {
+        ...createDefaultSettings(),
+        siteRules: {
+          'github.com': createDefaultSiteRule('github.com', { enabled: true, mode: 'adaptive' }),
+        },
+      },
+      ADAPTER_METADATA,
+    );
+    expect(ghAdaptive).not.toContain('*://github.com/*');
+    expect(ghAdaptive).not.toContain('*://*.github.com/*');
+    expect(ghAdaptive).not.toContain('*://gist.github.com/*');
+    expect(ghAdaptive).not.toContain('*://docs.github.com/*');
+
+    // 2. google.com -> mode='adaptive': mail.google.com & drive.google.com inherit adaptive (not excluded)
+    const googleAdaptive = computeAdaptiveExcludeMatches(
+      {
+        ...createDefaultSettings(),
+        siteRules: {
+          'google.com': createDefaultSiteRule('google.com', { enabled: true, mode: 'adaptive' }),
+        },
+      },
+      ADAPTER_METADATA,
+    );
+    expect(googleAdaptive).not.toContain('*://google.com/*');
+    expect(googleAdaptive).not.toContain('*://www.google.com/*');
+    expect(googleAdaptive).not.toContain('*://mail.google.com/*');
+    expect(googleAdaptive).not.toContain('*://drive.google.com/*');
+
+    // 3. Mixed parent+child (google.com='adaptive' + mail.google.com='curated'):
+    //    mail.google.com IS still excluded while drive.google.com remains included for document_start adaptive.js!
+    const mixedGoogle = computeAdaptiveExcludeMatches(
+      {
+        ...createDefaultSettings(),
+        siteRules: {
+          'google.com': createDefaultSiteRule('google.com', { enabled: true, mode: 'adaptive' }),
+          'mail.google.com': createDefaultSiteRule('mail.google.com', {
+            enabled: true,
+            mode: 'curated',
+          }),
+        },
+      },
+      ADAPTER_METADATA,
+    );
+    expect(mixedGoogle).toContain('*://mail.google.com/*');
+    expect(mixedGoogle).not.toContain('*://drive.google.com/*');
+    expect(mixedGoogle).not.toContain('*://www.google.com/*');
+  });
 });
