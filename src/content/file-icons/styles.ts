@@ -292,7 +292,7 @@ export class FileIconsStyleSheetManager {
     let styleEl = this.styleEl;
     if (!styleEl || !styleEl.isConnected) {
       const existing = this.doc.getElementById(FILE_ICONS_STYLE_ID);
-      if (existing && existing.tagName === 'STYLE') {
+      if (existing && existing.tagName.toUpperCase() === 'STYLE') {
         styleEl = existing as HTMLStyleElement;
       } else {
         styleEl = this.doc.createElement('style');

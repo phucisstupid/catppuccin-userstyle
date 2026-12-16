@@ -30,7 +30,9 @@ import {
   clearPersistedSyncKeys,
   clearTabDiagnosticsCacheForTab,
   hydrateSyncKeysFromSession,
+  injectRuntimeIntoTab,
   syncSettingsSideEffects,
+  tabNeedsAdaptiveRuntime,
   updateTitleForTabInState,
 } from '../src/background/script-sync';
 import { resetStyleCaches } from '../src/background/state';
@@ -4299,6 +4301,115 @@ describe('background runtime message routing', () => {
       expect(readBack.ok && 'entry' in readBack && readBack.entry?.enabled).toBe(true);
       expect(readBack.ok && 'entry' in readBack && readBack.entry?.engine).toBe('adaptive');
       expect(readBack.ok && 'entry' in readBack && readBack.entry?.css).toBe(adaptiveEntry.css);
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
+
+  it('treats disabled primary with overlayOnly style (twitch disabled, seventv-twitch enabled) as non-curated across tabNeedsAdaptiveRuntime, ENSURE_ADAPTIVE_RUNTIME, injectRuntimeIntoTab, and computeTabTitle (Round 29 #1/#2/#6)', async () => {
+    const extId = 'r29-overlay-only-ext';
+    const twitchUrl = 'https://www.twitch.tv/shroud';
+    const twitchHost = 'www.twitch.tv';
+
+    const adaptiveOnSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+      disabledAdapters: ['twitch'],
+    };
+    const adaptiveOffSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: false,
+      disabledAdapters: ['twitch'],
+    };
+    const curatedOnlySettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+      disabledAdapters: ['twitch'],
+      siteRules: {
+        'twitch.tv': createDefaultSiteRule('twitch.tv', {
+          enabled: true,
+          mode: 'curated',
+        }),
+      },
+    };
+    const enabledTwitchSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+      disabledAdapters: [],
+    };
+
+    // 1. tabNeedsAdaptiveRuntime checks primaryId === null (NOT styleIds.length === 0)
+    expect(tabNeedsAdaptiveRuntime(adaptiveOnSettings, twitchUrl, twitchHost)).toBe(true);
+    expect(tabNeedsAdaptiveRuntime(enabledTwitchSettings, twitchUrl, twitchHost)).toBe(false);
+    expect(tabNeedsAdaptiveRuntime(adaptiveOffSettings, twitchUrl, twitchHost)).toBe(false);
+    expect(tabNeedsAdaptiveRuntime(curatedOnlySettings, twitchUrl, twitchHost)).toBe(false);
+
+    // 2. computeTabTitle reports Inactive when primary twitch is disabled and adaptive is off or curated-only
+    expect(computeTabTitle(adaptiveOffSettings, twitchUrl, null)).toBe(
+      'Catppuccin Web Theme — Inactive on www.twitch.tv',
+    );
+    expect(computeTabTitle(curatedOnlySettings, twitchUrl, null)).toBe(
+      'Catppuccin Web Theme — Inactive on www.twitch.tv',
+    );
+    expect(computeTabTitle(enabledTwitchSettings, twitchUrl, null)).toContain('www.twitch.tv');
+    expect(computeTabTitle(enabledTwitchSettings, twitchUrl, null)).not.toContain('Inactive');
+
+    // 3. ENSURE_ADAPTIVE_RUNTIME & injectRuntimeIntoTab both inject adaptive.js cleanly
+    const executeCalls: Array<{
+      target: { tabId: number; allFrames?: boolean; frameIds?: number[] };
+      files?: string[];
+    }> = [];
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: extId, lastError: undefined },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: adaptiveOnSettings }),
+          set: async () => {},
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        executeScript: async (details: {
+          target: { tabId: number; allFrames?: boolean; frameIds?: number[] };
+          files?: string[];
+        }) => {
+          executeCalls.push(details);
+          return [];
+        },
+      },
+    };
+
+    try {
+      const bg = createBackgroundState();
+      const sender: BrowserMessageSender = {
+        id: extId,
+        frameId: 0,
+        url: twitchUrl,
+        tab: { id: 42, url: twitchUrl },
+      };
+
+      const ensureRes = await handleRuntimeMessageInState(
+        bg,
+        { type: 'ENSURE_ADAPTIVE_RUNTIME' },
+        sender,
+      );
+      expect(ensureRes).toEqual({ ok: true, injected: true });
+      expect(executeCalls).toEqual([
+        {
+          target: { tabId: 42, frameIds: [0] },
+          files: ['adaptive.js'],
+        },
+      ]);
+
+      // injectRuntimeIntoTab injects adaptive.js strictly BEFORE content.js
+      executeCalls.length = 0;
+      const injected = await injectRuntimeIntoTab(42, twitchUrl, adaptiveOnSettings);
+      expect(injected).toBe(true);
+      expect(executeCalls.map((c) => c.files)).toEqual([['adaptive.js'], ['content.js']]);
     } finally {
       resetSettingsCache();
       (globalThis as Record<string, unknown>).chrome = prevChrome;

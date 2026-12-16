@@ -577,7 +577,7 @@ export class StyleInjector {
     }
 
     const existing = this.doc.getElementById(STYLE_ELEMENT_ID);
-    if (existing && existing.tagName === 'STYLE') {
+    if (existing && existing.tagName.toUpperCase() === 'STYLE') {
       const reused = existing as HTMLStyleElement;
       reused.setAttribute(STYLE_MANAGED_ATTR, '1');
       this.styleEl = reused;
@@ -708,7 +708,7 @@ export class StyleInjector {
           if (!node || node === this.styleEl || node.nodeType !== 1) {
             continue;
           }
-          const tag = (node as Element).tagName;
+          const tag = (node as Element).tagName.toUpperCase();
           if (tag === 'HEAD' || tag === 'STYLE' || tag === 'LINK') {
             relevantAdded = true;
             break;

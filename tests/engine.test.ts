@@ -3879,4 +3879,81 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
       }),
     ).toBe(true);
   });
+
+  it('reuses #ctp-ext-style and enforces last-in-<head> style order when element tagName is lowercase (application/xhtml+xml) (Round 29 #5)', async () => {
+    // 1. Pre-existing #ctp-ext-style with lowercase tagName ('style') is reused in-place (0 duplicate nodes)
+    //    and <head> order guard repositions it after late lowercase 'style' and 'link' insertions!
+    resetDom();
+    const preStyle = document.createElement('style');
+    preStyle.id = STYLE_ELEMENT_ID;
+    Object.defineProperty(preStyle, 'tagName', { configurable: true, value: 'style' });
+    document.head.appendChild(preStyle);
+
+    const injector = new StyleInjector({ doc: document, disableOrderGuard: false });
+    try {
+      injector.applyCss('body { background: #1e1e2e; }');
+      expect(document.querySelectorAll(`#${STYLE_ELEMENT_ID}`)).toHaveLength(1);
+      expect(document.getElementById(STYLE_ELEMENT_ID)).toBe(preStyle);
+      expect(preStyle.getAttribute(STYLE_MANAGED_ATTR)).toBe('1');
+      expect(preStyle.textContent).toBe('body { background: #1e1e2e; }');
+
+      // Late lowercase <style> appended to <head> -> order observer MUST move preStyle back to lastElementChild!
+      const lateStyle = document.createElement('style');
+      lateStyle.id = 'late-xhtml-style';
+      lateStyle.textContent = 'body { background: #fff; }';
+      Object.defineProperty(lateStyle, 'tagName', { configurable: true, value: 'style' });
+      document.head.appendChild(lateStyle);
+
+      await vi.waitFor(
+        () => {
+          expect(document.head.lastElementChild).toBe(preStyle);
+        },
+        { timeout: 2000, interval: 5 },
+      );
+
+      // Late lowercase <link> appended to <head> -> order observer MUST move preStyle back to lastElementChild!
+      const lateLink = document.createElement('link');
+      lateLink.id = 'late-xhtml-link';
+      lateLink.setAttribute('rel', 'stylesheet');
+      Object.defineProperty(lateLink, 'tagName', { configurable: true, value: 'link' });
+      document.head.appendChild(lateLink);
+
+      await vi.waitFor(
+        () => {
+          expect(document.head.lastElementChild).toBe(preStyle);
+        },
+        { timeout: 2000, interval: 5 },
+      );
+    } finally {
+      injector.teardown();
+    }
+
+    // 2. Document starting without <head>: late lowercase <head> inserted into <html> triggers
+    //    order observer to migrate #ctp-ext-style into the new <head>!
+    resetDom();
+    document.head.remove();
+    expect(document.head).toBeNull();
+
+    const earlyInjector = new StyleInjector({ doc: document, disableOrderGuard: false });
+    try {
+      earlyInjector.applyCss('body { color: #cdd6f4; }');
+      const earlyStyle = document.getElementById(STYLE_ELEMENT_ID)!;
+      expect(earlyStyle).not.toBeNull();
+      expect(earlyStyle.parentNode).toBe(document.documentElement);
+
+      const newHead = document.createElement('head');
+      Object.defineProperty(newHead, 'tagName', { configurable: true, value: 'head' });
+      document.documentElement.insertBefore(newHead, document.body);
+
+      await vi.waitFor(
+        () => {
+          expect(earlyStyle.parentNode).toBe(newHead);
+          expect(newHead.lastElementChild).toBe(earlyStyle);
+        },
+        { timeout: 2000, interval: 5 },
+      );
+    } finally {
+      earlyInjector.teardown();
+    }
+  });
 });

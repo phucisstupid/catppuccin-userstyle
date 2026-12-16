@@ -10,12 +10,8 @@ import {
   createDefaultSettings,
   MAX_IMPORT_JSON_BYTES,
 } from '../../shared/defaults';
-import {
-  requestExportSettings,
-  requestImportSettings,
-} from '../../shared/messaging';
-import { exportSettingsJson, importSettingsJson } from '../../shared/storage';
-import type { ExtensionSettings } from '../../shared/types';
+import { requestExportSettings } from '../../shared/messaging';
+import { exportSettingsJson } from '../../shared/storage';
 import { byId, copyToClipboard, type OptionsStore } from './state';
 
 export interface AdvancedViewHandle {
@@ -107,34 +103,17 @@ export function createAdvancedView(
       return;
     }
 
-    let nextSettings: ExtensionSettings;
-    if (inExtension) {
-      const res = await requestImportSettings(rawJson);
-      if (!res.ok) {
-        if (source === 'paste' || !importPastePanel.hidden) {
-          importFeedback.textContent = res.error;
-          importFeedback.classList.add('is-error');
-          importFeedback.hidden = false;
-        }
-        store.showToast(res.error, 'error');
-        return;
+    const res = await store.commitImportSettings(rawJson);
+    if (!res.ok) {
+      if (source === 'paste' || !importPastePanel.hidden) {
+        importFeedback.textContent = res.error;
+        importFeedback.classList.add('is-error');
+        importFeedback.hidden = false;
       }
-      nextSettings = res.settings;
-    } else {
-      const parsed = importSettingsJson(rawJson);
-      if (!parsed.ok) {
-        if (source === 'paste' || !importPastePanel.hidden) {
-          importFeedback.textContent = parsed.error;
-          importFeedback.classList.add('is-error');
-          importFeedback.hidden = false;
-        }
-        store.showToast(parsed.error, 'error');
-        return;
-      }
-      nextSettings = parsed.settings;
+      store.showToast(res.error, 'error');
+      return;
     }
 
-    store.syncSettingsAndRender(nextSettings, true);
     if (source === 'paste' || !importPastePanel.hidden) {
       importFeedback.textContent = 'Settings imported.';
       importFeedback.classList.add('is-success');

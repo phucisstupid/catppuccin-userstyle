@@ -1968,4 +1968,23 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
       runtime.destroy();
     }
   });
+
+  it('reuses existing #ctp-file-icons-style when tagName is lowercase (application/xhtml+xml) (Round 29 #5)', () => {
+    resetDom();
+    const existing = document.createElement('style');
+    existing.id = FILE_ICONS_STYLE_ID;
+    Object.defineProperty(existing, 'tagName', { configurable: true, value: 'style' });
+    document.head.appendChild(existing);
+
+    const mgr = new FileIconsStyleSheetManager(document);
+    try {
+      mgr.setPlatformCss('svg { color: #cba6f7; }');
+      mgr.flush();
+      expect(document.querySelectorAll(`#${FILE_ICONS_STYLE_ID}`)).toHaveLength(1);
+      expect(document.getElementById(FILE_ICONS_STYLE_ID)).toBe(existing);
+      expect(existing.textContent).toBe('svg { color: #cba6f7; }');
+    } finally {
+      mgr.teardown();
+    }
+  });
 });

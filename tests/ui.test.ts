@@ -21,6 +21,7 @@ import {
 } from '../src/shared/palette';
 import { cloneSettings, exportSettingsJson } from '../src/shared/storage';
 import type { ExtensionSettings, FileIconsPack, PageDiagnostics } from '../src/shared/types';
+import { createOptionsStore } from '../src/ui/options/state';
 import {
   computeAccessibleAccentFg,
   computeAccessibleLinkColor,
@@ -83,6 +84,7 @@ interface MockChromeConfig {
   reapplyFailError?: string;
   updateShouldFail?: boolean;
   manualUpdateQueue?: boolean;
+  manualImportQueue?: boolean;
   reapplyDelayMs?: number;
   hasHostPermissions?: boolean;
   grantHostPermissionsResult?: boolean;
@@ -98,6 +100,11 @@ interface MockChromeHandle {
   openOptionsPageSpy: ReturnType<typeof vi.fn>;
   permissionsRequestSpy: ReturnType<typeof vi.fn>;
   pendingUpdates: PendingUpdate[];
+  pendingImports: Array<{
+    resolve: () => void;
+    resolveStale: () => void;
+    fail: (error?: string) => void;
+  }>;
   getCurrentSettings: () => ExtensionSettings;
   fireExternalSettingsChange: (next: ExtensionSettings) => void;
   setHostPermissionsGranted: (granted: boolean) => void;
@@ -126,6 +133,11 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
   };
   const sentMessages: Array<Record<string, unknown>> = [];
   const pendingUpdates: PendingUpdate[] = [];
+  const pendingImports: Array<{
+    resolve: () => void;
+    resolveStale: () => void;
+    fail: (error?: string) => void;
+  }> = [];
   const storageChangeListeners: Array<
     (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, area: string) => void
   > = [];
@@ -143,6 +155,7 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
     openOptionsPageSpy,
     permissionsRequestSpy,
     pendingUpdates,
+    pendingImports,
     getCurrentSettings: () => currentSettings,
     fireExternalSettingsChange: (next: ExtensionSettings) => {
       const oldValue = cloneSettings(currentSettings);
@@ -384,6 +397,28 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
               ...createDefaultSettings(),
               ...(parsed.settings ?? parsed),
             });
+            if (cfg.manualImportQueue) {
+              const outcome = await new Promise<{ ok: true } | { ok: false; error: string }>(
+                (done) => {
+                  pendingImports.push({
+                    resolve: () => {
+                      currentSettings = merged;
+                      done({ ok: true });
+                    },
+                    resolveStale: () => {
+                      done({ ok: true });
+                    },
+                    fail: (error = 'Import rejected') => {
+                      done({ ok: false, error });
+                    },
+                  });
+                },
+              );
+              if (!outcome.ok) {
+                return outcome;
+              }
+              return { ok: true, settings: cloneSettings(merged) };
+            }
             currentSettings = merged;
             return { ok: true, settings: cloneSettings(currentSettings) };
           }
@@ -2934,6 +2969,159 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       const btnD = document.getElementById('reapply-btn') as HTMLButtonElement;
       expect(btnD.disabled).toBe(true);
       expect(btnD.title).toBe('Browser policy prevents theming this page');
+    });
+
+    it('routes Options JSON import through OptionsStore.commitImportSettings (cancels pending debounce & prevents late import from clobbering concurrent newer commitPatch) (Round 29 #3)', async () => {
+      // 1. Direct OptionsStore unit verification: pending debounce cancelled (0 UPDATE_SETTINGS)
+      //    and late-resolving IMPORT_SETTINGS never clobbers a concurrent newer commitPatch!
+      mountHtmlDocument(OPTIONS_HTML);
+      const mock = installMockChrome({
+        settings: { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve' },
+        manualImportQueue: true,
+        manualUpdateQueue: true,
+      });
+
+      const store = createOptionsStore(true);
+      store.syncSettingsAndRender(
+        { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve' },
+        true,
+      );
+
+      // Schedule a debounced patch, then immediately trigger commitImportSettings() before timer fires
+      store.commitPatchDebounced({ accent: 'blue' }, 25);
+      const importJson = exportSettingsJson({
+        ...createDefaultSettings(),
+        flavor: 'latte',
+        accent: 'rosewater',
+      });
+      const importPromise = store.commitImportSettings(importJson);
+      await flushUi();
+      expect(mock.pendingImports).toHaveLength(1);
+
+      // Wait past the 25 ms debounce window — cancelled timer MUST emit 0 UPDATE_SETTINGS!
+      await new Promise((r) => setTimeout(r, 40));
+      expect(mock.sentMessages.filter((m) => m.type === 'UPDATE_SETTINGS')).toHaveLength(0);
+
+      // Trigger a newer concurrent commitPatch({ flavor: 'frappe' }) while IMPORT_SETTINGS is still in flight
+      const newerPatchPromise = store.commitPatch({ flavor: 'frappe' });
+      await flushUi();
+      expect(mock.pendingUpdates).toHaveLength(1);
+
+      // Newer commitPatch resolves FIRST -> state transitions to frappe
+      mock.pendingUpdates[0]!.resolve();
+      expect(await newerPatchPromise).toBe(true);
+      expect(store.state.settings.flavor).toBe('frappe');
+
+      // Late earlier IMPORT_SETTINGS (latte) now resolves -> monotonic saveSeq MUST NOT clobber frappe!
+      mock.pendingImports[0]!.resolveStale();
+      const importOutcome = await importPromise;
+      expect(importOutcome.ok).toBe(true);
+      expect(store.state.settings.flavor).toBe('frappe');
+      expect(mock.sentMessages.filter((m) => m.type === 'UPDATE_SETTINGS')).toHaveLength(1);
+
+      // 2. End-to-end Options DOM wiring: paste-import in view-advanced uses store.commitImportSettings
+      //    so a concurrent flavor button click during in-flight import wins cleanly!
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(OPTIONS_HTML);
+      const uiMock = installMockChrome({
+        settings: { ...createDefaultSettings(), flavor: 'mocha', accent: 'mauve' },
+        manualImportQueue: true,
+        manualUpdateQueue: true,
+      });
+      await import('../src/ui/options/options');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      document.getElementById('tab-advanced')!.click();
+      document.getElementById('import-toggle-paste-btn')!.click();
+      const pasteInput = document.getElementById('import-json-input') as HTMLTextAreaElement;
+      pasteInput.value = importJson;
+      document.getElementById('import-apply-btn')!.click();
+      await flushUi();
+      expect(uiMock.pendingImports).toHaveLength(1);
+
+      // Click Frappe on Theme tab while import is still in flight
+      document.getElementById('tab-theme')!.click();
+      document.querySelector<HTMLButtonElement>('#opt-flavor-grid [data-flavor="frappe"]')!.click();
+      await flushUi();
+      expect(uiMock.pendingUpdates).toHaveLength(1);
+
+      uiMock.pendingUpdates[0]!.resolve();
+      await flushUi();
+      expect(document.documentElement.dataset.ctpFlavor).toBe('frappe');
+
+      // Late import settles -> DOM MUST remain frappe!
+      uiMock.pendingImports[0]!.resolveStale();
+      await flushUi();
+      expect(document.documentElement.dataset.ctpFlavor).toBe('frappe');
+      expect(
+        document
+          .querySelector<HTMLButtonElement>('#opt-flavor-grid [data-flavor="frappe"]')!
+          .getAttribute('aria-checked'),
+      ).toBe('true');
+    });
+
+    it('disables and unchecks Popup #site-enabled-toggle, hides #site-mode-row, and blocks synthetic TOGGLE_SITE on restricted store hosts (Round 29 #4)', async () => {
+      const cases = [
+        {
+          label: 'Chrome on Chrome Web Store',
+          url: 'https://chromewebstore.google.com/detail/catppuccin/abc',
+          host: 'chromewebstore.google.com',
+          simulateFirefox: false,
+        },
+        {
+          label: 'Firefox on AMO',
+          url: 'https://addons.mozilla.org/en-US/firefox/addon/catppuccin/',
+          host: 'addons.mozilla.org',
+          simulateFirefox: true,
+        },
+      ] as const;
+
+      for (const tc of cases) {
+        vi.resetModules();
+        while (docCleanups.length > 0) docCleanups.pop()?.();
+        while (winCleanups.length > 0) winCleanups.pop()?.();
+        mountHtmlDocument(POPUP_HTML);
+        const mock = installMockChrome({
+          settings: createDefaultSettings(),
+          activeTab: { id: 60, url: tc.url },
+          diagnostics: null,
+          simulateFirefox: tc.simulateFirefox,
+        });
+        await import('../src/ui/popup/popup');
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushUi();
+
+        const siteToggle = document.getElementById('site-enabled-toggle') as HTMLInputElement;
+        const siteToggleLabel = document.getElementById('site-toggle-label') as HTMLElement;
+        const siteModeRow = document.getElementById('site-mode-row') as HTMLElement;
+        const siteStatusText = document.getElementById('site-status-text') as HTMLElement;
+        const reapplyBtn = document.getElementById('reapply-btn') as HTMLButtonElement;
+
+        expect(siteStatusText.textContent, tc.label).toBe('Not active on this page');
+        expect(siteToggle.checked, tc.label).toBe(false);
+        expect(siteToggle.disabled, tc.label).toBe(true);
+        expect(siteToggle.getAttribute('aria-label'), tc.label).toBe(`Unavailable on ${tc.host}`);
+        expect(siteToggleLabel.title, tc.label).toBe(
+          'Browser policy prevents theming this page',
+        );
+        expect(siteModeRow.hidden, tc.label).toBe(true);
+        expect(reapplyBtn.disabled, tc.label).toBe(true);
+
+        // Even a forced synthetic change MUST emit 0 TOGGLE_SITE IPC and keep toggle unchecked/disabled!
+        siteToggle.disabled = false;
+        siteToggle.checked = true;
+        siteToggle.dispatchEvent(new Event('change', { bubbles: true }));
+        await flushUi();
+        expect(
+          mock.sentMessages.filter((m) => m.type === 'TOGGLE_SITE'),
+          tc.label,
+        ).toHaveLength(0);
+        expect(siteToggle.checked, tc.label).toBe(false);
+        expect(siteToggle.disabled, tc.label).toBe(true);
+      }
     });
   });
 });

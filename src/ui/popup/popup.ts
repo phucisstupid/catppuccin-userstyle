@@ -231,6 +231,14 @@ async function initPopup(): Promise<void> {
       ? ruleMatch.rule.enabled && ruleMatch.rule.mode !== 'off'
       : true;
     const isNonThemeableDoc = Boolean(diagnostics?.nonThemeableDocument);
+    const missingPermissions = inExtension && !state.hostPermissionsGranted;
+    const pendingDiagnostics = inExtension && state.diagnosticsPending;
+    const restrictedHost =
+      inExtension &&
+      hasSite &&
+      !pendingDiagnostics &&
+      !diagnostics &&
+      isRestrictedWebHost(state.hostname);
     const siteActive = hasSite && state.settings.globalEnabled && siteRuleEnabled;
 
     if (!hasSite) {
@@ -255,14 +263,21 @@ async function initPopup(): Promise<void> {
           : state.hostname;
       siteHostnameEl.classList.remove('is-non-themeable');
 
-      siteToggle.checked = siteActive;
-      siteToggle.disabled = !state.settings.globalEnabled;
+      siteToggle.checked = siteActive && !restrictedHost;
+      siteToggle.disabled = !state.settings.globalEnabled || restrictedHost;
       // Static aria-label avoids double state announcement ("Disable…, on");
       // the switch's `checked` property conveys ON/OFF state to screen readers.
-      siteToggle.setAttribute('aria-label', `Theme on ${state.hostname}`);
-      siteToggleLabel.title = !state.settings.globalEnabled
-        ? 'Catppuccin is paused globally'
-        : `Toggle theme on ${state.hostname}`;
+      siteToggle.setAttribute(
+        'aria-label',
+        restrictedHost
+          ? `Unavailable on ${state.hostname}`
+          : `Theme on ${state.hostname}`,
+      );
+      siteToggleLabel.title = restrictedHost
+        ? 'Browser policy prevents theming this page'
+        : !state.settings.globalEnabled
+          ? 'Catppuccin is paused globally'
+          : `Toggle theme on ${state.hostname}`;
 
       // Quiet single status line from enriched PageDiagnostics
       const activeCaveat = diagnostics?.adapterCaveat ?? null;
@@ -355,8 +370,8 @@ async function initPopup(): Promise<void> {
         siteCaveatNote.hidden = true;
       }
 
-      // Show 3-way mode selector only when site theming is active on a themeable document
-      siteModeRow.hidden = !siteActive || isNonThemeableDoc;
+      // Show 3-way mode selector only when site theming is active on a themeable, non-restricted document
+      siteModeRow.hidden = !siteActive || isNonThemeableDoc || restrictedHost;
       const activeMode: Exclude<EngineMode, 'off'> =
         rawMode === 'curated' || rawMode === 'adaptive' ? rawMode : 'auto';
 
@@ -370,13 +385,6 @@ async function initPopup(): Promise<void> {
     }
 
     // Footer Reapply availability
-    const missingPermissions = inExtension && !state.hostPermissionsGranted;
-    const pendingDiagnostics = inExtension && state.diagnosticsPending;
-    const restrictedHost =
-      inExtension &&
-      hasSite &&
-      !diagnostics &&
-      isRestrictedWebHost(state.hostname);
     const canReapply =
       hasSite &&
       !isNonThemeableDoc &&
@@ -444,6 +452,15 @@ async function initPopup(): Promise<void> {
   });
 
   siteToggle.addEventListener('change', () => {
+    if (
+      inExtension &&
+      !state.diagnosticsPending &&
+      !state.diagnostics &&
+      isRestrictedWebHost(state.hostname)
+    ) {
+      render();
+      return;
+    }
     void store.commitSiteToggle(siteToggle.checked);
   });
 

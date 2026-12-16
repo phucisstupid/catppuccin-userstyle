@@ -442,8 +442,8 @@ export function tabNeedsAdaptiveRuntime(
     return true;
   }
   return (
-    findMatchingStyleIdsForUrl(url, effective.disabledAdapters).styleIds
-      .length === 0
+    findMatchingStyleIdsForUrl(url, effective.disabledAdapters).primaryId ===
+    null
   );
 }
 
@@ -660,8 +660,8 @@ export function computeTabTitle(
     : (effective.mode === 'curated' ||
         (effective.mode === 'auto' && !effective.adaptiveFallback)) &&
       Boolean(url) &&
-      findMatchingStyleIdsForUrl(url!, effective.disabledAdapters).styleIds
-        .length === 0;
+      findMatchingStyleIdsForUrl(url!, effective.disabledAdapters).primaryId ===
+        null;
   if (isInactiveOnSite) {
     return `Catppuccin Web Theme — Inactive on ${hostname}`;
   }

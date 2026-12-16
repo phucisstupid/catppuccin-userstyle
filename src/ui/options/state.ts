@@ -10,13 +10,18 @@ import {
   FILE_EXPLORER_PROVIDER_IDS,
 } from '../../shared/file-icons';
 import {
+  requestImportSettings,
   requestRemoveSiteRule,
   requestSettings,
   requestUpdateSettings,
   requestUpsertSiteRule,
 } from '../../shared/messaging';
 import { FLAVOR_IDS, PALETTES } from '../../shared/palette';
-import { cloneSettings, loadSettings } from '../../shared/storage';
+import {
+  cloneSettings,
+  importSettingsJson,
+  loadSettings,
+} from '../../shared/storage';
 import type {
   AdapterCategory,
   ExtensionSettings,
@@ -51,6 +56,10 @@ export interface OptionsState {
   resetArmed: boolean;
 }
 
+export type ImportSettingsOutcome =
+  | { readonly ok: true; readonly settings: ExtensionSettings }
+  | { readonly ok: false; readonly error: string };
+
 export interface OptionsStore {
   readonly state: OptionsState;
   readonly inExtension: boolean;
@@ -66,6 +75,7 @@ export interface OptionsStore {
     previousHostname?: string,
   ): Promise<boolean>;
   commitRemoveSiteRule(hostname: string): Promise<boolean>;
+  commitImportSettings(rawJson: string): Promise<ImportSettingsOutcome>;
   showToast(message: string, variant?: ToastVariant): void;
 }
 
@@ -659,6 +669,48 @@ export function createOptionsStore(
     );
   }
 
+  async function commitImportSettings(
+    rawJson: string,
+  ): Promise<ImportSettingsOutcome> {
+    clearDebounceTimer();
+    pendingDebouncedPatch = null;
+
+    if (!inExtension) {
+      const parsed = importSettingsJson(rawJson);
+      if (!parsed.ok) {
+        return { ok: false, error: parsed.error };
+      }
+      const mySeq = ++saveSeq;
+      recordConfirmedSettings(parsed.settings, mySeq);
+      renderSettingsIfChanged(parsed.settings);
+      return { ok: true, settings: parsed.settings };
+    }
+
+    const mySeq = ++saveSeq;
+    inFlightSaves++;
+    try {
+      const res = await requestImportSettings(rawJson);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      if (mySeq !== saveSeq) {
+        recordConfirmedSettings(res.settings, mySeq);
+        return { ok: true, settings: res.settings };
+      }
+      recordConfirmedSettings(res.settings, mySeq);
+      renderSettingsIfChanged(res.settings);
+      return { ok: true, settings: res.settings };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not import settings.',
+      };
+    } finally {
+      inFlightSaves = Math.max(0, inFlightSaves - 1);
+      reconcileAfterDrain();
+    }
+  }
+
   return {
     state,
     inExtension,
@@ -672,6 +724,7 @@ export function createOptionsStore(
     flushPendingPatch,
     commitUpsertSiteRule,
     commitRemoveSiteRule,
+    commitImportSettings,
     showToast,
   };
 }
