@@ -2078,6 +2078,17 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     expect(patterns).toContain('*://mail.google.com/*');
     expect(patterns).toContain('*://blog.example.org/*');
     expect(patterns).toContain('*://*.blog.example.org/*');
+
+    // Round 28 #3: disabling primary `twitch` with `seventv-twitch` (overlayOnly) still enabled emits 0 twitch.tv patterns!
+    const disabledTwitchPatterns = computePrepaintMatchPatterns(
+      {
+        ...createDefaultSettings(),
+        adaptiveFallback: false,
+        disabledAdapters: ['twitch'],
+      },
+      ADAPTER_METADATA,
+    );
+    expect(disabledTwitchPatterns.filter((p) => p.includes('twitch.tv'))).toEqual([]);
   });
 
   it('guards non-HTML HTTP(S) XML/RSS/Atom/SVG/media/PDF documents in isHtmlThemeableDocument() & isThemeableBrowserDocument() while preserving HTML/XHTML/plain/JSON (Round 24 P1 #1)', () => {

@@ -152,6 +152,8 @@ export class ContentThemeController {
   private lastInjectionMs = 0;
   private lastUrl = '';
   private applyGeneration = 0;
+  private pendingStartPromise: Promise<void> | null = null;
+  private resolvePendingStart: (() => void) | null = null;
   private pendingApplyPromise: Promise<PageDiagnostics> | null = null;
   private primedEntry: FastThemeCacheEntry | null = null;
   private primedSignature: string | null = null;
@@ -267,13 +269,35 @@ export class ContentThemeController {
     return cached;
   }
 
-  public async start(initialSettingsPromise?: Promise<ExtensionSettings>): Promise<PageDiagnostics> {
-    if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
+  public start(initialSettingsPromise?: Promise<ExtensionSettings>): Promise<PageDiagnostics> {
+    if (this.destroyed || !this.checkAliveOrDetach()) {
+      return Promise.resolve(this.getDiagnostics());
+    }
     const initialUrl = this.getCurrentUrl();
     if (!this.topFrame && !this.isCuratedCandidate(initialUrl)) {
-      return buildEmptyOffDiagnostics(this.getCurrentHostname(initialUrl));
+      return Promise.resolve(buildEmptyOffDiagnostics(this.getCurrentHostname(initialUrl)));
     }
 
+    let resolveWaiter!: () => void;
+    const waiter = new Promise<void>((resolve) => {
+      resolveWaiter = resolve;
+    });
+    this.pendingStartPromise = waiter;
+    this.resolvePendingStart = resolveWaiter;
+    const settleWaiter = (): void => {
+      if (this.pendingStartPromise === waiter) {
+        this.pendingStartPromise = null;
+        this.resolvePendingStart = null;
+      }
+      resolveWaiter();
+    };
+    return this.runStart(initialUrl, initialSettingsPromise).finally(settleWaiter);
+  }
+
+  private async runStart(
+    initialUrl: string,
+    initialSettingsPromise?: Promise<ExtensionSettings>,
+  ): Promise<PageDiagnostics> {
     const genBefore = this.applyGeneration;
     let primeTask: Promise<FastThemeCacheEntry | null> | null = null;
     if (!this.started) {
@@ -308,7 +332,7 @@ export class ContentThemeController {
     const settings = await this.loadFrameSettings(initialSettingsPromise);
     if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
     if (this.applyGeneration !== genBefore) {
-      return this.awaitPendingApply();
+      return this.awaitPendingApply(false);
     }
 
     if (primeTask && this.primedSignature === null) {
@@ -327,19 +351,20 @@ export class ContentThemeController {
         await primeTask.catch(() => null);
         if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
         if (this.applyGeneration !== genBefore) {
-          return this.awaitPendingApply();
+          return this.awaitPendingApply(false);
         }
       }
     }
 
     this.applySettings(settings);
-    return this.awaitPendingApply();
+    return this.awaitPendingApply(false);
   }
 
   public applySettings(settings: ExtensionSettings): PageDiagnostics {
     if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
     const startMs = nowMs();
     const generation = ++this.applyGeneration;
+    this.clearPendingStart();
     this.pendingApplyPromise = null;
     this.adaptiveSlot.clearReadyCallback();
 
@@ -390,6 +415,7 @@ export class ContentThemeController {
           effectiveConfig: plan.effectiveConfig,
           disabledByTopFrame: plan.disabledByTopFrame,
           hasCuratedHostMatch: plan.hasCuratedHostMatch,
+          topFrame: this.topFrame,
         })
       ) {
         this.cacheWriter.enqueue({
@@ -436,11 +462,11 @@ export class ContentThemeController {
       targetSettings = await this.loadFrameSettings(undefined, true);
       if (this.destroyed || !this.checkAliveOrDetach()) return this.getDiagnostics();
       if (this.applyGeneration !== genBefore) {
-        return this.awaitPendingApply();
+        return this.awaitPendingApply(false);
       }
     }
     this.applySettings(targetSettings);
-    return this.awaitPendingApply();
+    return this.awaitPendingApply(false);
   }
 
   public async flushPendingApply(): Promise<PageDiagnostics> {
@@ -475,7 +501,11 @@ export class ContentThemeController {
     switch (message.type) {
       case 'GET_TAB_DIAGNOSTICS':
         if (!this.topFrame) return undefined;
-        if (this.pendingApplyPromise || this.fileIcons.getBridge()?.hasPending()) {
+        if (
+          this.pendingStartPromise ||
+          this.pendingApplyPromise ||
+          this.fileIcons.getBridge()?.hasPending()
+        ) {
           return this.awaitPendingApply().then((diagnostics) => ({ ok: true as const, diagnostics }));
         }
         return { ok: true, diagnostics: this.getDiagnostics() };
@@ -500,6 +530,7 @@ export class ContentThemeController {
 
   public teardown(): void {
     this.applyGeneration++;
+    this.clearPendingStart();
     this.pendingApplyPromise = null;
     this.fileIcons.cancelRescan();
     this.curatedLoader.reset();
@@ -518,6 +549,7 @@ export class ContentThemeController {
     if (this.destroyed) return;
     this.destroyed = true;
     this.started = false;
+    this.clearPendingStart();
     this.cacheWriter.destroy();
     this.teardown();
     this.detachLocalListeners();
@@ -536,6 +568,7 @@ export class ContentThemeController {
     this.destroyed = true;
     this.started = false;
     this.applyGeneration++;
+    this.clearPendingStart();
     this.pendingApplyPromise = null;
     this.fileIcons.cancelRescan();
     this.cacheWriter.destroy();
@@ -599,12 +632,27 @@ export class ContentThemeController {
     this.injector.setDisabled(true);
   }
 
-  private async awaitPendingApply(): Promise<PageDiagnostics> {
-    const tasks: Promise<unknown>[] = [];
-    if (this.pendingApplyPromise) tasks.push(this.pendingApplyPromise);
-    const bridge = this.fileIcons.getBridge();
-    if (bridge?.hasPending()) tasks.push(bridge.flushPending());
-    if (tasks.length > 0) await Promise.all(tasks);
+  private clearPendingStart(): void {
+    const resolve = this.resolvePendingStart;
+    this.pendingStartPromise = null;
+    this.resolvePendingStart = null;
+    resolve?.();
+  }
+
+  private async awaitPendingApply(includeStart = true): Promise<PageDiagnostics> {
+    if (includeStart && this.pendingStartPromise) {
+      await this.pendingStartPromise;
+    }
+    for (let i = 0; i < 4; i++) {
+      const pending = this.pendingApplyPromise;
+      const bridge = this.fileIcons.getBridge();
+      const tasks: Promise<unknown>[] = [];
+      if (pending) tasks.push(pending);
+      if (bridge?.hasPending()) tasks.push(bridge.flushPending());
+      if (tasks.length === 0) break;
+      await Promise.all(tasks);
+      if (this.pendingApplyPromise === pending) break;
+    }
     return this.getDiagnostics();
   }
 

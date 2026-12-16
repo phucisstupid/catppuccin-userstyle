@@ -486,7 +486,7 @@ export function computePrepaintMatchPatterns(
 
   for (let i = 0; i < adapters.length; i++) {
     const adapter = adapters[i]!;
-    if (disabledSet.has(adapter.id)) {
+    if (disabledSet.has(adapter.id) || adapter.overlayOnly) {
       continue;
     }
     const scopedHosts = collectAdapterScopedHosts(adapter);

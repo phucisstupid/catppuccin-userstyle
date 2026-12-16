@@ -185,8 +185,16 @@ export function shouldWriteDisabledWarmMarker(params: {
   readonly effectiveConfig?: EffectiveSiteConfig;
   readonly disabledByTopFrame: boolean;
   readonly hasCuratedHostMatch: boolean;
+  readonly topFrame?: boolean;
 }): boolean {
   if (params.disabledByTopFrame || !params.settings.globalEnabled) {
+    return false;
+  }
+  if (
+    params.topFrame === false &&
+    params.effectiveConfig?.enabled &&
+    params.effectiveConfig.mode !== 'off'
+  ) {
     return false;
   }
   return params.hasCuratedHostMatch;
@@ -230,7 +238,7 @@ export function shouldAwaitCuratedPrime(params: {
   const matched = params.findMatchingStyleIdsFn(params.url, cfg.disabledAdapters);
   const { activeEngine } = resolveActiveEngine(
     cfg,
-    matched.styleIds.length > 0 ? matched : null,
+    matched.primaryId !== null && matched.styleIds.length > 0 ? matched : null,
     params.topFrame,
   );
   return activeEngine === 'curated';
@@ -327,7 +335,7 @@ export function resolveThemePlan(input: ThemePlanInput): ResolvedThemePlan {
       : EMPTY_STYLE_MATCH;
   const { activeEngine, adapterId } = resolveActiveEngine(
     effectiveConfig,
-    matched.styleIds.length > 0 ? matched : null,
+    matched.primaryId !== null && matched.styleIds.length > 0 ? matched : null,
     input.topFrame,
   );
 
@@ -339,7 +347,7 @@ export function resolveThemePlan(input: ThemePlanInput): ResolvedThemePlan {
       ? true
       : Boolean(input.url)
         ? input.hasCustomMatcher
-          ? input.findMatchingStyleIdsFn(input.url).styleIds.length > 0
+          ? input.findMatchingStyleIdsFn(input.url).primaryId !== null
           : hasCuratedMatchForUrl(input.url)
         : false;
 

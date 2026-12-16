@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { findMatchingStyleIdsForUrl } from '../src/adapters/matcher';
 import {
   ATTR_BG,
   ATTR_BORDER,
@@ -30,6 +31,7 @@ import {
   createNonThemeableDocumentDiagnostics,
   disarmPrepaintIfNonThemeableHtmlWrapper,
 } from '../src/content/diagnostics';
+import { shouldWriteDisabledWarmMarker } from '../src/content/engine-resolution';
 import { registerNonThemeableDocumentResponder } from '../src/content/index';
 import { CONTENT_BOOTSTRAPPED_KEY } from '../src/content/file-icons-bridge';
 import { WarmCacheWriter } from '../src/content/fast-cache';
@@ -3714,5 +3716,167 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     expect(document.documentElement.getAttribute(ROOT_ATTR_FLAVOR)).toBe('macchiato');
 
     ctrl3.destroy();
+  });
+
+  it('awaits pendingStartPromise on premature GET_TAB_DIAGNOSTICS, blocks overlayOnly primary promotion when twitch is disabled, and suppresses adaptive subframe warm tombstones (Round 28 #1/#3/#4)', async () => {
+    const mochaSettings: ExtensionSettings = { ...createDefaultSettings(), flavor: 'mocha' };
+    const latteSettings: ExtensionSettings = { ...createDefaultSettings(), flavor: 'latte' };
+    const fetchStyleCssFn = async (params: { readonly flavor: string }) => ({
+      ok: true as const,
+      css: `/* ${params.flavor} */ body { background: var(--ctp-base); }`,
+      renderMs: 0.2,
+      bytes: 48,
+    });
+
+    // --- Defect #1 P1: Premature GET_TAB_DIAGNOSTICS mid-loadFrameSettings & mid-primeTask ---
+    resetDom();
+    let releaseLoad1: ((s: ExtensionSettings) => void) | null = null;
+    const ctrlLoad = new ContentThemeController({
+      doc: document,
+      win: window,
+      url: 'https://github.com/catppuccin/userstyle',
+      hostname: 'github.com',
+      isTopFrame: true,
+      loadSettingsFn: () =>
+        new Promise<ExtensionSettings>((resolve) => {
+          releaseLoad1 = resolve;
+        }),
+      subscribeSettingsFn: () => () => {},
+      onMessageFn: () => () => {},
+      fetchStyleCssFn,
+      disableFastCache: true,
+      disableObservers: true,
+      disableOrderGuard: true,
+    });
+
+    const startLoadPromise = ctrlLoad.start();
+    await vi.waitFor(() => {
+      expect(releaseLoad1).not.toBeNull();
+    });
+
+    // Premature GET_TAB_DIAGNOSTICS arrives while start() is suspended -> MUST return a Promise awaiting start!
+    const prematureResp1 = ctrlLoad.handleMessage({ type: 'GET_TAB_DIAGNOSTICS' });
+    expect(prematureResp1).toBeInstanceOf(Promise);
+    (releaseLoad1 as ((s: ExtensionSettings) => void) | null)?.(mochaSettings);
+    const resolvedResp1 = (await prematureResp1) as {
+      ok: boolean;
+      diagnostics?: { enabled: boolean; activeEngine: string; flavor: string };
+    };
+    await startLoadPromise;
+    expect(resolvedResp1.ok).toBe(true);
+    expect(resolvedResp1.diagnostics?.enabled).toBe(true);
+    expect(resolvedResp1.diagnostics?.activeEngine).toBe('curated');
+    expect(resolvedResp1.diagnostics?.flavor).toBe('mocha');
+    ctrlLoad.destroy();
+
+    // Premature GET_TAB_DIAGNOSTICS mid-primeTask (GET_WARM_CACHE) + immediate wakeup on intervening storage.onChanged!
+    resetDom();
+    let releaseWarmRead: ((entry: null) => void) | null = null;
+    let pushSettings: ((s: ExtensionSettings) => void) | null = null;
+    const ctrlWarm = new ContentThemeController({
+      doc: document,
+      win: window,
+      url: 'https://github.com/catppuccin/userstyle',
+      hostname: 'github.com',
+      isTopFrame: true,
+      loadSettingsFn: async () => mochaSettings,
+      subscribeSettingsFn: (cb) => {
+        pushSettings = cb;
+        return () => {};
+      },
+      onMessageFn: () => () => {},
+      fetchStyleCssFn,
+      warmCacheTransport: {
+        read: () =>
+          new Promise<null>((resolve) => {
+            releaseWarmRead = resolve;
+          }),
+        write: async () => true,
+        clear: async () => {},
+      },
+      disableObservers: true,
+      disableOrderGuard: true,
+    });
+
+    const startWarmPromise = ctrlWarm.start();
+    await vi.waitFor(() => {
+      expect(releaseWarmRead).not.toBeNull();
+      expect(pushSettings).not.toBeNull();
+    });
+
+    const prematureResp2 = ctrlWarm.handleMessage({ type: 'GET_TAB_DIAGNOSTICS' });
+    expect(prematureResp2).toBeInstanceOf(Promise);
+    // Intervening storage.onChanged supersedes start() -> GET_TAB_DIAGNOSTICS MUST wake immediately with Latte!
+    (pushSettings as ((s: ExtensionSettings) => void) | null)?.(latteSettings);
+    const resolvedResp2 = (await prematureResp2) as {
+      ok: boolean;
+      diagnostics?: { enabled: boolean; activeEngine: string; flavor: string };
+    };
+    expect(resolvedResp2.ok).toBe(true);
+    expect(resolvedResp2.diagnostics?.enabled).toBe(true);
+    expect(resolvedResp2.diagnostics?.activeEngine).toBe('curated');
+    expect(resolvedResp2.diagnostics?.flavor).toBe('latte');
+
+    (releaseWarmRead as ((entry: null) => void) | null)?.(null);
+    await startWarmPromise;
+    ctrlWarm.destroy();
+
+    // --- Defect #3 P2: Disabled primary `twitch` with `seventv-twitch` (overlayOnly) still enabled ---
+    const disabledTwitchAdaptiveOn = resolveEffectiveConfig(
+      { ...createDefaultSettings(), adaptiveFallback: true, disabledAdapters: ['twitch'] },
+      'www.twitch.tv',
+      true,
+    );
+    const disabledTwitchAdaptiveOff = resolveEffectiveConfig(
+      { ...createDefaultSettings(), adaptiveFallback: false, disabledAdapters: ['twitch'] },
+      'www.twitch.tv',
+      true,
+    );
+    const matchedTwitchOverlayOnly = findMatchingStyleIdsForUrl(
+      'https://www.twitch.tv/directory',
+      ['twitch'],
+    );
+    expect(matchedTwitchOverlayOnly.primaryId).toBeNull();
+    expect(matchedTwitchOverlayOnly.styleIds).toEqual(['seventv-twitch']);
+    expect(
+      resolveActiveEngine(disabledTwitchAdaptiveOn, matchedTwitchOverlayOnly, true).activeEngine,
+    ).toBe('adaptive');
+    expect(
+      resolveActiveEngine(disabledTwitchAdaptiveOff, matchedTwitchOverlayOnly, true).activeEngine,
+    ).toBe('off');
+
+    // --- Defect #4 P2: Curated subframe in mode: 'adaptive' MUST NOT write disabled warm tombstone ---
+    const discordAdaptiveSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      siteRules: {
+        'discord.com': createDefaultSiteRule('discord.com', { enabled: true, mode: 'adaptive' }),
+      },
+    };
+    const discordEffective = resolveEffectiveConfig(discordAdaptiveSettings, 'discord.com', true);
+    expect(
+      shouldWriteDisabledWarmMarker({
+        settings: discordAdaptiveSettings,
+        effectiveConfig: discordEffective,
+        disabledByTopFrame: false,
+        hasCuratedHostMatch: true,
+        topFrame: false,
+      }),
+    ).toBe(false);
+    // Top-frame explicitly disabled site still writes disabled warm marker cleanly
+    const discordOffSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      siteRules: {
+        'discord.com': createDefaultSiteRule('discord.com', { enabled: false, mode: 'off' }),
+      },
+    };
+    expect(
+      shouldWriteDisabledWarmMarker({
+        settings: discordOffSettings,
+        effectiveConfig: resolveEffectiveConfig(discordOffSettings, 'discord.com', true),
+        disabledByTopFrame: false,
+        hasCuratedHostMatch: true,
+        topFrame: true,
+      }),
+    ).toBe(true);
   });
 });

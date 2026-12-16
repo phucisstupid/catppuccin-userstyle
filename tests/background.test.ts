@@ -4194,4 +4194,114 @@ describe('background runtime message routing', () => {
       (globalThis as Record<string, unknown>).chrome = prevChrome;
     }
   });
+
+  it('rejects curated subframe enabled:false warm-cache tombstone when origin allows adaptive mode, preserving top-frame adaptive warm cache (Round 28 #4)', async () => {
+    const extId = 'r28-subframe-tombstone-ext';
+    const discordAdaptiveSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      siteRules: {
+        'discord.com': createDefaultSiteRule('discord.com', { enabled: true, mode: 'adaptive' }),
+      },
+    };
+    const sessionStore = new Map<string, unknown>();
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: extId, lastError: undefined },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: discordAdaptiveSettings }),
+          set: async () => {},
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+    };
+
+    try {
+      const bg = createBackgroundState();
+      const topDiscordSender: BrowserMessageSender = {
+        id: extId,
+        frameId: 0,
+        url: 'https://discord.com/channels/@me',
+        tab: { id: 1, url: 'https://discord.com/channels/@me' },
+      };
+      const adaptiveEntry = {
+        v: 2 as const,
+        extVersion: '1.2.0',
+        hostname: 'discord.com',
+        enabled: true,
+        flavor: 'mocha' as const,
+        accent: 'mauve' as const,
+        oledCrust: false,
+        isDark: true,
+        baseBg: '#1e1e2e',
+        engine: 'adaptive' as const,
+        styleIds: [],
+        urlBucket: 'default',
+        customCssHash: '',
+        css: 'html[data-ctp-engine="adaptive"]{background:#1e1e2e}',
+        savedAt: Date.now(),
+      };
+
+      // 1. Top-frame discord.com stores its Adaptive warm cache entry in bucket 'default'
+      expect(
+        await handleSetWarmCache(bg, { urlBucket: 'default', entry: adaptiveEntry }, topDiscordSender),
+      ).toEqual({ ok: true, stored: true });
+
+      // 2. Embedded discord.com/widget subframe attempts to write an enabled:false tombstone -> MUST be rejected (stored: false)!
+      const widgetSubframeSender: BrowserMessageSender = {
+        id: extId,
+        frameId: 1,
+        url: 'https://discord.com/widget?id=12345',
+        tab: { id: 2, url: 'https://community.example/home' },
+      };
+      const tombstoneRes = await handleSetWarmCache(
+        bg,
+        {
+          urlBucket: 'default',
+          entry: {
+            ...adaptiveEntry,
+            enabled: false,
+            engine: 'off',
+            css: '',
+          },
+        },
+        widgetSubframeSender,
+      );
+      expect(tombstoneRes).toEqual({ ok: true, stored: false });
+
+      // 3. Top-frame discord.com adaptive warm-cache entry MUST remain intact!
+      const readBack = await handleGetWarmCache(
+        bg,
+        { urlBucket: 'default', expectedExtVersion: '1.2.0' },
+        topDiscordSender,
+      );
+      expect(readBack.ok && 'entry' in readBack && readBack.entry?.enabled).toBe(true);
+      expect(readBack.ok && 'entry' in readBack && readBack.entry?.engine).toBe('adaptive');
+      expect(readBack.ok && 'entry' in readBack && readBack.entry?.css).toBe(adaptiveEntry.css);
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+    }
+  });
 });

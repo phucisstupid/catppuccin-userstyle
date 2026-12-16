@@ -86,6 +86,7 @@ interface MockChromeConfig {
   reapplyDelayMs?: number;
   hasHostPermissions?: boolean;
   grantHostPermissionsResult?: boolean;
+  simulateFirefox?: boolean;
   commandShortcut?: string | null;
   fileIconsPackResponses?: ReadonlyArray<
     { ok: true; pack: FileIconsPack } | { ok: false; error: string }
@@ -175,6 +176,9 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
       getURL: (rel: string) => `chrome-extension://catppuccin-ui-test-ext/${rel}`,
       openOptionsPage: openOptionsPageSpy,
       getManifest: () => ({ version: '1.2.0' }),
+      ...(cfg.simulateFirefox
+        ? { getBrowserInfo: vi.fn(async () => ({ name: 'Firefox' })) }
+        : {}),
       sendMessage: vi.fn(async (msg: Record<string, unknown>) => {
         sentMessages.push(msg);
         switch (msg.type) {
@@ -455,7 +459,13 @@ function installMockChrome(cfg: MockChromeConfig = {}): MockChromeHandle {
     },
   };
 
-  (globalThis as unknown as { chrome?: unknown }).chrome = mockChrome;
+  const g = globalThis as unknown as { chrome?: unknown; browser?: unknown };
+  g.chrome = mockChrome;
+  if (cfg.simulateFirefox) {
+    g.browser = mockChrome;
+  } else {
+    delete g.browser;
+  }
   return handle;
 }
 
@@ -484,6 +494,7 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
     while (docCleanups.length > 0) docCleanups.pop()?.();
     while (winCleanups.length > 0) winCleanups.pop()?.();
     delete (globalThis as unknown as { chrome?: unknown }).chrome;
+    delete (globalThis as unknown as { browser?: unknown }).browser;
     document.body.innerHTML = '';
     document.head.innerHTML = '';
     window.location.hash = '';
@@ -2193,6 +2204,7 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       const mountPopupCase = async (opts: {
         url: string;
         hasHostPermissions: boolean;
+        simulateFirefox?: boolean;
       }): Promise<string> => {
         vi.resetModules();
         while (docCleanups.length > 0) docCleanups.pop()?.();
@@ -2203,6 +2215,7 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
           activeTab: { id: 1, url: opts.url },
           diagnostics: null,
           hasHostPermissions: opts.hasHostPermissions,
+          ...(opts.simulateFirefox ? { simulateFirefox: true } : {}),
         });
         await import('../src/ui/popup/popup');
         document.dispatchEvent(new Event('DOMContentLoaded'));
@@ -2218,7 +2231,7 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       expect(ungrantedStatus).toBe('Site access needed');
       expect(ungrantedStatus).not.toContain('Auto-theme');
 
-      // 2. Browser-restricted extension stores -> "Not active on this page"
+      // 2. Browser-restricted extension stores (browser-scoped!) -> "Not active on this page"
       expect(
         await mountPopupCase({
           url: 'https://chromewebstore.google.com/detail/catppuccin',
@@ -2229,6 +2242,7 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
         await mountPopupCase({
           url: 'https://addons.mozilla.org/en-US/firefox/',
           hasHostPermissions: true,
+          simulateFirefox: true,
         }),
       ).toBe('Not active on this page');
 
@@ -2406,10 +2420,16 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       expect(reapplyStatus2.textContent).toBe('Reapply failed');
       expect(siteStatus2.textContent).toBe('Reload tab to activate');
 
-      // 3. Restricted browser store hosts (Chrome Web Store & AMO) -> disabled + exact tooltip + 0 REAPPLY_THEME IPC
-      for (const restrictedUrl of [
-        'https://chromewebstore.google.com/detail/catppuccin/abc',
-        'https://addons.mozilla.org/en-US/firefox/addon/catppuccin/',
+      // 3. Restricted browser store hosts (Chrome on CWS, Firefox on AMO) -> disabled + exact tooltip + 0 REAPPLY_THEME IPC
+      for (const storeCase of [
+        {
+          url: 'https://chromewebstore.google.com/detail/catppuccin/abc',
+          simulateFirefox: false,
+        },
+        {
+          url: 'https://addons.mozilla.org/en-US/firefox/addon/catppuccin/',
+          simulateFirefox: true,
+        },
       ]) {
         vi.resetModules();
         while (docCleanups.length > 0) docCleanups.pop()?.();
@@ -2417,7 +2437,8 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
         mountHtmlDocument(POPUP_HTML);
         const restrictedMock = installMockChrome({
           settings: createDefaultSettings(),
-          activeTab: { id: 13, url: restrictedUrl },
+          activeTab: { id: 13, url: storeCase.url },
+          simulateFirefox: storeCase.simulateFirefox,
         });
         await import('../src/ui/popup/popup');
         document.dispatchEvent(new Event('DOMContentLoaded'));
@@ -2821,6 +2842,98 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       expect(siteStatus.textContent).toBe('Not themeable');
       expect(modeRow.hidden).toBe(true);
       expect(reapplyBtn.disabled).toBe(true);
+    });
+
+    it('scopes restricted web store hosts per browser and keeps #reapply-btn enabled on actively themed cross-browser store tabs (Round 28 #2)', async () => {
+      const amoThemedDiag: PageDiagnostics = {
+        hostname: 'addons.mozilla.org',
+        enabled: true,
+        activeEngine: 'adaptive',
+        adapterId: null,
+        adapterName: null,
+        flavor: 'mocha',
+        accent: 'mauve',
+        injectionMs: 1.0,
+        styleBytes: 1800,
+        adaptiveNodesStyled: 14,
+      };
+      const cwsThemedDiag: PageDiagnostics = {
+        ...amoThemedDiag,
+        hostname: 'chromewebstore.google.com',
+      };
+
+      // (a) Chrome visiting actively themed addons.mozilla.org -> #reapply-btn stays ENABLED (never false policy tooltip!)
+      mountHtmlDocument(POPUP_HTML);
+      installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 51, url: 'https://addons.mozilla.org/en-US/firefox/' },
+        diagnostics: amoThemedDiag,
+        simulateFirefox: false,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+      const btnA = document.getElementById('reapply-btn') as HTMLButtonElement;
+      expect(btnA.disabled).toBe(false);
+      expect(btnA.title).toBe('Reapply theme to current tab');
+
+      // (b) Chrome visiting uninjected addons.mozilla.org (diagnostics === null) -> 'Reload tab to activate' + enabled!
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(POPUP_HTML);
+      installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 52, url: 'https://addons.mozilla.org/en-US/firefox/' },
+        diagnostics: null,
+        simulateFirefox: false,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+      expect(document.getElementById('site-status-text')!.textContent).toBe(
+        'Reload tab to activate',
+      );
+      expect((document.getElementById('reapply-btn') as HTMLButtonElement).disabled).toBe(false);
+
+      // (c) Firefox visiting actively themed chromewebstore.google.com -> #reapply-btn stays ENABLED!
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(POPUP_HTML);
+      installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 53, url: 'https://chromewebstore.google.com/detail/catppuccin/abc' },
+        diagnostics: cwsThemedDiag,
+        simulateFirefox: true,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+      const btnC = document.getElementById('reapply-btn') as HTMLButtonElement;
+      expect(btnC.disabled).toBe(false);
+      expect(btnC.title).toBe('Reapply theme to current tab');
+
+      // (d) Firefox visiting uninjected addons.mozilla.org -> 'Not active on this page' + disabled!
+      vi.resetModules();
+      while (docCleanups.length > 0) docCleanups.pop()?.();
+      while (winCleanups.length > 0) winCleanups.pop()?.();
+      mountHtmlDocument(POPUP_HTML);
+      installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 54, url: 'https://addons.mozilla.org/en-US/firefox/' },
+        diagnostics: null,
+        simulateFirefox: true,
+      });
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+      expect(document.getElementById('site-status-text')!.textContent).toBe(
+        'Not active on this page',
+      );
+      const btnD = document.getElementById('reapply-btn') as HTMLButtonElement;
+      expect(btnD.disabled).toBe(true);
+      expect(btnD.title).toBe('Browser policy prevents theming this page');
     });
   });
 });

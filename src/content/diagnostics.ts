@@ -70,8 +70,8 @@ export function resolveActiveEngine(
 
   if (matched !== null) {
     if ('styleIds' in matched) {
-      hasCuratedMatch = matched.styleIds.length > 0;
-      resolvedPrimaryId = matched.primaryId ?? matched.styleIds[0] ?? null;
+      hasCuratedMatch = matched.primaryId !== null && matched.styleIds.length > 0;
+      resolvedPrimaryId = hasCuratedMatch ? matched.primaryId : null;
     } else {
       hasCuratedMatch = true;
       resolvedPrimaryId = matched.id;

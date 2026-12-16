@@ -236,12 +236,14 @@ function doesEntryMatchResolvedConfig(
       }
     }
   } else {
-    // An enabled top-frame page with adaptive allowed can never resolve to `'off'`.
-    const adaptiveAllowed =
-      isTopFrame &&
-      (config.mode === 'adaptive' ||
-        (config.mode === 'auto' && config.adaptiveFallback));
-    if (adaptiveAllowed) {
+    // Reject `!entry.enabled` tombstones whenever the origin's resolved config
+    // allows adaptive theming — regardless of `isTopFrame`, so a curated subframe
+    // (which never runs Adaptive) cannot overwrite the top-frame origin's
+    // adaptive warm-cache bucket (e.g. `discord.com/widget` clobbering `discord.com`).
+    const adaptiveAllowedForOrigin =
+      config.mode === 'adaptive' ||
+      (config.mode === 'auto' && config.adaptiveFallback);
+    if (adaptiveAllowedForOrigin) {
       return false;
     }
   }
