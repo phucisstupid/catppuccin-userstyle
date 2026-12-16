@@ -20,6 +20,7 @@ import {
   isThemeableBrowserDocument,
 } from '../src/content/diagnostics';
 import {
+  WarmCacheWriter,
   buildFastCacheSignature,
   clearFastThemeCache,
   computeAdaptiveCacheFlags,
@@ -2135,6 +2136,121 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
         isThemeableBrowserDocument(fakeDoc, httpsLoc),
         `isThemeableBrowserDocument(${label})`,
       ).toBe(true);
+    }
+  });
+
+  it('defers WarmCacheWriter.lastWrittenKey until SET_WARM_CACHE confirms stored:true, retrying on stored:false/rejections for active & disabled writes and blocking cancelled stale writes (Round 31 #3)', async () => {
+    const deferredWrites: Array<{
+      resolve: (stored: boolean) => void;
+      reject: (err: Error) => void;
+    }> = [];
+    const transport: WarmCacheTransport = {
+      read: async () => null,
+      write: () =>
+        new Promise<boolean>((resolve, reject) => {
+          deferredWrites.push({ resolve, reject });
+        }),
+      clear: async () => {},
+    };
+
+    const writer = new WarmCacheWriter({
+      doc: document,
+      win: window,
+      getTarget: () => transport,
+      disabled: false,
+    });
+
+    const url = 'https://retry-warm.example/page';
+    const config = resolveEffectiveConfig(createDefaultSettings(), 'retry-warm.example', true);
+    const activeParams = {
+      url,
+      hostname: 'retry-warm.example',
+      enabled: true,
+      config,
+      engine: 'adaptive' as const,
+      styleIds: [] as readonly string[],
+      urlBucket: 'default',
+      customCssHash: '',
+      css: 'html{background:#1e1e2e}',
+    };
+    const disabledParams = {
+      ...activeParams,
+      enabled: false,
+      engine: 'off' as const,
+      css: '',
+    };
+
+    try {
+      // 1. Active CSS write: dedupes while in flight, retries after stored:false and after rejection,
+      //    then dedupes once stored:true resolves!
+      writer.enqueue(activeParams);
+      const p1 = writer.flush();
+      expect(deferredWrites).toHaveLength(1);
+
+      // Duplicate enqueue while in flight is deduped via inFlightKey
+      writer.enqueue(activeParams);
+      expect(deferredWrites).toHaveLength(1);
+
+      deferredWrites[0]!.resolve(false);
+      expect(await p1).toBe(false);
+
+      // stored:false MUST NOT commit lastWrittenKey -> subsequent enqueue retries cleanly
+      writer.enqueue(activeParams);
+      const p2 = writer.flush();
+      expect(deferredWrites).toHaveLength(2);
+
+      deferredWrites[1]!.reject(new Error('Simulated SW wakeup failure'));
+      expect(await p2).toBe(false);
+
+      // Rejection MUST NOT commit lastWrittenKey -> subsequent enqueue retries cleanly
+      writer.enqueue(activeParams);
+      const p3 = writer.flush();
+      expect(deferredWrites).toHaveLength(3);
+
+      deferredWrites[2]!.resolve(true);
+      expect(await p3).toBe(true);
+
+      // Now committed -> identical enqueue is cleanly deduplicated
+      writer.enqueue(activeParams);
+      expect(await writer.flush()).toBe(false);
+      expect(deferredWrites).toHaveLength(3);
+
+      // 2. Disabled/empty immediate write: dedupes while in flight, retries after stored:false,
+      //    then dedupes once stored:true resolves!
+      writer.enqueue(disabledParams);
+      expect(deferredWrites).toHaveLength(4);
+      writer.enqueue(disabledParams);
+      expect(deferredWrites).toHaveLength(4);
+
+      deferredWrites[3]!.resolve(false);
+      await writer.flush();
+
+      writer.enqueue(disabledParams);
+      expect(deferredWrites).toHaveLength(5);
+      deferredWrites[4]!.resolve(true);
+      await writer.flush();
+
+      writer.enqueue(disabledParams);
+      expect(deferredWrites).toHaveLength(5);
+
+      // 3. Stale write cancelled mid-flight MUST NOT commit lastWrittenKey even if it resolves stored:true!
+      writer.cancel();
+      writer.enqueue(activeParams);
+      const staleP = writer.flush();
+      expect(deferredWrites).toHaveLength(6);
+
+      writer.cancel();
+      deferredWrites[5]!.resolve(true);
+      expect(await staleP).toBe(true);
+
+      // Because cancel() bumped writeSeq, lastWrittenKey stayed empty -> next enqueue dispatches cleanly!
+      writer.enqueue(activeParams);
+      const freshP = writer.flush();
+      expect(deferredWrites).toHaveLength(7);
+      deferredWrites[6]!.resolve(true);
+      expect(await freshP).toBe(true);
+    } finally {
+      writer.destroy();
     }
   });
 });

@@ -596,6 +596,8 @@ export class WarmCacheWriter {
 
   private destroyed = false;
   private lastWrittenKey = '';
+  private inFlightKey = '';
+  private writeSeq = 0;
   private pending: {
     readonly url: string;
     readonly entry: FastThemeCacheEntry;
@@ -641,7 +643,8 @@ export class WarmCacheWriter {
     });
     const cacheKey = `${params.hostname}|${sig}|${hashCustomCss(params.css)}`;
     if (
-      (cacheKey === this.lastWrittenKey && this.pending === null) ||
+      ((cacheKey === this.lastWrittenKey || cacheKey === this.inFlightKey) &&
+        this.pending === null) ||
       this.pending?.cacheKey === cacheKey
     ) {
       return;
@@ -669,12 +672,7 @@ export class WarmCacheWriter {
 
     if (!params.enabled || params.css.length === 0) {
       this.cancel();
-      this.lastWrittenKey = cacheKey;
-      this.inFlightPromise = writeFastThemeCache(
-        params.url,
-        entry,
-        this.getTarget(),
-      ).catch(() => false);
+      void this.dispatchWrite(params.url, entry, cacheKey);
       return;
     }
 
@@ -693,19 +691,41 @@ export class WarmCacheWriter {
     if (this.disabled || this.destroyed) {
       return false;
     }
-    this.lastWrittenKey = pending.cacheKey;
-    const task = writeFastThemeCache(
-      pending.url,
-      pending.entry,
-      this.getTarget(),
-    ).catch(() => false);
-    this.inFlightPromise = task;
-    return task;
+    return this.dispatchWrite(pending.url, pending.entry, pending.cacheKey);
   }
 
   public cancel(): void {
     this.cancelTimer();
     this.pending = null;
+    this.writeSeq++;
+    this.inFlightKey = '';
+    this.lastWrittenKey = '';
+    this.inFlightPromise = null;
+  }
+
+  private dispatchWrite(
+    url: string,
+    entry: FastThemeCacheEntry,
+    cacheKey: string,
+  ): Promise<boolean> {
+    const seq = ++this.writeSeq;
+    this.inFlightKey = cacheKey;
+    const task = writeFastThemeCache(url, entry, this.getTarget())
+      .catch(() => false)
+      .then((stored) => {
+        if (stored && !this.destroyed && this.writeSeq === seq) {
+          this.lastWrittenKey = cacheKey;
+        }
+        return stored;
+      })
+      .finally(() => {
+        if (this.writeSeq === seq) {
+          this.inFlightKey = '';
+          this.inFlightPromise = null;
+        }
+      });
+    this.inFlightPromise = task;
+    return task;
   }
 
   public destroy(): void {

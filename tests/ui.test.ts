@@ -3145,5 +3145,96 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
         }
       }
     });
+
+    it('uses muted text color instead of .site-group opacity when globally paused, preserving >= 4.5:1 WCAG 2.1 AA contrast across all 4 flavors (Round 31 #1)', () => {
+      // Never dim `.site-group` via `opacity` when globally paused (drops hostname/status below AA & double-dims switches)
+      expect(POPUP_CSS).not.toMatch(/\.pop-body\.is-global-disabled[^{]*\.site-group\b/);
+      expect(POPUP_CSS).toMatch(
+        /\.pop-body\.is-global-disabled\s+\.site-hostname\s*\{\s*color:\s*var\(--ui-text-muted\);/,
+      );
+
+      for (const flavorId of FLAVOR_IDS) {
+        const p = PALETTES[flavorId];
+        const cardBg: readonly [number, number, number] = p.dark
+          ? [
+              Math.round(p.colors.surface0.rgb[0] * 0.38 + p.colors.base.rgb[0] * 0.62),
+              Math.round(p.colors.surface0.rgb[1] * 0.38 + p.colors.base.rgb[1] * 0.62),
+              Math.round(p.colors.surface0.rgb[2] * 0.38 + p.colors.base.rgb[2] * 0.62),
+            ]
+          : [
+              Math.round(255 * 0.66 + p.colors.base.rgb[0] * 0.34),
+              Math.round(255 * 0.66 + p.colors.base.rgb[1] * 0.34),
+              Math.round(255 * 0.66 + p.colors.base.rgb[2] * 0.34),
+            ];
+        expect(
+          contrastRatio(p.colors.subtext1.rgb, cardBg),
+          `${flavorId} paused .site-hostname / .site-status-text (--ui-text-muted) on card`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    it('keeps website rule editor open with unsaved edits intact on failed UPSERT_SITE_RULE, blocks duplicate submits while in flight, and closes + focuses Edit button on retry success (Round 31 #2)', async () => {
+      mountHtmlDocument(OPTIONS_HTML);
+      const mock = installMockChrome({
+        settings: createDefaultSettings(),
+        manualUpdateQueue: true,
+      });
+
+      await import('../src/ui/options/options');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      document.getElementById('tab-websites')!.click();
+      document.getElementById('add-rule-btn')!.click();
+      await flushUi();
+
+      const ruleForm = document.getElementById('rule-editor-form') as HTMLFormElement;
+      const hostInput = document.getElementById('rule-hostname') as HTMLInputElement;
+      const cssInput = document.getElementById('rule-custom-css') as HTMLTextAreaElement;
+      const saveBtn = document.getElementById('rule-save-btn') as HTMLButtonElement;
+
+      expect(ruleForm.hidden).toBe(false);
+      hostInput.value = 'retry.example';
+      cssInput.value = 'main { border-radius: 0; }';
+
+      // 1. Submit -> #rule-save-btn disables immediately, form stays open, duplicate submits are ignored
+      ruleForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await flushUi();
+      expect(saveBtn.disabled).toBe(true);
+      expect(ruleForm.hidden).toBe(false);
+      expect(mock.pendingUpdates).toHaveLength(1);
+
+      ruleForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await flushUi();
+      expect(mock.pendingUpdates).toHaveLength(1);
+
+      // 2. Fail UPSERT_SITE_RULE -> form MUST stay open with unsaved edits intact and save button re-enabled!
+      mock.pendingUpdates[0]!.fail('Settings exceed 512 KB storage limit');
+      await flushUi();
+      expect(ruleForm.hidden).toBe(false);
+      expect(hostInput.value).toBe('retry.example');
+      expect(cssInput.value).toBe('main { border-radius: 0; }');
+      expect(saveBtn.disabled).toBe(false);
+      expect(mock.getCurrentSettings().siteRules['retry.example']).toBeUndefined();
+
+      // 3. Retry submit -> succeeds -> editor closes cleanly and focuses the saved rule's Edit button!
+      ruleForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await flushUi();
+      expect(saveBtn.disabled).toBe(true);
+      expect(mock.pendingUpdates).toHaveLength(2);
+
+      mock.pendingUpdates[1]!.resolve();
+      await flushUi();
+      expect(ruleForm.hidden).toBe(true);
+      expect(saveBtn.disabled).toBe(false);
+      const editBtn = document.querySelector<HTMLButtonElement>(
+        '#rules-list button[data-rule-host="retry.example"][data-rule-control="edit"]',
+      );
+      expect(editBtn).not.toBeNull();
+      expect(document.activeElement).toBe(editBtn);
+      expect(mock.getCurrentSettings().siteRules['retry.example']?.customCss).toBe(
+        'main { border-radius: 0; }',
+      );
+    });
   });
 });

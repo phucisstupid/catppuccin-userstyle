@@ -99,6 +99,7 @@ export function createWebsitesView(store: OptionsStore): WebsitesViewHandle {
   const ruleEditorForm = byId<HTMLFormElement>('rule-editor-form');
   const ruleEditorHeading = byId<HTMLSpanElement>('rule-editor-heading');
   const ruleCancelBtn = byId<HTMLButtonElement>('rule-cancel-btn');
+  const ruleSaveBtn = byId<HTMLButtonElement>('rule-save-btn');
   const ruleHostnameInput = byId<HTMLInputElement>('rule-hostname');
   const ruleHostnameError = byId<HTMLSpanElement>('rule-hostname-error');
   const ruleModeSelect = byId<HTMLSelectElement>('rule-mode');
@@ -130,6 +131,8 @@ export function createWebsitesView(store: OptionsStore): WebsitesViewHandle {
   let lastSelectDisabledCount = -1;
   let lastVisibleWebsiteRow: HTMLDivElement | null = null;
   let lastRuleMode: EngineMode = 'auto';
+  let ruleSaveInFlight = false;
+  let ruleEditorSession = 0;
 
   function ensureWebsiteRowsMounted(): void {
     if (mountedAdaptersRef === state.adapters) {
@@ -379,6 +382,7 @@ export function createWebsitesView(store: OptionsStore): WebsitesViewHandle {
   }
 
   function openRuleEditor(existingRule?: SiteRule): void {
+    ruleEditorSession++;
     clearRuleHostnameError();
     clearRuleCssError();
 
@@ -418,6 +422,7 @@ export function createWebsitesView(store: OptionsStore): WebsitesViewHandle {
   }
 
   function closeRuleEditor(restoreFocus = false): void {
+    ruleEditorSession++;
     state.editingRuleHost = null;
     ruleEditorForm.hidden = true;
     addRuleBtn.setAttribute('aria-expanded', 'false');
@@ -675,6 +680,9 @@ export function createWebsitesView(store: OptionsStore): WebsitesViewHandle {
 
   ruleEditorForm.addEventListener('submit', (e) => {
     e.preventDefault();
+    if (ruleSaveInFlight) {
+      return;
+    }
     clearRuleHostnameError();
     clearRuleCssError();
 
@@ -727,16 +735,31 @@ export function createWebsitesView(store: OptionsStore): WebsitesViewHandle {
         ? state.editingRuleHost
         : undefined;
 
-    closeRuleEditor(true);
-    const commitPromise = store.commitUpsertSiteRule(
-      normalizedHost,
-      rule,
-      previousHost,
-    );
-    renderedRuleControls.get(normalizedHost)?.edit.focus();
+    ruleSaveInFlight = true;
+    ruleSaveBtn.disabled = true;
+    const session = ruleEditorSession;
     void (async () => {
-      if (await commitPromise) {
-        store.showToast(`Saved rule for ${normalizedHost}`, 'success');
+      try {
+        const saved = await store.commitUpsertSiteRule(
+          normalizedHost,
+          rule,
+          previousHost,
+        );
+        if (saved) {
+          if (session === ruleEditorSession && !ruleEditorForm.hidden) {
+            closeRuleEditor(false);
+            const editBtn = renderedRuleControls.get(normalizedHost)?.edit;
+            if (editBtn) {
+              editBtn.focus();
+            } else {
+              addRuleBtn.focus();
+            }
+          }
+          store.showToast(`Saved rule for ${normalizedHost}`, 'success');
+        }
+      } finally {
+        ruleSaveInFlight = false;
+        ruleSaveBtn.disabled = false;
       }
     })();
   });

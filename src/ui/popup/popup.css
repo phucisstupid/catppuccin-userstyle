@@ -127,11 +127,10 @@ body {
   flex-direction: column;
   gap: 12px;
   padding: 12px;
-  transition: opacity var(--ui-transition-fast);
 }
 
-.pop-body.is-global-disabled .site-group {
-  opacity: 0.62;
+.pop-body.is-global-disabled .site-hostname {
+  color: var(--ui-text-muted);
 }
 
 .perm-banner {
