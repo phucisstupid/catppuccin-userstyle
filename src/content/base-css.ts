@@ -24,7 +24,7 @@ export interface BaseCssOptions {
 /**
  * Strictly theme-only scrollbar colors (zero layout geometry changes!):
  * - `:where(:root){scrollbar-color:...}` themes the root viewport scrollbar
- *   in both Chrome 121+ and Firefox 121+ without altering layout width.
+ *   in both Chrome 121+ and Firefox 140+ without altering layout width.
  * - Under `@supports selector(::-webkit-scrollbar)` (Chromium/Safari),
  *   `:where(body){scrollbar-color:auto;}` resets inherited `scrollbar-color`
  *   on descendants so nested carousels/rails hiding scrollbars via

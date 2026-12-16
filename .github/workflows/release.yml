@@ -97,8 +97,8 @@ jobs:
       - name: Build & package Chrome (.zip) and Firefox (.xpi) MV3 bundles
         run: npm run package
 
-      - name: Run full Vitest suite
-        run: npm test
+      - name: Run full Vitest suite with coverage thresholds
+        run: npm run test:coverage
 
       - name: Setup Chrome for Testing
         id: setup-chrome
@@ -165,6 +165,8 @@ jobs:
           CHECKSUMS="$(cat dist/SHA256SUMS.txt)"
           CHROME_SIZE="$(node -p "(require('node:fs').statSync('dist/catppuccin-chrome.zip').size / (1024 * 1024)).toFixed(2) + ' MiB'")"
           FIREFOX_SIZE="$(node -p "(require('node:fs').statSync('dist/catppuccin-firefox.xpi').size / (1024 * 1024)).toFixed(2) + ' MiB'")"
+          CHROME_MIN="$(node -p "require('./manifests/chrome.json').minimum_chrome_version")"
+          FIREFOX_MIN="$(node -p "require('./manifests/firefox.json').browser_specific_settings.gecko.strict_min_version.replace(/\\.0$/, '')")"
           PREV_TAG="$(git describe --tags --abbrev=0 "${RELEASE_TAG}^" 2>/dev/null || true)"
           if [ -n "$PREV_TAG" ]; then
             CHANGELOG="$(git log "${PREV_TAG}..${RELEASE_TAG}" --no-merges --pretty=format:'- %s (%h)')"
@@ -180,7 +182,7 @@ jobs:
             cat <<EOF
           ## Catppuccin Web Theme ${RELEASE_TAG}
 
-          Fast, zero-flash **Catppuccin** theming extension for **Chrome (112+)** and **Firefox (121+)** (Manifest V3).
+          Fast, zero-flash **Catppuccin** theming extension for **Chrome (${CHROME_MIN}+)** and **Firefox (${FIREFOX_MIN}+ ESR)** (Manifest V3).
 
           ### Changes
           ${CHANGELOG}
@@ -192,9 +194,9 @@ jobs:
             cat <<EOF
 
           ### Downloads & Installation
-          - **Chrome / Brave / Edge / Arc / Vivaldi (Chrome 112+)**: Download \`catppuccin-chrome.zip\` (${CHROME_SIZE}), extract it, open \`chrome://extensions\`, enable **Developer mode**, and click **Load unpacked** on the extracted folder.
-          - **Firefox (Firefox 121+)**: Download \`catppuccin-firefox.xpi\` (${FIREFOX_SIZE}) (for temporary testing: open \`about:debugging#/runtime/this-firefox\`, click **Load Temporary Add-on…**, and select \`catppuccin-firefox.xpi\` or extracted \`manifest.json\`).
-          - **Source Archive (AMO Review / Offline Reproducible Build)**: Download \`catppuccin-source.zip\` and run \`npm ci && npm run build:all && npm run package\` (Node.js 20+, zero external CLI dependencies).
+          - **Chrome / Brave / Edge / Arc / Vivaldi (Chrome ${CHROME_MIN}+)**: Download \`catppuccin-chrome.zip\` (${CHROME_SIZE}), extract it, open \`chrome://extensions\`, enable **Developer mode**, and click **Load unpacked** on the extracted folder.
+          - **Firefox (Firefox ${FIREFOX_MIN}+ ESR)**: Download \`catppuccin-firefox.xpi\` (${FIREFOX_SIZE}) (for temporary testing: open \`about:debugging#/runtime/this-firefox\`, click **Load Temporary Add-on…**, and select \`catppuccin-firefox.xpi\` or extracted \`manifest.json\`).
+          - **Source Archive (AMO Review / Offline Reproducible Build)**: Download \`catppuccin-source.zip\` and run \`npm ci && npm run build:all && npm run package\` (Node.js 22+, zero external CLI dependencies).
 
           ### SHA-256 Checksums
           \`\`\`text

@@ -24,7 +24,11 @@ import {
   handleRemoveCssFallback,
 } from '../src/background/csp-fallback';
 import { handleRuntimeMessageInState } from '../src/background/message-router';
-import { syncSettingsSideEffects } from '../src/background/script-sync';
+import {
+  SYNC_KEYS_SESSION_KEY,
+  clearPersistedSyncKeys,
+  syncSettingsSideEffects,
+} from '../src/background/script-sync';
 import { resetStyleCaches } from '../src/background/state';
 import { handleGetStyleCss } from '../src/background/style-cache';
 import {
@@ -2793,6 +2797,253 @@ describe('background runtime message routing', () => {
       } else {
         (globalThis as Record<string, unknown>).browser = prevBrowser;
       }
+    }
+  });
+
+  it('supports ENSURE_ADAPTIVE_RUNTIME { fallback: true }, Chrome documentIds CSP targeting with navigated-doc propagation, and SYNC_KEYS_SESSION_KEY persistence across SW restarts (Round 13)', async () => {
+    const extId = 'r13-ext-id';
+    let storedSettings: ExtensionSettings = createDefaultSettings();
+    const sessionStore = new Map<string, unknown>();
+    const executeScriptCalls: Array<Record<string, unknown>> = [];
+    const insertTargets: Array<Record<string, unknown>> = [];
+    const removeTargets: Array<Record<string, unknown>> = [];
+    const registeredScripts: Array<Record<string, unknown>> = [];
+    let registerCalls = 0;
+    let updateCalls = 0;
+    let setTitleCalls = 0;
+    let insertBehavior: 'ok' | 'unsupported-doc-ids' | 'navigated-away' = 'ok';
+
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    resetSettingsCache();
+
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: {
+        id: extId,
+        lastError: undefined,
+        getURL: (p: string) => `chrome-extension://${extId}/${p}`,
+      },
+      storage: {
+        local: {
+          get: async () => ({ [STORAGE_KEY]: storedSettings }),
+          set: async (items: Record<string, unknown>) => {
+            if (STORAGE_KEY in items) {
+              storedSettings = items[STORAGE_KEY] as ExtensionSettings;
+            }
+          },
+        },
+        session: {
+          get: async (keys?: string | string[] | null) => {
+            const out: Record<string, unknown> = {};
+            if (!keys) {
+              for (const [k, v] of sessionStore) out[k] = v;
+            } else {
+              for (const k of Array.isArray(keys) ? keys : [keys]) {
+                if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+              }
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) sessionStore.delete(k);
+          },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://github.com/catppuccin/userstyle' }],
+      },
+      action: {
+        setTitle: async () => {
+          setTitleCalls++;
+        },
+        setBadgeText: async () => {},
+      },
+      scripting: {
+        getRegisteredContentScripts: async () => [...registeredScripts],
+        registerContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          registerCalls++;
+          for (const s of scripts) {
+            const idx = registeredScripts.findIndex((r) => r.id === s.id);
+            if (idx >= 0) registeredScripts[idx] = s;
+            else registeredScripts.push(s);
+          }
+        },
+        updateContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          updateCalls++;
+          for (const s of scripts) {
+            const idx = registeredScripts.findIndex((r) => r.id === s.id);
+            if (idx >= 0) registeredScripts[idx] = s;
+            else registeredScripts.push(s);
+          }
+        },
+        unregisterContentScripts: async (filter?: { ids?: string[] }) => {
+          const ids = new Set(filter?.ids ?? []);
+          for (let i = registeredScripts.length - 1; i >= 0; i--) {
+            if (ids.has(String(registeredScripts[i]?.id))) {
+              registeredScripts.splice(i, 1);
+            }
+          }
+        },
+        executeScript: async (details: Record<string, unknown>) => {
+          executeScriptCalls.push(details);
+          return [];
+        },
+        insertCSS: async (inj: ScriptingCssInjection) => {
+          insertTargets.push(inj.target as unknown as Record<string, unknown>);
+          if (insertBehavior === 'unsupported-doc-ids' && inj.target.documentIds) {
+            throw new TypeError('Unexpected property "documentIds" in target');
+          }
+          if (insertBehavior === 'navigated-away' && inj.target.documentIds) {
+            throw new Error('No document with id doc-stale');
+          }
+        },
+        removeCSS: async (inj: ScriptingCssInjection) => {
+          removeTargets.push(inj.target as unknown as Record<string, unknown>);
+        },
+      },
+    };
+
+    try {
+      // 1. ENSURE_ADAPTIVE_RUNTIME { fallback: true } on curated host (#369 P1 #2)
+      const bg = createBackgroundState();
+      const ghSender: BrowserMessageSender = {
+        id: extId,
+        frameId: 0,
+        url: 'https://github.com/catppuccin/userstyle',
+        tab: { id: 1, url: 'https://github.com/catppuccin/userstyle' },
+      };
+
+      // Unflagged request on curated host in mode=auto -> rejected (0 executeScript calls)
+      const unflagged = await handleRuntimeMessageInState(
+        bg,
+        { type: 'ENSURE_ADAPTIVE_RUNTIME' },
+        ghSender,
+      );
+      expect(unflagged).toEqual({ ok: true, injected: false });
+      expect(executeScriptCalls).toHaveLength(0);
+
+      // Flagged { fallback: true } on curated host in mode=auto + adaptiveFallback=true -> ALLOWED!
+      const fallbackOk = await handleRuntimeMessageInState(
+        bg,
+        { type: 'ENSURE_ADAPTIVE_RUNTIME', fallback: true },
+        ghSender,
+      );
+      expect(fallbackOk).toEqual({ ok: true, injected: true });
+      expect(executeScriptCalls).toHaveLength(1);
+      expect(executeScriptCalls[0]?.files).toEqual(['adaptive.js']);
+
+      // Rejected when adaptiveFallback=false
+      executeScriptCalls.length = 0;
+      storedSettings = { ...createDefaultSettings(), adaptiveFallback: false };
+      resetSettingsCache();
+      const fallbackOff = await handleRuntimeMessageInState(
+        bg,
+        { type: 'ENSURE_ADAPTIVE_RUNTIME', fallback: true },
+        ghSender,
+      );
+      expect(fallbackOff).toEqual({ ok: true, injected: false });
+      expect(executeScriptCalls).toHaveLength(0);
+
+      // Rejected when site rule forces mode='curated'
+      storedSettings = {
+        ...createDefaultSettings(),
+        adaptiveFallback: true,
+        siteRules: {
+          'github.com': createDefaultSiteRule('github.com', { enabled: true, mode: 'curated' }),
+        },
+      };
+      resetSettingsCache();
+      const curatedOnly = await handleRuntimeMessageInState(
+        bg,
+        { type: 'ENSURE_ADAPTIVE_RUNTIME', fallback: true },
+        ghSender,
+      );
+      expect(curatedOnly).toEqual({ ok: true, injected: false });
+      expect(executeScriptCalls).toHaveLength(0);
+
+      // 2. Chrome documentIds targeting in csp-fallback.ts (#368 P2 #8)
+      const bgCsp = createBackgroundState();
+      const docSender: BrowserMessageSender = {
+        id: extId,
+        tab: { id: 5, url: 'https://strict.example/' },
+        frameId: 0,
+        documentId: 'doc-abc',
+      };
+      const c1 = await handleInsertCssFallback(bgCsp, { css: '.v1{}' }, docSender);
+      expect(c1.ok).toBe(true);
+      expect(insertTargets).toEqual([{ tabId: 5, documentIds: ['doc-abc'] }]);
+
+      // Hot-swap removes superseded CSS using documentIds too
+      const c2 = await handleInsertCssFallback(
+        bgCsp,
+        { css: '.v2{}', expectedWorkerSessionId: bgCsp.workerSessionId },
+        docSender,
+      );
+      expect(c2.ok).toBe(true);
+      expect(insertTargets[1]).toEqual({ tabId: 5, documentIds: ['doc-abc'] });
+      expect(removeTargets[0]).toEqual({ tabId: 5, documentIds: ['doc-abc'] });
+
+      // Unsupported documentIds property falls back cleanly to frameIds
+      insertTargets.length = 0;
+      insertBehavior = 'unsupported-doc-ids';
+      const cFallback = await handleInsertCssFallback(
+        bgCsp,
+        { css: '.v3{}', expectedWorkerSessionId: bgCsp.workerSessionId },
+        docSender,
+      );
+      expect(cFallback.ok).toBe(true);
+      expect(insertTargets).toEqual([
+        { tabId: 5, documentIds: ['doc-abc'] },
+        { tabId: 5, frameIds: [0] },
+      ]);
+
+      // Navigated-away documentId error propagates failure WITHOUT falling back to frameIds!
+      insertTargets.length = 0;
+      insertBehavior = 'navigated-away';
+      const staleSender: BrowserMessageSender = { ...docSender, documentId: 'doc-stale' };
+      const cStale = await handleInsertCssFallback(bgCsp, { css: '.stale{}' }, staleSender);
+      expect(cStale.ok).toBe(false);
+      expect(insertTargets).toEqual([{ tabId: 5, documentIds: ['doc-stale'] }]);
+      insertBehavior = 'ok';
+
+      // 3. SYNC_KEYS_SESSION_KEY persistence across simulated SW restart (#368 P2 #11)
+      storedSettings = createDefaultSettings();
+      resetSettingsCache();
+      sessionStore.clear();
+      registerCalls = 0;
+      updateCalls = 0;
+      setTitleCalls = 0;
+
+      const bgSync1 = createBackgroundState();
+      await syncSettingsSideEffects(bgSync1, storedSettings);
+      expect(sessionStore.has(SYNC_KEYS_SESSION_KEY)).toBe(true);
+      expect(registerCalls).toBeGreaterThan(0);
+      expect(setTitleCalls).toBe(1);
+
+      // Simulate MV3 Service Worker restart (brand-new BackgroundState against same storage.session):
+      // identical settings MUST skip redundant register/updateContentScripts and action.setTitle!
+      registerCalls = 0;
+      updateCalls = 0;
+      setTitleCalls = 0;
+      const bgSync2 = createBackgroundState();
+      await syncSettingsSideEffects(bgSync2, storedSettings);
+      expect(registerCalls).toBe(0);
+      expect(updateCalls).toBe(0);
+      expect(setTitleCalls).toBe(0);
+
+      // After clearPersistedSyncKeys(), a restarted worker re-syncs scripts cleanly
+      await clearPersistedSyncKeys(bgSync2);
+      expect(sessionStore.has(SYNC_KEYS_SESSION_KEY)).toBe(false);
+      const bgSync3 = createBackgroundState();
+      await syncSettingsSideEffects(bgSync3, storedSettings);
+      expect(registerCalls + updateCalls).toBeGreaterThan(0);
+      expect(setTitleCalls).toBe(1);
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
     }
   });
 });

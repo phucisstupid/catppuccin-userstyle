@@ -192,8 +192,10 @@ export function isExtMessage(value: unknown): value is ExtMessage {
     case 'GET_ADAPTERS':
     case 'EXPORT_SETTINGS':
     case 'GET_FILE_ICONS_PACK':
-    case 'ENSURE_ADAPTIVE_RUNTIME':
       return true;
+
+    case 'ENSURE_ADAPTIVE_RUNTIME':
+      return value.fallback === undefined || typeof value.fallback === 'boolean';
 
     case 'UPDATE_SETTINGS':
       return (

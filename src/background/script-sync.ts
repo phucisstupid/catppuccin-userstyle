@@ -9,6 +9,7 @@ import {
   actionApi,
   getRawApi,
   scriptingApi,
+  storageSession,
   tabsApi,
   type BrowserTab,
   type RegisteredContentScript,
@@ -39,7 +40,11 @@ import {
   normalizeHostname,
   resolveEffectiveConfig,
 } from '../shared/storage';
-import type { ExtensionSettings, PageDiagnostics } from '../shared/types';
+import {
+  isPlainRecord,
+  type ExtensionSettings,
+  type PageDiagnostics,
+} from '../shared/types';
 import type { BackgroundState } from './state';
 import {
   buildWarmCacheSettingsKey,
@@ -47,6 +52,101 @@ import {
 } from './warm-cache';
 
 export { buildWarmCacheSettingsKey };
+
+export const SYNC_KEYS_SESSION_KEY = 'ctp_sync_keys_v1';
+
+interface PersistedSyncKeys {
+  readonly prepaintKey: string | null;
+  readonly fileIconsKey: string | null;
+  readonly curatedFramesKey: string | null;
+  readonly adaptiveKey: string | null;
+  readonly actionTitleKey: string | null;
+}
+
+function readNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Hydrate persisted dynamic-script & tab-title sync fingerprints once per
+ * Service Worker lifetime from `TRUSTED_CONTEXTS`-only `storage.session` so
+ * idle SW restarts do not re-register unchanged scripts or churn `setTitle`.
+ */
+export async function hydrateSyncKeysFromSession(
+  state: BackgroundState,
+): Promise<void> {
+  if (state.syncKeysHydrated) {
+    return;
+  }
+  state.syncKeysHydrated = true;
+  if (!getRawApi()?.storage?.session) {
+    return;
+  }
+  try {
+    const rawMap = await storageSession.get<Record<string, unknown>>(
+      SYNC_KEYS_SESSION_KEY,
+    );
+    const saved = rawMap[SYNC_KEYS_SESSION_KEY];
+    if (!isPlainRecord(saved)) {
+      return;
+    }
+    if (state.lastSyncedPrepaintKey === null) {
+      state.lastSyncedPrepaintKey = readNullableString(saved.prepaintKey);
+    }
+    if (state.lastSyncedFileIconsKey === null) {
+      state.lastSyncedFileIconsKey = readNullableString(saved.fileIconsKey);
+    }
+    if (state.lastSyncedCuratedFramesKey === null) {
+      state.lastSyncedCuratedFramesKey = readNullableString(
+        saved.curatedFramesKey,
+      );
+    }
+    if (state.lastSyncedAdaptiveKey === null) {
+      state.lastSyncedAdaptiveKey = readNullableString(saved.adaptiveKey);
+    }
+    if (state.lastSyncedTitleSettingsKey === null) {
+      state.lastSyncedTitleSettingsKey = readNullableString(
+        saved.actionTitleKey,
+      );
+    }
+  } catch {
+    // Best-effort session hydration; falls back cleanly to syncing.
+  }
+}
+
+export async function persistSyncKeysToSession(
+  state: BackgroundState,
+): Promise<void> {
+  if (!getRawApi()?.storage?.session) {
+    return;
+  }
+  const payload: PersistedSyncKeys = {
+    prepaintKey: state.lastSyncedPrepaintKey,
+    fileIconsKey: state.lastSyncedFileIconsKey,
+    curatedFramesKey: state.lastSyncedCuratedFramesKey,
+    adaptiveKey: state.lastSyncedAdaptiveKey,
+    actionTitleKey: state.lastSyncedTitleSettingsKey,
+  };
+  try {
+    await storageSession.set({ [SYNC_KEYS_SESSION_KEY]: payload });
+  } catch {
+    // Ignore transient session persistence errors.
+  }
+}
+
+export async function clearPersistedSyncKeys(
+  state: BackgroundState,
+): Promise<void> {
+  state.syncKeysHydrated = false;
+  if (!getRawApi()?.storage?.session) {
+    return;
+  }
+  try {
+    await storageSession.remove(SYNC_KEYS_SESSION_KEY);
+  } catch {
+    // Ignore transient session removal errors.
+  }
+}
 
 type SyncQueueField =
   | 'prepaintSyncQueue'
@@ -294,11 +394,16 @@ export function syncAdaptiveContentScriptInState(
 
 /**
  * Determine whether a top-frame tab URL requires `adaptive.js` given active settings.
+ *
+ * When `allowCuratedFallback` is `true` (used by `ENSURE_ADAPTIVE_RUNTIME` when a
+ * curated style fetch fails at runtime), allows Adaptive fallback on curated hosts
+ * whenever `mode === 'auto'` and `adaptiveFallback === true`.
  */
 export function tabNeedsAdaptiveRuntime(
   settings: ExtensionSettings,
   url: string | undefined,
   host: string,
+  allowCuratedFallback = false,
 ): boolean {
   if (!settings.globalEnabled || !url || !host) {
     return false;
@@ -313,10 +418,67 @@ export function tabNeedsAdaptiveRuntime(
   if (effective.mode !== 'auto' || !effective.adaptiveFallback) {
     return false;
   }
+  if (allowCuratedFallback) {
+    return true;
+  }
   return (
     findMatchingStyleIdsForUrl(url, effective.disabledAdapters).styleIds
       .length === 0
   );
+}
+
+/**
+ * Single shared runtime injection sequence (`adaptive.js` -> `content.js` ->
+ * `file-icons.js`) for a themeable top-frame tab. Used by both open-tab
+ * install/permission activation and single-tab `REAPPLY_THEME` recovery.
+ */
+export async function injectRuntimeIntoTab(
+  tabId: number,
+  url: string | undefined,
+  settings: ExtensionSettings,
+  options: { readonly forceContent?: boolean } = {},
+): Promise<boolean> {
+  if (!isThemeableUrl(url)) {
+    return false;
+  }
+  const host = extractHostnameFromUrl(url);
+  if (!host) {
+    return false;
+  }
+  const effectiveEnabled =
+    settings.globalEnabled &&
+    resolveEffectiveConfig(settings, host, true).enabled;
+  if (!effectiveEnabled && !options.forceContent) {
+    return false;
+  }
+
+  const shouldInjectAdaptive = tabNeedsAdaptiveRuntime(settings, url, host);
+  const shouldInjectFileIcons =
+    effectiveEnabled &&
+    settings.fileExplorerIcons.enabled &&
+    matchFileExplorerProvider(host, settings.fileExplorerIcons);
+
+  if (shouldInjectAdaptive) {
+    await scriptingApi.executeScript({
+      target: { tabId, allFrames: false },
+      files: ['adaptive.js'],
+    });
+  }
+  await scriptingApi.executeScript({
+    target: { tabId, allFrames: false },
+    files: ['content.js'],
+  });
+  if (shouldInjectFileIcons) {
+    await scriptingApi
+      .executeScript({
+        target: { tabId, allFrames: false },
+        files: ['file-icons.js'],
+      })
+      .catch(() => {
+        // Ignore closed/restricted tab races.
+      });
+  }
+  return true;
 }
 
 /**
@@ -343,43 +505,15 @@ export async function injectContentIntoOpenTabs(
     if (normalizedTarget && !isHostOrSubdomain(host, normalizedTarget)) {
       continue;
     }
-    if (!resolveEffectiveConfig(settings, host, true).enabled) continue;
-
-    const shouldInjectAdaptive = tabNeedsAdaptiveRuntime(
-      settings,
-      tab.url,
-      host,
-    );
-    const shouldInjectFileIcons =
-      settings.fileExplorerIcons.enabled &&
-      matchFileExplorerProvider(host, settings.fileExplorerIcons);
 
     const tabId = tab.id;
+    const tabUrl = tab.url;
     tasks.push(
-      (async () => {
-        if (shouldInjectAdaptive) {
-          await scriptingApi.executeScript({
-            target: { tabId, allFrames: false },
-            files: ['adaptive.js'],
-          });
-        }
-        await scriptingApi.executeScript({
-          target: { tabId, allFrames: false },
-          files: ['content.js'],
-        });
-        if (shouldInjectFileIcons) {
-          await scriptingApi
-            .executeScript({
-              target: { tabId, allFrames: false },
-              files: ['file-icons.js'],
-            })
-            .catch(() => {
-              // Ignore closed/restricted tab races.
-            });
-        }
-      })().catch(() => {
-        // Tab may be discarded, restricted, or navigated away.
-      }),
+      injectRuntimeIntoTab(tabId, tabUrl, settings)
+        .then(() => undefined)
+        .catch(() => {
+          // Tab may be discarded, restricted, or navigated away.
+        }),
     );
   }
 
@@ -658,12 +792,24 @@ export async function syncSettingsSideEffects(
   forceSync = false,
   maybeInjectOpenFileIconTabs = false,
 ): Promise<void> {
+  if (forceSync) {
+    state.syncKeysHydrated = true;
+  } else {
+    await hydrateSyncKeysFromSession(state);
+  }
+
   const prepaintKey = buildPrepaintSettingsKey(state, settings);
   const fileIconsKey = buildFileIconsSettingsKey(settings);
   const curatedFramesKey = buildCuratedFramesSettingsKey(settings);
   const adaptiveKey = buildAdaptiveSettingsKey(state, settings);
   const titleKey = buildTitleSettingsKey(settings);
   const warmCacheKey = buildWarmCacheSettingsKey(settings);
+
+  const prevPrepaint = state.lastSyncedPrepaintKey;
+  const prevFileIcons = state.lastSyncedFileIconsKey;
+  const prevCuratedFrames = state.lastSyncedCuratedFramesKey;
+  const prevAdaptive = state.lastSyncedAdaptiveKey;
+  const prevTitle = state.lastSyncedTitleSettingsKey;
 
   const tasks: Promise<void>[] = [];
   if (forceSync || warmCacheKey !== state.lastSyncedWarmCacheKey) {
@@ -708,6 +854,17 @@ export async function syncSettingsSideEffects(
 
   if (tasks.length > 0) {
     await Promise.all(tasks);
+  }
+
+  if (
+    forceSync ||
+    state.lastSyncedPrepaintKey !== prevPrepaint ||
+    state.lastSyncedFileIconsKey !== prevFileIcons ||
+    state.lastSyncedCuratedFramesKey !== prevCuratedFrames ||
+    state.lastSyncedAdaptiveKey !== prevAdaptive ||
+    state.lastSyncedTitleSettingsKey !== prevTitle
+  ) {
+    await persistSyncKeysToSession(state);
   }
 }
 

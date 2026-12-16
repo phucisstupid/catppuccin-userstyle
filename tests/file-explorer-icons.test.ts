@@ -58,6 +58,7 @@ import {
 } from '../src/shared/storage';
 import type {
   ExtensionSettings,
+  FileExplorerProviderId,
   FileIconsPack,
 } from '../src/shared/types';
 
@@ -1602,6 +1603,139 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
       matchMediaSpy.mockRestore();
       delete bag[CONTENT_SETTINGS_ACTIVE_KEY];
       delete bag[CONTENT_OBSERVERS_ACTIVE_KEY];
+    }
+  });
+
+  it('incrementally scans dynamically mounted containers and expanded subfolders via live MutationObserver across all 7 fixed provider specs (Round 13 P1 #3)', async () => {
+    interface ProviderMutationCase {
+      readonly label: string;
+      readonly provider: FileExplorerProviderId;
+      readonly initialHtml: string;
+      readonly mountTargetId: string;
+      readonly appendedHtml: string;
+      readonly expectedRowSelector: string;
+    }
+
+    const cases: readonly ProviderMutationCase[] = [
+      {
+        label: 'github file-tree subfolder expansion',
+        provider: 'github',
+        initialHtml: '<file-tree><div id="mount-target"></div></file-tree>',
+        mountTargetId: 'mount-target',
+        appendedHtml:
+          '<ul><li class="ActionList-content"><span class="ActionList-item-visual--leading"><svg viewBox="0 0 16 16"></svg></span><span class="ActionList-item-label">index.ts</span></li></ul>',
+        expectedRowSelector: '.ActionList-content',
+      },
+      {
+        label: 'gitlab sibling heading dynamic mount',
+        provider: 'gitlab',
+        initialHtml: '<div id="mount-target"><div class="tree-ref-container"></div></div>',
+        mountTargetId: 'mount-target',
+        appendedHtml:
+          '<div><h1 data-testid="repository-heading"><span><svg viewBox="0 0 16 16"></svg></span><span>package.json</span></h1></div>',
+        expectedRowSelector: '[data-testid="repository-heading"]',
+      },
+      {
+        label: 'gitlab .diff-tree-list subfolder expansion',
+        provider: 'gitlab',
+        initialHtml: '<div class="diff-tree-list"><div id="mount-target"></div></div>',
+        mountTargetId: 'mount-target',
+        appendedHtml:
+          '<div class="subtree-wrap"><div class="file-row"><span class="file-row-name"><svg viewBox="0 0 16 16"></svg>Cargo.toml</span></div></div>',
+        expectedRowSelector: '.file-row',
+      },
+      {
+        label: 'gitea .view-file-tree-items subfolder expansion',
+        provider: 'gitea',
+        initialHtml: '<div class="view-file-tree-items"><div id="mount-target"></div></div>',
+        mountTargetId: 'mount-target',
+        appendedHtml:
+          '<div class="sub-items"><div class="tree-item"><div class="item-content"><svg class="svg" viewBox="0 0 16 16"></svg><span class="gt-ellipsis">main.go</span></div></div></div>',
+        expectedRowSelector: '.tree-item',
+      },
+      {
+        label: 'gitea .diff-file-tree-items subfolder expansion',
+        provider: 'gitea',
+        initialHtml: '<div class="diff-file-tree-items"><div id="mount-target"></div></div>',
+        mountTargetId: 'mount-target',
+        appendedHtml:
+          '<div class="sub-items"><div class="item-file"><svg class="octicon-file" viewBox="0 0 16 16"></svg><span class="gt-ellipsis">README.md</span></div></div>',
+        expectedRowSelector: '.item-file',
+      },
+      {
+        label: 'forgejo .diff-file-tree-items subfolder expansion',
+        provider: 'forgejo',
+        initialHtml: '<div class="diff-file-tree-items"><div id="mount-target"></div></div>',
+        mountTargetId: 'mount-target',
+        appendedHtml:
+          '<div class="sub-items"><div class="item-directory"><svg class="octicon-file-directory-fill" viewBox="0 0 16 16"></svg><span class="gt-ellipsis">src</span></div></div>',
+        expectedRowSelector: '.item-directory',
+      },
+      {
+        label: 'sourcehut .tree-list dynamic folder rows',
+        provider: 'sourcehut',
+        initialHtml: '<div class="tree-list"><div id="mount-target"></div></div>',
+        mountTargetId: 'mount-target',
+        appendedHtml:
+          '<div class="rows-wrap"><div class="name blob"><a href="/Makefile">Makefile</a></div></div>',
+        expectedRowSelector: '.name',
+      },
+    ];
+
+    for (const c of cases) {
+      resetDom();
+      document.body.innerHTML = c.initialHtml;
+
+      const queuedRafs: FrameRequestCallback[] = [];
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        queuedRafs.push(cb);
+        return queuedRafs.length;
+      });
+
+      const engine = new FileExplorerIconsEngine({
+        doc: document,
+        win: window,
+        fetchPackFn: async () => ({ ok: true, pack }),
+      });
+
+      try {
+        engine.sync({
+          provider: c.provider,
+          flavor: 'mocha',
+          specificFolders: true,
+          monochrome: false,
+        });
+        await engine.flushPending();
+        expect(engine.getStyledCount(), `${c.label}: initial 0 rows`).toBe(0);
+
+        const tpl = document.createElement('template');
+        tpl.innerHTML = c.appendedHtml.trim();
+        const appendedNode = tpl.content.firstElementChild!;
+        document.getElementById(c.mountTargetId)!.appendChild(appendedNode);
+
+        // Allow happy-dom MutationObserver callback to enqueue dirtyRoots & requestAnimationFrame
+        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(
+          queuedRafs.length,
+          `${c.label}: MutationObserver must schedule coalesced rAF rescan`,
+        ).toBeGreaterThan(0);
+
+        while (queuedRafs.length > 0) {
+          queuedRafs.shift()?.(performance.now());
+        }
+
+        const matchedRow = document.querySelector(c.expectedRowSelector);
+        expect(matchedRow, `${c.label}: row mounted`).not.toBeNull();
+        expect(
+          matchedRow?.getAttribute(FILE_ICONS_ATTR),
+          `${c.label}: row must be stamped with ${FILE_ICONS_ATTR}`,
+        ).toBeTruthy();
+        expect(engine.getStyledCount(), `${c.label}: styled count >= 1`).toBeGreaterThanOrEqual(1);
+      } finally {
+        rafSpy.mockRestore();
+        engine.teardown();
+      }
     }
   });
 });

@@ -442,7 +442,7 @@ label.row-label {
 }
 
 .opt-switch input:focus-visible + .opt-switch-track {
-  outline: 2px solid var(--ctp-accent);
+  outline: 2px solid var(--ui-link-text);
   outline-offset: 2px;
 }
 
@@ -626,7 +626,7 @@ label.row-label {
 .field-textarea:focus {
   outline: 2px solid transparent;
   outline-offset: 1px;
-  border-color: var(--ctp-accent);
+  border-color: var(--ui-link-text);
   box-shadow: 0 0 0 2.5px var(--ui-accent-ring);
 }
 
@@ -1273,5 +1273,70 @@ label.row-label {
 
   .rule-editor-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (forced-colors: active) {
+  .opt-switch-track {
+    background: Canvas;
+    border: 1px solid ButtonText;
+  }
+
+  .opt-switch-track::after {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .opt-switch input:checked + .opt-switch-track {
+    background: Highlight;
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .opt-switch input:checked + .opt-switch-track::after {
+    background: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  .opt-switch input:focus-visible + .opt-switch-track {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .field-input:focus,
+  .field-select:focus,
+  .field-textarea:focus {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+    border-color: Highlight;
+    box-shadow: none;
+  }
+
+  .nav-item.is-active,
+  .flavor-seg-btn.is-active {
+    border: 1px solid Highlight;
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  .flavor-seg-dot,
+  .accent-dot {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+
+  .accent-dot.is-active {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .accent-dot:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 3px;
+  }
+
+  .accent-dot.is-active:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 5px;
   }
 }

@@ -24,6 +24,72 @@ function fallbackFrameKey(tabId: number, frameId: number): string {
   return `${tabId}:${frameId}`;
 }
 
+function isUnsupportedDocumentIdsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /documentIds/i.test(msg);
+}
+
+/**
+ * Target exact `documentIds` on Chrome/Chromium (so a mid-flight frame
+ * navigation never receives stale CSS in the new document), falling back
+ * cleanly to `frameIds` on Firefox or older runtimes lacking `documentIds`.
+ */
+async function insertCssTargeted(
+  tabId: number,
+  frameId: number,
+  documentId: string | undefined,
+  css: string,
+  origin: 'AUTHOR' | 'USER',
+): Promise<void> {
+  if (documentId) {
+    try {
+      await scriptingApi.insertCSS({
+        target: { tabId, documentIds: [documentId] },
+        css,
+        origin,
+      });
+      return;
+    } catch (err) {
+      if (!isUnsupportedDocumentIdsError(err)) {
+        throw err;
+      }
+    }
+  }
+  await scriptingApi.insertCSS({
+    target: { tabId, frameIds: [frameId] },
+    css,
+    origin,
+  });
+}
+
+async function removeCssTargeted(
+  tabId: number,
+  frameId: number,
+  documentId: string | undefined,
+  css: string,
+  origin: 'AUTHOR' | 'USER',
+): Promise<void> {
+  if (documentId) {
+    try {
+      await scriptingApi.removeCSS({
+        target: { tabId, documentIds: [documentId] },
+        css,
+        origin,
+      });
+      return;
+    } catch (err) {
+      if (!isUnsupportedDocumentIdsError(err)) {
+        throw err;
+      }
+    }
+  }
+  await scriptingApi.removeCSS({
+    target: { tabId, frameIds: [frameId] },
+    css,
+    origin,
+  });
+}
+
 export function clearFallbackCssForTab(
   state: BackgroundState,
   tabId: number,
@@ -99,11 +165,13 @@ export async function handleInsertCssFallback(
     if (!sanitizedCss) {
       if (prevCss) {
         try {
-          await scriptingApi.removeCSS({
-            target: { tabId, frameIds: [frameId] },
-            css: prevCss,
-            origin: prevOrigin,
-          });
+          await removeCssTargeted(
+            tabId,
+            frameId,
+            sameDocumentTracked?.documentId ?? documentId,
+            prevCss,
+            prevOrigin,
+          );
         } catch {
           // Previous document may have navigated away; safe to continue.
         }
@@ -145,11 +213,7 @@ export async function handleInsertCssFallback(
     // Zero-flash hot-swap: insert the new CSS FIRST, then remove the old CSS
     // once the replacement is live so strict-CSP pages never show an unstyled frame.
     try {
-      await scriptingApi.insertCSS({
-        target: { tabId, frameIds: [frameId] },
-        css: sanitizedCss,
-        origin,
-      });
+      await insertCssTargeted(tabId, frameId, documentId, sanitizedCss, origin);
     } catch (err) {
       return {
         ok: false,
@@ -167,11 +231,13 @@ export async function handleInsertCssFallback(
 
     if (prevCss && (prevCss !== sanitizedCss || prevOrigin !== origin)) {
       try {
-        await scriptingApi.removeCSS({
-          target: { tabId, frameIds: [frameId] },
-          css: prevCss,
-          origin: prevOrigin,
-        });
+        await removeCssTargeted(
+          tabId,
+          frameId,
+          sameDocumentTracked?.documentId ?? documentId,
+          prevCss,
+          prevOrigin,
+        );
       } catch {
         // Previous document may have navigated away; replacement is already live.
       }
@@ -239,11 +305,13 @@ export async function handleRemoveCssFallback(
       state.fallbackCssByFrame.delete(key);
     }
     try {
-      await scriptingApi.removeCSS({
-        target: { tabId, frameIds: [frameId] },
-        css: cssToRemove,
-        origin: originToRemove,
-      });
+      await removeCssTargeted(
+        tabId,
+        frameId,
+        sameDocumentTracked?.documentId ?? documentId,
+        cssToRemove,
+        originToRemove,
+      );
     } catch {
       // Tab or frame may already be gone.
     }

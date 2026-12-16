@@ -268,7 +268,7 @@ textarea:disabled {
 }
 
 :focus-visible {
-  outline: 2px solid var(--ctp-accent);
+  outline: 2px solid var(--ui-link-text);
   outline-offset: 2px;
 }
 
@@ -364,5 +364,16 @@ textarea:disabled {
   *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .ctp-toast {
+    border-color: CanvasText;
   }
 }

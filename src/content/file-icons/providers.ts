@@ -4,7 +4,7 @@
  * `tangled`, `sourcehut`) plus self-hosted `custom` domains.
  *
  * Parity target: `catppuccin/web-file-explorer-icons` v1.7.1.
- * Browser baseline: Chrome 112+ / Firefox 121+ (native `:has()`).
+ * Browser baseline: Chrome 121+ / Firefox 140+ (native `:has()`).
  */
 
 import { FILE_EXPLORER_PROVIDER_IDS } from '../../shared/file-icons';
@@ -205,6 +205,69 @@ function queryByClassFast(root: ParentNode, className: string): Element[] {
     return Array.from(fn.call(root, className));
   }
   return safeQuerySelectorAll(root, `.${className}`);
+}
+
+/**
+ * Query rows matching `<ancestorSelector> .<rowClass>` across BOTH full-document
+ * scans and incremental subtree mutations (where `root` may be the container
+ * itself, an expanded subfolder inside the container, or an outer wrapper).
+ */
+function queryRowsInAncestor(
+  doc: Document,
+  root: ParentNode,
+  ancestorSelector: string,
+  rowClass: string,
+  fullSelector: string,
+): Element[] {
+  if (!hasAnyClassInRoot(root, rowClass)) {
+    return [];
+  }
+  if (!isDocumentRootScope(doc, root)) {
+    const el = root as Element;
+    if (typeof el.closest === 'function' && el.closest(ancestorSelector)) {
+      return queryByClassFast(root, rowClass);
+    }
+  }
+  return safeQuerySelectorAll(root, fullSelector);
+}
+
+function queryDiffFileTreeItems(doc: Document, root: ParentNode): Element[] {
+  if (
+    !hasAnyClassInRoot(root, 'item-directory') &&
+    !hasAnyClassInRoot(root, 'item-file')
+  ) {
+    return [];
+  }
+  if (!isDocumentRootScope(doc, root)) {
+    const el = root as Element;
+    if (
+      typeof el.closest === 'function' &&
+      el.closest('.diff-file-tree-items')
+    ) {
+      return safeQuerySelectorAll(root, '.item-directory, .item-file');
+    }
+  }
+  return safeQuerySelectorAll(
+    root,
+    '.diff-file-tree-items .item-directory, .diff-file-tree-items .item-file',
+  );
+}
+
+function queryReleaseDownloadItems(doc: Document, root: ParentNode): Element[] {
+  if (isDocumentRootScope(doc, root)) {
+    const list = doc.getElementById('release-list');
+    return list ? safeQuerySelectorAll(list, '.download li') : [];
+  }
+  const el = root as Element;
+  if (typeof el.closest === 'function') {
+    if (el.closest('#release-list .download')) {
+      return safeQuerySelectorAll(root, 'li');
+    }
+    if (el.closest('#release-list')) {
+      return safeQuerySelectorAll(root, '.download li');
+    }
+  }
+  return safeQuerySelectorAll(root, '#release-list .download li');
 }
 
 function queryRowsInLabeledUl(
@@ -489,12 +552,14 @@ export const GITHUB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.getAttribute('aria-label') === 'Submodule',
     open: '[aria-expanded="true"]',
     isOpen: (rowEl) => rowEl.getAttribute('aria-expanded') === 'true',
-    queryRows: (_doc, root) => {
-      if (!hasAnyTagInRoot(root, 'file-tree')) {
-        return [];
-      }
-      return safeQuerySelectorAll(root, 'file-tree .ActionList-content');
-    },
+    queryRows: (doc, root) =>
+      queryRowsInAncestor(
+        doc,
+        root,
+        'file-tree',
+        'ActionList-content',
+        'file-tree .ActionList-content',
+      ),
   },
   {
     row: '#folder-row-0 [aria-label="Parent directory"]',
@@ -511,6 +576,9 @@ export const GITHUB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
           folderRow,
           '[aria-label="Parent directory"]',
         );
+      }
+      if ((root as Element).closest?.('#folder-row-0')) {
+        return safeQuerySelectorAll(root, '[aria-label="Parent directory"]');
       }
       return safeQuerySelectorAll(
         root,
@@ -547,10 +615,14 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('folder-icon'),
     isSubmodule: (_rowEl, fileNameEl) =>
       fileNameEl.classList.contains('is-submodule'),
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'tree-item')
-        ? safeQuerySelectorAll(root, '.tree-table .tree-item')
-        : [],
+    queryRows: (doc, root) =>
+      queryRowsInAncestor(
+        doc,
+        root,
+        '.tree-table',
+        'tree-item',
+        '.tree-table .tree-item',
+      ),
   },
   {
     row: '.file-tree-browser .repository-tree-list .file-row',
@@ -562,13 +634,14 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       stripLrmAndTrim(fileNameEl.textContent ?? ''),
     open: '.is-open',
     isOpen: (rowEl) => rowEl.classList.contains('is-open'),
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'file-row')
-        ? safeQuerySelectorAll(
-            root,
-            '.file-tree-browser .repository-tree-list .file-row',
-          )
-        : [],
+    queryRows: (doc, root) =>
+      queryRowsInAncestor(
+        doc,
+        root,
+        '.file-tree-browser .repository-tree-list',
+        'file-row',
+        '.file-tree-browser .repository-tree-list .file-row',
+      ),
   },
   {
     row: '.tree-ref-container + div > [data-testid="repository-heading"]',
@@ -578,13 +651,32 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('folder-icon'),
     isSubmodule: () => false,
     getFilename: (rowEl) => stripLrmAndTrim(rowEl.textContent ?? ''),
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'tree-ref-container')
+    queryRows: (doc, root) => {
+      if (!isDocumentRootScope(doc, root)) {
+        const el = root as Element;
+        if (safeMatches(el, '.tree-ref-container + div')) {
+          const out: Element[] = [];
+          const children = el.children;
+          for (let i = 0; i < children.length; i++) {
+            const child = children[i];
+            if (child?.getAttribute('data-testid') === 'repository-heading') {
+              out.push(child);
+            }
+          }
+          return out;
+        }
+        return safeQuerySelectorAll(
+          root,
+          '.tree-ref-container + div > [data-testid="repository-heading"]',
+        );
+      }
+      return hasAnyClassInRoot(root, 'tree-ref-container')
         ? safeQuerySelectorAll(
             root,
             '.tree-ref-container + div > [data-testid="repository-heading"]',
           )
-        : [],
+        : [];
+    },
   },
   {
     row: '.blob-content-holder .file-holder .file-header-content',
@@ -592,13 +684,14 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     icon: 'span svg:has(use)',
     isDirectory: () => false,
     isSubmodule: () => false,
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'file-header-content')
-        ? safeQuerySelectorAll(
-            root,
-            '.blob-content-holder .file-holder .file-header-content',
-          )
-        : [],
+    queryRows: (doc, root) =>
+      queryRowsInAncestor(
+        doc,
+        root,
+        '.blob-content-holder .file-holder',
+        'file-header-content',
+        '.blob-content-holder .file-holder .file-header-content',
+      ),
   },
   {
     row: '.diff-tree-list .file-row',
@@ -615,10 +708,14 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isOpen: (rowEl) => rowEl.classList.contains('is-open'),
     getFilename: (_rowEl, fileNameEl) =>
       stripLrmAndTrim(fileNameEl.textContent ?? ''),
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'diff-tree-list')
-        ? safeQuerySelectorAll(root, '.diff-tree-list .file-row')
-        : [],
+    queryRows: (doc, root) =>
+      queryRowsInAncestor(
+        doc,
+        root,
+        '.diff-tree-list',
+        'file-row',
+        '.diff-tree-list .file-row',
+      ),
   },
 ];
 
@@ -636,7 +733,13 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
         const table = doc.getElementById('repo-files-table');
         return table ? queryByClassFast(table, 'repo-file-item') : [];
       }
-      return safeQuerySelectorAll(root, '#repo-files-table .repo-file-item');
+      return queryRowsInAncestor(
+        doc,
+        root,
+        '#repo-files-table',
+        'repo-file-item',
+        '#repo-files-table .repo-file-item',
+      );
     },
   },
   {
@@ -652,6 +755,9 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
         return table
           ? safeQuerySelectorAll(table, '.repo-file-line.parent-link')
           : [];
+      }
+      if ((root as Element).closest?.('#repo-files-table')) {
+        return safeQuerySelectorAll(root, '.repo-file-line.parent-link');
       }
       return safeQuerySelectorAll(
         root,
@@ -669,10 +775,14 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     open: ':has(.item-toggle .octicon-chevron-down)',
     isOpen: (rowEl) =>
       rowEl.querySelector('.item-toggle .octicon-chevron-down') !== null,
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'view-file-tree-items')
-        ? safeQuerySelectorAll(root, '.view-file-tree-items .tree-item')
-        : [],
+    queryRows: (doc, root) =>
+      queryRowsInAncestor(
+        doc,
+        root,
+        '.view-file-tree-items',
+        'tree-item',
+        '.view-file-tree-items .tree-item',
+      ),
   },
   {
     row: '.diff-file-tree-items .item-directory, .diff-file-tree-items .item-file',
@@ -685,13 +795,7 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('octicon-file-submodule'),
     open: ':has(.octicon-chevron-down)',
     isOpen: (rowEl) => rowEl.querySelector('.octicon-chevron-down') !== null,
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'diff-file-tree-items')
-        ? safeQuerySelectorAll(
-            root,
-            '.diff-file-tree-items .item-directory, .diff-file-tree-items .item-file',
-          )
-        : [],
+    queryRows: queryDiffFileTreeItems,
   },
   {
     row: '#release-list .download li',
@@ -700,13 +804,7 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isDirectory: () => false,
     isSubmodule: () => false,
     getFilename: (_rowEl, fileNameEl) => extractFilenameFromHref(fileNameEl),
-    queryRows: (doc, root) => {
-      if (isDocumentRootScope(doc, root)) {
-        const list = doc.getElementById('release-list');
-        return list ? safeQuerySelectorAll(list, '.download li') : [];
-      }
-      return safeQuerySelectorAll(root, '#release-list .download li');
-    },
+    queryRows: queryReleaseDownloadItems,
   },
 ];
 
@@ -724,7 +822,13 @@ const FORGEJO_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
         const table = doc.getElementById('repo-files-table');
         return table ? queryByClassFast(table, 'entry') : [];
       }
-      return safeQuerySelectorAll(root, '#repo-files-table .entry');
+      return queryRowsInAncestor(
+        doc,
+        root,
+        '#repo-files-table',
+        'entry',
+        '#repo-files-table .entry',
+      );
     },
   },
   {
@@ -737,13 +841,7 @@ const FORGEJO_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('octicon-file-submodule'),
     open: ':has(.octicon-chevron-down)',
     isOpen: (rowEl) => rowEl.querySelector('.octicon-chevron-down') !== null,
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'diff-file-tree-items')
-        ? safeQuerySelectorAll(
-            root,
-            '.diff-file-tree-items .item-directory, .diff-file-tree-items .item-file',
-          )
-        : [],
+    queryRows: queryDiffFileTreeItems,
   },
   {
     row: '#release-list .download li',
@@ -752,13 +850,7 @@ const FORGEJO_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isDirectory: () => false,
     isSubmodule: () => false,
     getFilename: (_rowEl, fileNameEl) => extractFilenameFromHref(fileNameEl),
-    queryRows: (doc, root) => {
-      if (isDocumentRootScope(doc, root)) {
-        const list = doc.getElementById('release-list');
-        return list ? safeQuerySelectorAll(list, '.download li') : [];
-      }
-      return safeQuerySelectorAll(root, '#release-list .download li');
-    },
+    queryRows: queryReleaseDownloadItems,
   },
 ];
 
@@ -775,7 +867,7 @@ const BITBUCKET_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       rowEl.querySelector('a[aria-label^="Directory,"]') !== null,
     isSubmodule: (_rowEl, _fileNameEl, iconEl) =>
       iconEl.classList.contains('octicon-file-submodule'),
-    // Flat standard CSS (Chrome 112+ / Firefox 121+ (:has()); no CSS Nesting required)
+    // Flat standard CSS (Chrome 121+ / Firefox 140+ (:has()); no CSS Nesting required)
     styles:
       `${BITBUCKET_MAIN_ROW}[${FILE_ICONS_ATTR}] span:has(> span > svg){background:none !important;}\n` +
       `${BITBUCKET_MAIN_ROW}[${FILE_ICONS_ATTR}] svg{background-size:16px !important;}`,
@@ -824,14 +916,33 @@ const TANGLED_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isDirectory: (rowEl) => rowEl.getAttribute('data-kind') === 'directory',
     isSubmodule: (rowEl) => rowEl.getAttribute('data-kind') === 'submodule',
     isSymlink: (rowEl) => rowEl.getAttribute('data-kind') === 'symlink',
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'tree-entry') ||
-      hasAnyClassInRoot(root, 'tree-file')
-        ? safeQuerySelectorAll(
-            root,
-            '.file-tree .tree-entry, .diff-file-tree .tree-file',
-          )
-        : [],
+    queryRows: (doc, root) => {
+      const hasEntry = hasAnyClassInRoot(root, 'tree-entry');
+      const hasFile = hasAnyClassInRoot(root, 'tree-file');
+      if (!hasEntry && !hasFile) {
+        return [];
+      }
+      if (!isDocumentRootScope(doc, root)) {
+        const el = root as Element;
+        if (typeof el.closest === 'function') {
+          const inFileTree = hasEntry && Boolean(el.closest('.file-tree'));
+          const inDiffTree = hasFile && Boolean(el.closest('.diff-file-tree'));
+          if (inFileTree && inDiffTree) {
+            return safeQuerySelectorAll(root, '.tree-entry, .tree-file');
+          }
+          if (inFileTree) {
+            return queryByClassFast(root, 'tree-entry');
+          }
+          if (inDiffTree) {
+            return queryByClassFast(root, 'tree-file');
+          }
+        }
+      }
+      return safeQuerySelectorAll(
+        root,
+        '.file-tree .tree-entry, .diff-file-tree .tree-file',
+      );
+    },
   },
   {
     row: '.diff-file-tree .tree-directory',
@@ -842,10 +953,14 @@ const TANGLED_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isSubmodule: () => false,
     open: '[aria-expanded="true"]',
     isOpen: (rowEl) => rowEl.getAttribute('aria-expanded') === 'true',
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'tree-directory')
-        ? safeQuerySelectorAll(root, '.diff-file-tree .tree-directory')
-        : [],
+    queryRows: (doc, root) =>
+      queryRowsInAncestor(
+        doc,
+        root,
+        '.diff-file-tree',
+        'tree-directory',
+        '.diff-file-tree .tree-directory',
+      ),
     styles:
       '.diff-file-tree .tree-directory .tree-name::before{width:14px;height:14px;margin-right:8px;vertical-align:-2px;}',
   },
@@ -864,10 +979,14 @@ const SOURCEHUT_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       Boolean(rowEl.previousElementSibling?.querySelector('[title="120000"]')),
     getFilename: (_rowEl, fileNameEl) =>
       stripLrmAndTrim(fileNameEl.textContent ?? '').replace(/\/+$/, ''),
-    queryRows: (_doc, root) =>
-      hasAnyClassInRoot(root, 'tree-list')
-        ? safeQuerySelectorAll(root, '.tree-list .name')
-        : [],
+    queryRows: (doc, root) =>
+      queryRowsInAncestor(
+        doc,
+        root,
+        '.tree-list',
+        'name',
+        '.tree-list .name',
+      ),
     styles: `.tree-list .name[${FILE_ICONS_ATTR}] a::before{width:1em;height:1em;margin-right:0.4em;vertical-align:-0.125em;}`,
   },
 ];
@@ -1090,6 +1209,16 @@ export function subtreeMatchesProviderHintFast(
   for (let i = 0; i < hints.tags.length; i++) {
     if (hasAnyTagInRoot(el, hints.tags[i]!)) {
       return true;
+    }
+  }
+  if (hints.attrs.length > 0) {
+    const directChildren = el.children;
+    const limit = Math.min(directChildren.length, 16);
+    for (let i = 0; i < limit; i++) {
+      const child = directChildren[i];
+      if (child && elementMatchesProviderHintShallow(child, hints)) {
+        return true;
+      }
     }
   }
   if (hints.allowDataQaSubtreeFallback) {

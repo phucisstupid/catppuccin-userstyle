@@ -196,7 +196,7 @@ async function auditBundles(target: 'chrome' | 'firefox'): Promise<EntryBundleAu
       write: false,
       format: 'iife',
       platform: 'browser',
-      target: target === 'chrome' ? ['chrome112'] : ['firefox121'],
+      target: target === 'chrome' ? ['chrome121'] : ['firefox140'],
       minify: true,
       sourcemap: false,
       treeShaking: true,

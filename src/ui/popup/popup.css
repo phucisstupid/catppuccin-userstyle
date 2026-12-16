@@ -320,7 +320,7 @@ label.pop-row-label {
 }
 
 .pop-switch input:focus-visible + .pop-switch-track {
-  outline: 2px solid var(--ctp-accent);
+  outline: 2px solid var(--ui-link-text);
   outline-offset: 2px;
 }
 
@@ -655,5 +655,60 @@ label.pop-row-label {
   }
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (forced-colors: active) {
+  .pop-switch-track {
+    background: Canvas;
+    border: 1px solid ButtonText;
+  }
+
+  .pop-switch-track::after {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .pop-switch input:checked + .pop-switch-track {
+    background: Highlight;
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .pop-switch input:checked + .pop-switch-track::after {
+    background: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  .pop-switch input:focus-visible + .pop-switch-track {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .pop-seg-btn.is-active {
+    border: 1px solid Highlight;
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  .flavor-dot,
+  .accent-dot {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+
+  .accent-dot.is-active {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .accent-dot:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 3px;
+  }
+
+  .accent-dot.is-active:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 5px;
   }
 }

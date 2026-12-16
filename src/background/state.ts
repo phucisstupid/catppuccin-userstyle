@@ -72,6 +72,7 @@ export interface BackgroundState {
   lastSyncedAdaptiveKey: string | null;
   lastSyncedTitleSettingsKey: string | null;
   lastSyncedWarmCacheKey: string | null;
+  syncKeysHydrated: boolean;
   selfSettingsSaveDepth: number;
 }
 
@@ -110,6 +111,7 @@ export function createBackgroundState(
     lastSyncedAdaptiveKey: null,
     lastSyncedTitleSettingsKey: null,
     lastSyncedWarmCacheKey: null,
+    syncKeysHydrated: false,
     selfSettingsSaveDepth: 0,
   };
 }
@@ -140,6 +142,7 @@ export function resetFallbackAndSyncState(state: BackgroundState): void {
   state.lastSyncedAdaptiveKey = null;
   state.lastSyncedTitleSettingsKey = null;
   state.lastSyncedWarmCacheKey = null;
+  state.syncKeysHydrated = false;
 }
 
 export function resetTabTitleState(state: BackgroundState): void {
@@ -149,6 +152,7 @@ export function resetTabTitleState(state: BackgroundState): void {
   state.lastSyncedCuratedFramesKey = null;
   state.lastSyncedAdaptiveKey = null;
   state.lastSyncedTitleSettingsKey = null;
+  state.syncKeysHydrated = false;
 }
 
 export function resetStyleCaches(state: BackgroundState): void {

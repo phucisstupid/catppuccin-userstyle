@@ -349,7 +349,10 @@ export type ExtMessage =
       readonly type: 'CLEAR_WARM_CACHE';
       readonly urlBucket?: string;
     }
-  | { readonly type: 'ENSURE_ADAPTIVE_RUNTIME' }
+  | {
+      readonly type: 'ENSURE_ADAPTIVE_RUNTIME';
+      readonly fallback?: boolean;
+    }
   | { readonly type: 'URL_CHANGED'; readonly url: string };
 
 export type ExtMessageType = ExtMessage['type'];

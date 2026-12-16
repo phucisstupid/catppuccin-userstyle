@@ -3,6 +3,10 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { foldDuplicateDarkLightRootBlocks } from '../scripts/compile-userstyles';
+import {
+  ALLOWED_FIRST_PARTY_URL_HOSTS_BY_BUNDLE,
+  auditBundleExternalUrls,
+} from '../scripts/compiler/verify';
 import { getAdapterMetadataById } from '../src/adapters/metadata';
 import { ACCENT_IDS, FLAVOR_IDS, PALETTES, getFlavorPalette } from '../src/shared/palette';
 import {
@@ -781,4 +785,49 @@ describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () 
       }
     }
   }, 60_000);
+
+  it('audits ALL 130/130 compiled bundles x 4 flavors for 0 third-party external URLs (removing giscus.catppuccin.com from github.json, Round 13 P1 #1)', () => {
+    const bundleFiles = fs
+      .readdirSync(GENERATED_STYLES_DIR)
+      .filter((f) => f.endsWith('.json'))
+      .sort();
+    expect(bundleFiles).toHaveLength(130);
+
+    const bundlesWithAllowedUrls = new Set<string>();
+
+    for (const file of bundleFiles) {
+      const bundle = JSON.parse(
+        fs.readFileSync(path.join(GENERATED_STYLES_DIR, file), 'utf8'),
+      ) as CompiledStyleBundle;
+      const matchAllBundle: CompiledStyleBundle = {
+        ...bundle,
+        groups: bundle.groups.map((g) => ({
+          ...g,
+          sections: g.sections.map((s) => ({ ...s, rules: [] })),
+        })),
+      };
+
+      for (const flavor of FLAVOR_IDS) {
+        const css = instantiateStyleBundle(
+          matchAllBundle,
+          flavor,
+          'mauve',
+          'https://example.com/',
+          'example.com',
+          false,
+        );
+        if (bundle.id === 'github') {
+          expect(css).not.toContain('giscus.catppuccin.com');
+        }
+        const matchedAllowed = auditBundleExternalUrls(bundle.id, flavor, css);
+        if (matchedAllowed.length > 0) {
+          bundlesWithAllowedUrls.add(bundle.id);
+        }
+      }
+    }
+
+    expect(Array.from(bundlesWithAllowedUrls).sort()).toEqual(
+      Object.keys(ALLOWED_FIRST_PARTY_URL_HOSTS_BY_BUNDLE).sort(),
+    );
+  });
 });

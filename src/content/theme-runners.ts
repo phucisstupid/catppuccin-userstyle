@@ -19,7 +19,10 @@ import {
 } from './engine-resolution';
 import type { FastThemeCacheEntry, WarmCacheWriter } from './fast-cache';
 import type { RootThemeMetadata, StyleInjector } from './injector';
-import type { AdaptiveRuntimeSlot } from './runtime-slots';
+import type {
+  AdaptiveRuntimeSlot,
+  EnsureAdaptiveRuntimeOptions,
+} from './runtime-slots';
 
 export interface ThemeRunnerHost {
   readonly topFrame: boolean;
@@ -195,9 +198,10 @@ export async function runAdaptiveOnDemandAsync(
   plan: ResolvedThemePlan,
   startMs: number,
   generation: number,
+  options?: EnsureAdaptiveRuntimeOptions,
 ): Promise<PageDiagnostics> {
   try {
-    const runtime = await host.adaptiveSlot.ensureLoaded();
+    const runtime = await host.adaptiveSlot.ensureLoaded(options);
     if (!host.isCurrentGeneration(generation)) {
       return host.getDiagnostics();
     }
@@ -312,6 +316,7 @@ export async function runCuratedStyleFetchAsync(
         plan,
         params.startMs,
         params.generation,
+        { fallback: true },
       );
     }
     host.disableActiveEngines();

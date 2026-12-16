@@ -19,11 +19,15 @@ import {
 } from './index';
 import {
   broadcastSettingsToTabsInState,
+  clearPersistedSyncKeys,
   enrichPageDiagnosticsInState,
+  injectRuntimeIntoTab,
+  SYNC_KEYS_SESSION_KEY,
   syncAdaptiveContentScriptInState,
   syncCuratedFramesContentScriptInState,
   syncFileIconsContentScriptInState,
   syncPrepaintContentScriptInState,
+  syncSettingsSideEffects,
   updateTitleForTabInState,
 } from './script-sync';
 import {
@@ -47,7 +51,10 @@ export {
   ensureSettingsInitialized,
   handleRuntimeMessage,
   initBackground,
+  injectRuntimeIntoTab,
   isAuthorizedSender,
+  SYNC_KEYS_SESSION_KEY,
+  syncSettingsSideEffects,
   type BackgroundState,
   type FileIconsPackLoader,
   type StyleBundleLoader,
@@ -79,6 +86,7 @@ export function syncAdaptiveContentScript(
 
 export function clearFallbackCssCache(): void {
   resetFallbackAndSyncState(backgroundState);
+  void clearPersistedSyncKeys(backgroundState);
 }
 
 export function clearTabTitleCache(): void {

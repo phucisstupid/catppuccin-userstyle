@@ -12,7 +12,7 @@ Soothing pastel **Catppuccin** themes for Chrome and Firefox (Manifest V3) — f
 
 ## Build from Source
 
-Requires **Node.js 20+**. Builds and `.zip`/`.xpi` packaging run 100% offline and cross-platform (macOS, Linux, Windows) after `npm install`:
+Requires **Node.js 22+**. Builds and `.zip`/`.xpi` packaging run 100% offline and cross-platform (macOS, Linux, Windows) after `npm install`:
 
 ```bash
 npm install

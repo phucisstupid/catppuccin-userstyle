@@ -197,8 +197,12 @@ export function requestClearWarmCache(
   );
 }
 
-export function requestEnsureAdaptiveRuntime(): Promise<
-  ExtResponseFor<'ENSURE_ADAPTIVE_RUNTIME'>
-> {
-  return sendRuntimeMessage({ type: 'ENSURE_ADAPTIVE_RUNTIME' });
+export function requestEnsureAdaptiveRuntime(
+  options: { readonly fallback?: boolean } = {},
+): Promise<ExtResponseFor<'ENSURE_ADAPTIVE_RUNTIME'>> {
+  return sendRuntimeMessage(
+    options.fallback !== undefined
+      ? { type: 'ENSURE_ADAPTIVE_RUNTIME', fallback: options.fallback }
+      : { type: 'ENSURE_ADAPTIVE_RUNTIME' },
+  );
 }

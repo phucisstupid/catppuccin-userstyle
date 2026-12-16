@@ -60,6 +60,361 @@ const FLAGSHIP_VERIFY_TARGETS: readonly VerifyTarget[] = [
   { slug: 'linkedin', testUrl: 'https://www.linkedin.com/feed/', multiAccent: true },
 ];
 
+export const ALLOWED_FIRST_PARTY_URL_HOSTS_BY_BUNDLE: Readonly<
+  Record<string, ReadonlySet<string>>
+> = {
+  instagram: new Set(['static.cdninstagram.com']),
+  jisho: new Set(['assets.jisho.org']),
+  npm: new Set(['static-production.npmjs.com']),
+  quizlet: new Set(['assets.quizlet.com']),
+};
+
+export interface ExtractedExternalUrl {
+  readonly construct:
+    | '@import'
+    | 'url'
+    | 'src'
+    | 'image'
+    | 'image-set'
+    | '-webkit-image-set';
+  readonly url: string;
+}
+
+const CSS_HEX_ESCAPE_RE = /^\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/;
+const EXTERNAL_URL_SCHEME_RE = /^(?:https?:|[/\\]{2})/i;
+const REMOTE_IMPORT_SCHEME_RE = /^(?:https?:|[/\\]{2}|data:|blob:)/i;
+
+function isCssIdentChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[a-zA-Z0-9_-]/.test(ch);
+}
+
+function decodeCssEscapedText(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; ) {
+    if (raw[i] === '\\') {
+      if (raw[i + 1] === '\r' && raw[i + 2] === '\n') {
+        i += 3;
+        continue;
+      }
+      if (
+        raw[i + 1] === '\n' ||
+        raw[i + 1] === '\r' ||
+        raw[i + 1] === '\f'
+      ) {
+        i += 2;
+        continue;
+      }
+      const hexMatch = CSS_HEX_ESCAPE_RE.exec(raw.slice(i));
+      if (hexMatch) {
+        const cp = parseInt(hexMatch[1]!, 16);
+        out +=
+          cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)
+            ? '\uFFFD'
+            : String.fromCodePoint(cp);
+        i += hexMatch[0].length;
+        continue;
+      }
+      if (i + 1 < raw.length) {
+        out += raw[i + 1]!;
+        i += 2;
+        continue;
+      }
+    }
+    out += raw[i]!;
+    i++;
+  }
+  return out;
+}
+
+function skipCssWsAndComments(css: string, start: number): number {
+  let i = start;
+  while (i < css.length) {
+    const ch = css[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f') {
+      i++;
+      continue;
+    }
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      i = end === -1 ? css.length : end + 2;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function readCssQuotedString(
+  css: string,
+  start: number,
+): { value: string; nextIndex: number } {
+  const quote = css[start]!;
+  let i = start + 1;
+  const contentStart = i;
+  while (i < css.length) {
+    const ch = css[i]!;
+    if (ch === '\\') {
+      i += ch === '\\' && css[i + 1] === '\r' && css[i + 2] === '\n' ? 3 : 2;
+      continue;
+    }
+    if (ch === quote) {
+      const raw = css.slice(contentStart, i);
+      return { value: decodeCssEscapedText(raw), nextIndex: i + 1 };
+    }
+    i++;
+  }
+  return {
+    value: decodeCssEscapedText(css.slice(contentStart)),
+    nextIndex: css.length,
+  };
+}
+
+function readCssIdent(
+  css: string,
+  start: number,
+): { ident: string; nextIndex: number } {
+  let i = start;
+  while (i < css.length) {
+    const ch = css[i]!;
+    if (ch === '\\') {
+      const hexMatch = CSS_HEX_ESCAPE_RE.exec(css.slice(i));
+      if (hexMatch) {
+        i += hexMatch[0].length;
+      } else {
+        i += 2;
+      }
+      continue;
+    }
+    if (isCssIdentChar(ch)) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return {
+    ident: decodeCssEscapedText(css.slice(start, i)).toLowerCase(),
+    nextIndex: i,
+  };
+}
+
+function normalizeUrlCandidate(raw: string): string {
+  // Strip WHATWG leading/trailing C0 control characters + ASCII whitespace
+  return raw.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
+}
+
+/**
+ * Lexically scans CSS for external URLs inside `@import`, `url(...)`, `src(...)`,
+ * `image(...)`, `image-set(...)`, and `-webkit-image-set(...)` constructs.
+ */
+export function extractExternalCssUrls(css: string): ExtractedExternalUrl[] {
+  const found: ExtractedExternalUrl[] = [];
+  const len = css.length;
+
+  const pushIfExternal = (
+    construct: ExtractedExternalUrl['construct'],
+    rawValue: string,
+  ): void => {
+    const candidate = normalizeUrlCandidate(rawValue);
+    if (!candidate) return;
+    const re =
+      construct === '@import' ? REMOTE_IMPORT_SCHEME_RE : EXTERNAL_URL_SCHEME_RE;
+    if (re.test(candidate)) {
+      found.push({ construct, url: candidate });
+    }
+  };
+
+  const scanUrlFunctionArgs = (
+    construct: 'url' | 'src' | '@import',
+    openParenIdx: number,
+  ): number => {
+    let i = skipCssWsAndComments(css, openParenIdx + 1);
+    if (i >= len) return len;
+    if (css[i] === '"' || css[i] === "'") {
+      const q = readCssQuotedString(css, i);
+      pushIfExternal(construct, q.value);
+      i = q.nextIndex;
+    } else {
+      const argStart = i;
+      while (i < len) {
+        const ch = css[i]!;
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === ')' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f') {
+          break;
+        }
+        if (ch === '/' && css[i + 1] === '*') {
+          break;
+        }
+        i++;
+      }
+      pushIfExternal(construct, decodeCssEscapedText(css.slice(argStart, i)));
+    }
+    // Advance past closing ')'
+    let depth = 1;
+    while (i < len && depth > 0) {
+      const ch = css[i]!;
+      if (ch === '"' || ch === "'") {
+        i = readCssQuotedString(css, i).nextIndex;
+        continue;
+      }
+      if (ch === '/' && css[i + 1] === '*') {
+        const end = css.indexOf('*/', i + 2);
+        i = end === -1 ? len : end + 2;
+        continue;
+      }
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      i++;
+    }
+    return i;
+  };
+
+  const scanImageSetLikeArgs = (
+    construct: 'image' | 'image-set' | '-webkit-image-set',
+    openParenIdx: number,
+  ): number => {
+    let i = openParenIdx + 1;
+    let depth = 1;
+    while (i < len && depth > 0) {
+      i = skipCssWsAndComments(css, i);
+      if (i >= len) break;
+      const ch = css[i]!;
+      if (ch === ')') {
+        depth--;
+        i++;
+        continue;
+      }
+      if (ch === '(') {
+        depth++;
+        i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const q = readCssQuotedString(css, i);
+        pushIfExternal(construct, q.value);
+        i = q.nextIndex;
+        continue;
+      }
+      if (isCssIdentChar(ch) || ch === '\\') {
+        const prev = i > 0 ? css[i - 1] : undefined;
+        const { ident, nextIndex } = readCssIdent(css, i);
+        if (
+          !isCssIdentChar(prev) &&
+          css[nextIndex] === '(' &&
+          (ident === 'url' || ident === 'src')
+        ) {
+          i = scanUrlFunctionArgs(ident, nextIndex);
+          continue;
+        }
+        i = nextIndex > i ? nextIndex : i + 1;
+        continue;
+      }
+      i++;
+    }
+    return i;
+  };
+
+  for (let i = 0; i < len; ) {
+    const ch = css[i]!;
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      i = readCssQuotedString(css, i).nextIndex;
+      continue;
+    }
+    if (ch === '@') {
+      const { ident, nextIndex } = readCssIdent(css, i + 1);
+      if (ident === 'import') {
+        const afterWs = skipCssWsAndComments(css, nextIndex);
+        if (css[afterWs] === '"' || css[afterWs] === "'") {
+          const q = readCssQuotedString(css, afterWs);
+          pushIfExternal('@import', q.value);
+          i = q.nextIndex;
+          continue;
+        }
+        if (afterWs < len && (isCssIdentChar(css[afterWs]) || css[afterWs] === '\\')) {
+          const fn = readCssIdent(css, afterWs);
+          if (fn.ident === 'url' && css[fn.nextIndex] === '(') {
+            i = scanUrlFunctionArgs('@import', fn.nextIndex);
+            continue;
+          }
+        }
+      }
+      i = nextIndex;
+      continue;
+    }
+    if (isCssIdentChar(ch) || ch === '\\') {
+      const prev = i > 0 ? css[i - 1] : undefined;
+      const { ident, nextIndex } = readCssIdent(css, i);
+      if (!isCssIdentChar(prev) && css[nextIndex] === '(') {
+        if (ident === 'url' || ident === 'src') {
+          i = scanUrlFunctionArgs(ident, nextIndex);
+          continue;
+        }
+        if (
+          ident === 'image' ||
+          ident === 'image-set' ||
+          ident === '-webkit-image-set'
+        ) {
+          i = scanImageSetLikeArgs(ident, nextIndex);
+          continue;
+        }
+      }
+      i = nextIndex > i ? nextIndex : i + 1;
+      continue;
+    }
+    i++;
+  }
+
+  return found;
+}
+
+export function auditBundleExternalUrls(
+  bundleId: string,
+  flavor: FlavorId,
+  css: string,
+): string[] {
+  const extracted = extractExternalCssUrls(css);
+  const allowedHosts = ALLOWED_FIRST_PARTY_URL_HOSTS_BY_BUNDLE[bundleId];
+  const matchedAllowedHosts: string[] = [];
+
+  for (const item of extracted) {
+    if (item.construct === '@import') {
+      throw new Error(
+        `Disallowed external @import "${item.url}" in ${bundleId}.json (${flavor})`,
+      );
+    }
+
+    const normalized = item.url.replace(/^[/\\]{2}/, 'https://');
+    let hostname = '';
+    try {
+      hostname = new URL(normalized).hostname.toLowerCase();
+    } catch {
+      throw new Error(
+        `Malformed external ${item.construct}() URL "${item.url}" in ${bundleId}.json (${flavor})`,
+      );
+    }
+
+    if (!hostname || !allowedHosts?.has(hostname)) {
+      throw new Error(
+        `Disallowed third-party external URL in ${bundleId}.json (${flavor}) via ${item.construct}(): "${item.url}" (host "${hostname}" is not allowlisted)`,
+      );
+    }
+    matchedAllowedHosts.push(hostname);
+  }
+
+  return matchedAllowedHosts;
+}
+
 function makeMatchAllBundle(bundle: CompiledStyleBundle): CompiledStyleBundle {
   return {
     ...bundle,
@@ -293,6 +648,9 @@ export async function runVerification(
   let sharedBundleCount = 0;
   let totalSharedEntries = 0;
   let oledChecks = 0;
+  let externalUrlBundlesChecked = 0;
+  let allowlistedFirstPartyUrlHits = 0;
+  const allowlistedBundlesSeen = new Set<string>();
   const darkFlavors: readonly FlavorId[] = ['frappe', 'macchiato', 'mocha'];
 
   for (const file of files) {
@@ -387,34 +745,49 @@ export async function runVerification(
     }
 
     const allSectionBundle = makeMatchAllBundle(bundle);
-    for (const df of darkFlavors) {
+    // Audit external URLs across ALL 4 flavors (latte + 3 dark flavors)
+    for (const flavor of FLAVOR_IDS) {
       const stdCss = instantiateStyleBundle(
         allSectionBundle,
-        df,
+        flavor,
         'mauve',
         'https://example.com/',
         'example.com',
         false,
       );
-      const oledCss = instantiateStyleBundle(
-        allSectionBundle,
-        df,
-        'mauve',
-        'https://example.com/',
-        'example.com',
-        true,
-      );
-      if (stdCss.includes('`s') || oledCss.includes('`s')) {
+      if (stdCss.includes('`s')) {
         throw new Error(
-          `Unexpanded \`s token leaked into instantiated CSS in ${file} (${df})`,
+          `Unexpanded \`s token leaked into instantiated CSS in ${file} (${flavor})`,
         );
       }
-      const expectedOled = applyOledDeepening(stdCss, df);
-      if (oledCss !== expectedOled) {
-        throw new Error(`OLED deepening mismatch in ${file} (${df})`);
+      const allowedHits = auditBundleExternalUrls(bundle.id, flavor, stdCss);
+      if (allowedHits.length > 0) {
+        allowlistedFirstPartyUrlHits += allowedHits.length;
+        allowlistedBundlesSeen.add(bundle.id);
       }
-      oledChecks++;
+
+      if (darkFlavors.includes(flavor)) {
+        const oledCss = instantiateStyleBundle(
+          allSectionBundle,
+          flavor,
+          'mauve',
+          'https://example.com/',
+          'example.com',
+          true,
+        );
+        if (oledCss.includes('`s')) {
+          throw new Error(
+            `Unexpanded \`s token leaked into instantiated CSS in ${file} (${flavor} OLED)`,
+          );
+        }
+        const expectedOled = applyOledDeepening(stdCss, flavor);
+        if (oledCss !== expectedOled) {
+          throw new Error(`OLED deepening mismatch in ${file} (${flavor})`);
+        }
+        oledChecks++;
+      }
     }
+    externalUrlBundlesChecked++;
   }
 
   console.log(
@@ -424,6 +797,10 @@ export async function runVerification(
       `${oledChecks}/${oledChecks} OLED exact, ` +
       `raw=${(totalRaw / 1024 / 1024).toFixed(2)} MiB, ` +
       `zipped=${(totalZip / 1024 / 1024).toFixed(2)} MiB / ${(totalZip / 1024).toFixed(1)} KiB)`,
+  );
+  console.log(
+    `[verify] External-URL privacy audit PASSED across all ${externalUrlBundlesChecked}/${files.length} bundles x 4 flavors ` +
+      `(0 third-party URLs; ${allowlistedFirstPartyUrlHits} allowlisted first-party hits across: ${[...allowlistedBundlesSeen].sort().join(', ')})`,
   );
 
   // 2. Parallel 100.000% byte-for-byte fresh `less.render()` verification across ALL 128 upstream bundles

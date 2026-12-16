@@ -54,7 +54,7 @@ export function buildCuratedRenderKey(fields: CuratedRenderKeyFields): string {
 /**
  * Emit strictly theme-only Catppuccin scrollbar colors using direct resolved hex values
  * (works across all 130 curated sites without requiring `--ctp-*` tokens, changes ZERO
- * layout geometry, themes the root viewport scrollbar on both Chrome 121+ and Firefox 121+,
+ * layout geometry, themes the root viewport scrollbar on both Chrome 121+ and Firefox 140+,
  * and resets `scrollbar-color:auto` on `:where(body)` under `@supports selector(::-webkit-scrollbar)`
  * so Chromium nested carousels/rails using `::-webkit-scrollbar{display:none|width:0}` stay hidden).
  */

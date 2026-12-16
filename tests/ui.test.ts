@@ -2021,5 +2021,91 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       expect(getUpsertMsgs().length).toBe(beforeCancel + 1);
       expect(adaptiveBtn.getAttribute('aria-checked')).toBe('true');
     });
+
+    it('enforces WCAG 2.1 SC 1.4.11 (>= 3.0:1) keyboard focus indicators via --ui-link-text across all 112 pairs and ships @media (forced-colors: active) support across all UI stylesheets (Round 13)', () => {
+      // 1. All 112 normal+OLED pairs achieve >= 3.0:1 (in fact >= 4.5:1) for --ui-link-text focus rings
+      for (const oledCrust of [false, true] as const) {
+        for (const flavorId of FLAVOR_IDS) {
+          const palette = getFlavorPalette(flavorId, oledCrust);
+          const groupBg: readonly [number, number, number] = palette.dark
+            ? [
+                Math.round(palette.colors.surface0.rgb[0] * 0.38 + palette.colors.base.rgb[0] * 0.62),
+                Math.round(palette.colors.surface0.rgb[1] * 0.38 + palette.colors.base.rgb[1] * 0.62),
+                Math.round(palette.colors.surface0.rgb[2] * 0.38 + palette.colors.base.rgb[2] * 0.62),
+              ]
+            : [
+                Math.round(255 * 0.68 + palette.colors.base.rgb[0] * 0.32),
+                Math.round(255 * 0.68 + palette.colors.base.rgb[1] * 0.32),
+                Math.round(255 * 0.68 + palette.colors.base.rgb[2] * 0.32),
+              ];
+          for (const accent of ACCENT_IDS) {
+            const linkRgb = hexToRgb(computeAccessibleLinkColor(palette, accent));
+            const label = `${flavorId}/${accent}${oledCrust ? ' (oled)' : ''}`;
+            expect(
+              contrastRatio(linkRgb, palette.colors.base.rgb),
+              `${label} focus ring on --ctp-base`,
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(
+              contrastRatio(linkRgb, groupBg),
+              `${label} focus ring on --ui-card`,
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+        }
+      }
+
+      // 2. ZERO :focus or :focus-visible rule blocks in theme.css, popup.css, or options.css may use raw var(--ctp-accent)
+      const focusRuleRegex = /([^{}]*:focus(?:-visible)?[^{}]*)\{([^}]*)\}/g;
+      for (const [name, css] of [
+        ['theme.css', THEME_CSS],
+        ['popup.css', POPUP_CSS],
+        ['options.css', OPTIONS_CSS],
+      ] as const) {
+        const focusBlocks: Array<{ selector: string; body: string }> = [];
+        for (const m of css.matchAll(focusRuleRegex)) {
+          focusBlocks.push({ selector: m[1]!.trim(), body: m[2]! });
+        }
+        expect(focusBlocks.length, `${name} defines focus indicators`).toBeGreaterThan(0);
+        for (const block of focusBlocks) {
+          expect(
+            block.body,
+            `${name} focus rule "${block.selector}" must use var(--ui-link-text), not raw var(--ctp-accent)`,
+          ).not.toContain('var(--ctp-accent)');
+        }
+      }
+      expect(THEME_CSS).toMatch(/:focus-visible\s*\{[^}]*var\(--ui-link-text\)/);
+      expect(POPUP_CSS).toMatch(
+        /\.pop-switch\s+input:focus-visible\s*\+\s*\.pop-switch-track\s*\{[^}]*var\(--ui-link-text\)/,
+      );
+      expect(OPTIONS_CSS).toMatch(
+        /\.opt-switch\s+input:focus-visible\s*\+\s*\.opt-switch-track\s*\{[^}]*var\(--ui-link-text\)/,
+      );
+
+      // 3. Windows High Contrast Mode: @media (forced-colors: active) present in all 3 stylesheets
+      //    covering switches (Canvas/CanvasText/Highlight/HighlightText) and .accent-dot (forced-color-adjust: none)
+      for (const [name, css] of [
+        ['theme.css', THEME_CSS],
+        ['popup.css', POPUP_CSS],
+        ['options.css', OPTIONS_CSS],
+      ] as const) {
+        expect(css, `${name} includes @media (forced-colors: active)`).toMatch(
+          /@media\s*\(\s*forced-colors\s*:\s*active\s*\)/,
+        );
+      }
+      for (const [name, css] of [
+        ['popup.css', POPUP_CSS],
+        ['options.css', OPTIONS_CSS],
+      ] as const) {
+        const fcIdx = css.search(/@media\s*\(\s*forced-colors\s*:\s*active\s*\)/);
+        const fcSection = css.slice(fcIdx);
+        expect(fcSection, `${name} forced-colors switch track uses Highlight`).toContain('Highlight');
+        expect(fcSection, `${name} forced-colors switch thumb uses CanvasText`).toContain('CanvasText');
+        expect(fcSection, `${name} forced-colors checked thumb uses HighlightText`).toContain(
+          'HighlightText',
+        );
+        expect(fcSection, `${name} forced-colors preserves .accent-dot swatch colors`).toMatch(
+          /\.accent-dot[^{]*\{[^}]*forced-color-adjust\s*:\s*none/,
+        );
+      }
+    });
   });
 });

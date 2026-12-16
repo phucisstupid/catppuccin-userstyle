@@ -32,7 +32,14 @@ interface StaticAssetGroup {
 }
 
 const ROOT = process.cwd();
-const MAX_STRICT_CONTENT_JS_BYTES = 85 * 1024;
+const STRICT_BUNDLE_BUDGET_BYTES: Readonly<Record<string, number>> = {
+  background: 95 * 1024,
+  content: 85 * 1024,
+  adaptive: 48 * 1024,
+  'file-icons': 60 * 1024,
+  popup: 40 * 1024,
+  options: 88 * 1024,
+};
 const DIST_ROOT = path.join(ROOT, 'dist');
 const MANIFESTS_DIR = path.join(ROOT, 'manifests');
 const PUBLIC_ICONS_DIR = path.join(ROOT, 'public', 'icons');
@@ -197,7 +204,7 @@ function buildManifest(
   target: BrowserTarget,
   outDir: string,
   extVersion: string,
-): void {
+): Record<string, unknown> {
   const base = readJson(path.join(MANIFESTS_DIR, 'base.json'));
   const overlay = readJson(path.join(MANIFESTS_DIR, `${target}.json`));
   const merged = deepMerge(base, overlay);
@@ -209,6 +216,37 @@ function buildManifest(
     `${JSON.stringify(merged, null, 2)}\n`,
     'utf8',
   );
+  return merged;
+}
+
+function resolveEsbuildTarget(
+  target: BrowserTarget,
+  manifest: Record<string, unknown>,
+): string[] {
+  if (target === 'chrome') {
+    const raw =
+      typeof manifest.minimum_chrome_version === 'string'
+        ? manifest.minimum_chrome_version
+        : '';
+    const major = Number.parseInt(raw, 10);
+    if (!Number.isInteger(major) || major < 121) {
+      throw new Error(
+        `Invalid Chrome minimum_chrome_version "${raw}" in manifests/chrome.json`,
+      );
+    }
+    return [`chrome${major}`];
+  }
+  const bss = manifest.browser_specific_settings as
+    | { gecko?: { strict_min_version?: string } }
+    | undefined;
+  const raw = bss?.gecko?.strict_min_version ?? '';
+  const major = Number.parseInt(raw, 10);
+  if (!Number.isInteger(major) || major < 140) {
+    throw new Error(
+      `Invalid Firefox strict_min_version "${raw}" in manifests/firefox.json`,
+    );
+  }
+  return [`firefox${major}`];
 }
 
 function copyIcons(outDir: string): void {
@@ -451,7 +489,7 @@ async function buildTarget(
   logs.push(`\nBuilding ${target} MV3 -> ${path.relative(ROOT, outDir)}`);
 
   const extVersion = readExtensionVersion();
-  buildManifest(target, outDir, extVersion);
+  const manifest = buildManifest(target, outDir, extVersion);
   copyIcons(outDir);
   emitPrepaintCss(outDir, logs);
   const missingAssets = [
@@ -462,7 +500,7 @@ async function buildTarget(
   ];
 
   const missingEntries: string[] = [];
-  const esbuildTarget = target === 'chrome' ? ['chrome112'] : ['firefox121'];
+  const esbuildTarget = resolveEsbuildTarget(target, manifest);
 
   for (const entry of ENTRIES) {
     const absSrc = path.join(ROOT, entry.src);
@@ -506,14 +544,15 @@ async function buildTarget(
         logs.push(
           `  [ok]   ${path.relative(outDir, path.resolve(ROOT, outPath))} (${formatSize(meta.bytes)})`,
         );
+        const maxBudgetBytes = STRICT_BUNDLE_BUDGET_BYTES[entry.name];
         if (
           options.isStrict &&
           !options.isDev &&
-          entry.name === 'content' &&
-          meta.bytes > MAX_STRICT_CONTENT_JS_BYTES
+          maxBudgetBytes !== undefined &&
+          meta.bytes > maxBudgetBytes
         ) {
           throw new Error(
-            `Strict build failed for ${target}: content.js (${formatSize(meta.bytes)}) exceeds ${formatSize(MAX_STRICT_CONTENT_JS_BYTES)} budget.`,
+            `Strict build failed for ${target}: ${entry.outfile} (${formatSize(meta.bytes)}) exceeds ${formatSize(maxBudgetBytes)} budget.`,
           );
         }
       }

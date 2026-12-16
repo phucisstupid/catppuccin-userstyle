@@ -50,6 +50,7 @@ export interface ScriptingCssInjection {
   readonly target: {
     readonly tabId: number;
     readonly frameIds?: number[];
+    readonly documentIds?: string[];
     readonly allFrames?: boolean;
   };
   readonly css: string;
@@ -75,6 +76,7 @@ export interface ScriptingScriptExecution {
   readonly target: {
     readonly tabId: number;
     readonly frameIds?: number[];
+    readonly documentIds?: string[];
     readonly allFrames?: boolean;
   };
   readonly files: string[];

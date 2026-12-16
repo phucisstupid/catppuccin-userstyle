@@ -489,13 +489,13 @@ function lintManifestsAndHtml(issues: LintIssue[]): void {
           ? parsed.minimum_chrome_version
           : '0',
       );
-      if (Number.isNaN(minChrome) || minChrome < 112) {
+      if (Number.isNaN(minChrome) || minChrome < 121) {
         issues.push({
           file: rel,
           line: 1,
           col: 1,
           rule: 'chrome-min-version',
-          message: `Chrome minimum_chrome_version must be >= 112 for 10 MB storage.session quota (found ${String(parsed.minimum_chrome_version ?? 'missing')}).`,
+          message: `Chrome minimum_chrome_version must be >= 121 for 10 MB storage.local/session quota and CSS scrollbar-color (found ${String(parsed.minimum_chrome_version ?? 'missing')}).`,
         });
       }
     }
@@ -505,13 +505,13 @@ function lintManifestsAndHtml(issues: LintIssue[]): void {
         | { gecko?: { strict_min_version?: string } }
         | undefined;
       const minVer = Number.parseFloat(bss?.gecko?.strict_min_version ?? '0');
-      if (Number.isNaN(minVer) || minVer < 121) {
+      if (Number.isNaN(minVer) || minVer < 140) {
         issues.push({
           file: rel,
           line: 1,
           col: 1,
           rule: 'firefox-min-version',
-          message: `Firefox strict_min_version must be >= 121.0 for :has() and storage.session (found ${bss?.gecko?.strict_min_version ?? 'missing'}).`,
+          message: `Firefox strict_min_version must be >= 140.0 for AMO data_collection_permissions and ESR support (found ${bss?.gecko?.strict_min_version ?? 'missing'}).`,
         });
       }
     }

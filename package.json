@@ -20,8 +20,9 @@
     "icons": "tsx scripts/generate-icons.ts",
     "lint": "tsx scripts/lint.ts",
     "typecheck": "tsc -p tsconfig.src.json --noEmit && tsc -p tsconfig.node.json --noEmit",
-    "pretest": "node -e \"import('node:fs').then(async fs=>{if(!fs.existsSync('dist/chrome/manifest.json')||!fs.existsSync('dist/firefox/manifest.json')){const cp=await import('node:child_process');cp.execSync('npm run package',{stdio:'inherit'})}})\"",
+    "pretest": "node -e \"import('node:fs').then(async fs=>{let needPkg=false;if(!fs.existsSync('generated/styles/github.json')||!fs.existsSync('generated/icons/file-explorer-icons.json')){const cp=await import('node:child_process');cp.execSync('npm run compile:styles && npm run compile:icons',{stdio:'inherit'});needPkg=true}if(needPkg||!fs.existsSync('dist/chrome/manifest.json')||!fs.existsSync('dist/firefox/manifest.json')){const cp=await import('node:child_process');cp.execSync('npm run package',{stdio:'inherit'})}})\"",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "audit:perf": "tsx tests/perf-audit.ts",
     "audit:visual": "tsx tests/visual-verify.ts",
@@ -31,6 +32,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@vitest/coverage-v8": "^3.2.7",
     "esbuild": "^0.25.0",
     "happy-dom": "^17.0.0",
     "less": "^4.9.1",
@@ -40,6 +42,6 @@
     "vitest": "^3.0.5"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   }
 }

@@ -15,7 +15,6 @@ import {
   type BrowserMessageSender,
   type BrowserTab,
 } from '../shared/browser-api';
-import { matchFileExplorerProvider } from '../shared/file-icons';
 import { isExtMessage, sendTabMessage } from '../shared/messaging';
 import {
   exportSettingsJson,
@@ -27,7 +26,6 @@ import {
   normalizeHostname,
   removeSiteRule,
   replaceSiteRule,
-  resolveEffectiveConfig,
   saveSettings,
   toggleSiteEnabled,
   updateSettings,
@@ -45,6 +43,7 @@ import {
 import {
   broadcastSettingsToTabsInState,
   enrichPageDiagnosticsInState,
+  injectRuntimeIntoTab,
   syncSettingsSideEffects,
   tabNeedsAdaptiveRuntime,
   updateTitleForTabInState,
@@ -250,34 +249,12 @@ export async function handleRuntimeMessageInState(
         });
         // If no content script listener was active yet (e.g. Firefox MV3 right
         // after granting optional host permissions on an already-open tab),
-        // inject `content.js` (+ `file-icons.js` when matched) and retry once.
+        // inject the runtime via shared `injectRuntimeIntoTab()` and retry once.
         if (!res.ok) {
           try {
-            const host = extractHostnameFromUrl(tab.url);
-            if (host && tabNeedsAdaptiveRuntime(settings, tab.url, host)) {
-              await scriptingApi.executeScript({
-                target: { tabId: tab.id, allFrames: false },
-                files: ['adaptive.js'],
-              });
-            }
-            await scriptingApi.executeScript({
-              target: { tabId: tab.id, allFrames: false },
-              files: ['content.js'],
+            await injectRuntimeIntoTab(tab.id, tab.url, settings, {
+              forceContent: true,
             });
-            if (
-              host &&
-              settings.globalEnabled &&
-              settings.fileExplorerIcons.enabled &&
-              matchFileExplorerProvider(host, settings.fileExplorerIcons) &&
-              resolveEffectiveConfig(settings, host, true).enabled
-            ) {
-              await scriptingApi
-                .executeScript({
-                  target: { tabId: tab.id, allFrames: false },
-                  files: ['file-icons.js'],
-                })
-                .catch(() => {});
-            }
             res = await sendTabMessage(tab.id, {
               type: 'REAPPLY_THEME',
               tabId: tab.id,
@@ -447,7 +424,11 @@ export async function handleRuntimeMessageInState(
       }
       const host = extractHostnameFromUrl(tabUrl);
       const settings = await loadSettings();
-      if (!host || !tabNeedsAdaptiveRuntime(settings, tabUrl, host)) {
+      const allowCuratedFallback = message.fallback === true;
+      if (
+        !host ||
+        !tabNeedsAdaptiveRuntime(settings, tabUrl, host, allowCuratedFallback)
+      ) {
         return { ok: true, injected: false };
       }
       try {

@@ -38,8 +38,10 @@ import {
   buildCuratedFramesSettingsKey,
   buildFileIconsSettingsKey,
   buildPrepaintSettingsKey,
+  clearPersistedSyncKeys,
   computeTabTitle,
   injectContentIntoOpenTabs,
+  persistSyncKeysToSession,
   syncAdaptiveContentScriptInState,
   syncCuratedFramesContentScriptInState,
   syncFileIconsContentScriptInState,
@@ -75,6 +77,7 @@ export function initBackground(): void {
       const settings = await withSelfSettingsSave(backgroundState, () =>
         ensureSettingsInitialized(),
       );
+      await clearPersistedSyncKeys(backgroundState);
       await syncSettingsSideEffects(
         backgroundState,
         settings,
@@ -122,6 +125,8 @@ export function initBackground(): void {
           },
         ),
       ]);
+      backgroundState.syncKeysHydrated = true;
+      await persistSyncKeysToSession(backgroundState);
     })().catch(() => {});
   });
 

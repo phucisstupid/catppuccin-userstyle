@@ -36,7 +36,7 @@ The extension combines **129 curated websites** (plus 1 companion overlay = **13
   - `slot-packer.ts` & `lcs-unifier.ts` — fine quoted-string SVG sub-tokenization, Schema v2 backtick `` ` `` slot packing, and rule+declaration-level LCS 4-flavor unification.
   - `shared-pool.ts` — DEFLATE-9-gated bundle-level `shared` SVG & rule-body pool (`bundle.shared` referenced via recursive `` `s<idx>` `` tokens).
   - `codegen.ts` — emits the lean runtime matcher (`src/adapters/generated/upstream-matcher.ts`) and compact UI/background metadata catalog (`src/adapters/generated/upstream-catalog.ts`).
-  - `verify.ts` — parallel verifier covering **every single one of the 130/130 bundles**: **390/390** OLED exactness checks across all 130 bundles × 3 dark flavors, plus **878/878** fresh `less.render()` + custom byte-for-byte checks (all 56 flavor×accent combinations on flagship & custom bundles, multi-accent combinations on secondary flagship bundles, and representative light/dark combinations across every remaining bundle).
+  - `verify.ts` — parallel verifier covering **every single one of the 130/130 bundles**: **390/390** OLED exactness checks across all 130 bundles × 3 dark flavors, **0** third-party external URLs across all 130 bundles × 4 flavors (auditing `url()`, `image-set()`, `-webkit-image-set()`, `image()`, `src()`, and `@import` against an explicit first-party per-bundle allowlist: `instagram`, `jisho`, `npm`, `quizlet`), plus **878/878** fresh `less.render()` + custom byte-for-byte checks (all 56 flavor×accent combinations on flagship & custom bundles, multi-accent combinations on secondary flagship bundles, and representative light/dark combinations across every remaining bundle).
 - Emits **130 Schema v2** unified 4-flavor bundles (`generated/styles/<slug>.json`, `~4.2 MiB` raw / `~0.9 MiB` DEFLATE-9 zipped). Runtime instantiation (`instantiateStyleBundle()` in `src/shared/style-template.ts`) uses `WeakMap`-cached slot-level OLED deepening (`~0.03–0.3 ms`).
 
 ### Web File Explorer Icons Compiler (`scripts/compile-file-icons.ts`)
@@ -51,7 +51,7 @@ The extension combines **129 curated websites** (plus 1 companion overlay = **13
   - `script-sync.ts` synchronizes dynamic MV3 scripts (`ctp-prepaint`, `ctp-adaptive`, `ctp-file-icons`, and `ctp-curated-frames` scoped exclusively to dedicated curated iframe host/path patterns — `viewscreen.githubusercontent.com`, `notebooks.githubusercontent.com`, `ogs.google.com`, YouTube `/embed/*` & `/live_chat*`, MDN `interactive-examples.mdn.mozilla.net`, Twitch `discuss.dev.twitch.com/embed/topics*`, Discord `/widget*`, and Spotify `/embed/*` — with zero double-evaluation on ordinary top-level pages, since dedicated iframe patterns like `/embed/*`, `/live_chat*`, `/widget*`, and `ogs.google.com` only match embed URLs and `window.__ctpContentLoaded` guards direct top-level navigation to an embed URL) atomically via `scripting.updateContentScripts()` when already registered (omitting empty `excludeMatches` for Firefox MV3 compatibility and preserving enabled subdomains under disabled parent domains), plus live `scripting.executeScript` activation on install/update, Firefox `permissions.onAdded` host-permission grant, and open git tabs.
   - `message-router.ts` validates every runtime message payload (`isExtMessage()`) and enforces fail-closed own-extension sender verification (`sender.id` + `sender.url` matching own extension origin, and own `sender.tab.url` when `sender.tab` is populated — permitting both the Popup and own-extension `options.html` tabs under `options_ui.open_in_tab: true`, while strictly rejecting web content scripts, missing-URL senders, external pages, and foreign extensions). Content scripts are restricted to read-only style/settings/icon queries, origin-bound `GET_WARM_CACHE`/`SET_WARM_CACHE`/`CLEAR_WARM_CACHE` (origin derived exclusively from `sender.url`/`sender.tab.url`), on-demand `ENSURE_ADAPTIVE_RUNTIME` injection, and own-frame CSP fallback capped at 2 MiB.
 - **Shared settings, queues & sanitization (`src/shared/storage.ts`, `src/shared/css-sanitize.ts`, `src/shared/serial-queue.ts`)**: serializes async storage/background operations via shared `createSerialQueue()`, skips no-op writes, commits cache only after `storage.local.set()` resolves, strips remote `@import` rules (including `data:`/`blob:`, CSS backslash-escape, and escaped-newline line-continuation obfuscation) and remote `url(https?://...)`/`url(//...)` references with UTF-8 byte-length (`TextEncoder`) codepoint-safe custom CSS capping, and validates RFC 1035 / IDN hostnames.
-- **Packaging, CI & anti-fingerprinting**: `styles/*`, `icons-pack/*`, and `prepaint/*` are **never** declared in `web_accessible_resources` (preventing extension fingerprinting), packaged `.zip`/`.xpi` archives include root and upstream MIT license notices under `licenses/`, and CI validates `dist/firefox` with pinned Mozilla `web-ext@8.10.0 lint` alongside minimum + latest Chrome for Testing (`121` + `stable`, `e2e-extension.ts`) and Firefox BiDi (`140` ESR + `latest`, `e2e-firefox.ts`) E2E suites.
+- **Packaging, CI & anti-fingerprinting**: `styles/*`, `icons-pack/*`, and `prepaint/*` are **never** declared in `web_accessible_resources` (preventing extension fingerprinting), packaged `.zip`/`.xpi` archives include root and upstream MIT license notices under `licenses/`, `scripts/build.ts` enforces strict per-entry raw bundle budgets across all 6 entrypoints (`background.js`, `content.js`, `adaptive.js`, `file-icons.js`, `popup.js`, `options.js`) with manifest-derived esbuild targets (`chrome121` / `firefox140`), and CI validates Node `22`/`24`, `npm run test:coverage` v8 thresholds, pinned Mozilla `web-ext@8.10.0 lint`, Chrome for Testing (`121` + `stable`, `e2e-extension.ts`), and pinned Firefox BiDi (`140.0esr` + `latest`, `e2e-firefox.ts`) E2E suites.
 
 ---
 
@@ -102,7 +102,7 @@ scripts/
   compile-userstyles.ts                # Thin CLI + parallel worker pool orchestrating scripts/compiler/*
   compiler/                            # Modular LESS compiler (types, css-utils, selector-fold, shared-pool, slot-packer, lcs-unifier, less-pipeline, codegen, verify)
   compile-file-icons.ts                # Offline 656-SVG & 2,372-association Schema v2 pack compiler & --verify
-  build.ts                             # Parallel Chrome & Firefox esbuild bundler, UI HTML/CSS minifier, prepaint/asset/licenses emitter & pure-Node ZIP packager
+  build.ts                             # Parallel Chrome & Firefox esbuild bundler (manifest-derived targets + 6 per-entry budgets), UI HTML/CSS minifier, prepaint/asset/licenses emitter & pure-Node ZIP packager
   lint.ts                              # Zero-dependency offline TypeScript-AST, CSP & MV3 security/privacy static linter
   generate-icons.ts                    # Reproducible supersampled PNG + SVG extension icon generator
 src/
@@ -112,6 +112,7 @@ src/
   content/                             # Origin-bound fast-cache client, engine-resolution, theme-runners, curated-loader, injector, base-css, observer, media-query, runtime-liveness, runtime-slots, diagnostics, testing, adaptive-bridge, file-icons-bridge, dynamic adaptive-entry & modular adaptive engine (adaptive, adaptive-color, adaptive-css), dynamic file-icons-entry & file-explorer-icons (+ file-icons/{providers,styles})
   ui/                                  # Modular live-themed Popup (popup/{popup,state,preview-mock}, WAI-ARIA, Firefox permission banner) and 4-view Options dashboard (options, state, view-{theme,websites,icons,advanced})
 tests/                                 # Vitest unit, integration, manifest, fidelity, zero-flash, performance audit (perf-audit.ts), shared CDP helpers (cdp-helpers.ts), real-extension Chromium CDP E2E (e2e-extension.ts), Firefox BiDi E2E (e2e-firefox.ts), and visual suites (visual-verify.ts)
+vitest.config.ts                       # Vitest runner & v8 coverage threshold configuration (`npm run test:coverage`)
 docs/
   architecture.md                      # This technical reference
 ```
@@ -124,7 +125,7 @@ docs/
 |---|---|
 | `npm run build:all` | Compile all 130 style bundles + 656 file explorer icons + strict Chrome & Firefox MV3 build |
 | `npm run compile:styles` | Compile all 130 Schema v2 style bundles offline into `generated/styles/` (SHA-256 incrementally cached) |
-| `npm run compile:styles:verify` | Compile and verify every one of the 130/130 bundles (878/878 fresh LESS+custom byte-for-byte checks: all 56 flavor×accent combos on flagship/custom + representative light/dark combos on remaining bundles, plus 390/390 OLED checks) |
+| `npm run compile:styles:verify` | Compile and verify every one of the 130/130 bundles (878/878 fresh LESS+custom byte-for-byte checks, 390/390 OLED checks, and 0 third-party external URLs across all 130 bundles × 4 flavors) |
 | `npm run compile:icons` | Compile all 656 file explorer icons & 2,372 associations offline into `generated/icons/` |
 | `npm run compile:icons:verify` | Compile and audit all 656 SVGs, 2,372 associations, and MIT license files |
 | `npm run build` | Production esbuild build for Chrome (`dist/chrome`) and Firefox (`dist/firefox`) |
@@ -136,7 +137,8 @@ docs/
 | `npm run icons` | Regenerate extension icons in `public/icons/` |
 | `npm run lint` | Offline TypeScript-AST, CSP, and MV3 security/privacy static linter |
 | `npm run typecheck` | Strict TypeScript type-check (`tsconfig.src.json` DOM-only + `tsconfig.node.json` scripts/tests) |
-| `npm test` / `npm run test:watch` | Run full Vitest suite (`pretest` automatically runs `npm run package` on a fresh clone if `dist/` is missing; 0 ms no-op once built) |
+| `npm test` / `npm run test:watch` | Run full Vitest suite (`pretest` automatically compiles `generated/` styles/icons and runs `npm run package` on a fresh clone if either `generated/` or `dist/` is missing; 0 ms no-op once built) |
+| `npm run test:coverage` | Run full Vitest suite with v8 coverage threshold gate (`vitest.config.ts`, enforced in Node `22`/`24` CI) |
 | `npm run audit:perf` | Run zero-flash & runtime performance benchmark suite (`tests/perf-audit.ts`) |
 | `npm run audit:visual` | Run headless Chromium screenshot & zero-flash visual verification (`tests/visual-verify.ts`) |
 | `npm run e2e:chrome` | Run live unpacked Chromium MV3 end-to-end suite via CDP (`tests/e2e-extension.ts`) |

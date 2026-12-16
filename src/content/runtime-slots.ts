@@ -30,6 +30,10 @@ import type { RuntimeLivenessCheck } from './runtime-liveness';
 // Dynamic `adaptive.js` Runtime Slot (Zero Static Import of `adaptive.ts`)
 // ---------------------------------------------------------------------------
 
+export interface EnsureAdaptiveRuntimeOptions {
+  readonly fallback?: boolean;
+}
+
 export class AdaptiveRuntimeSlot {
   private readonly doc: Document;
   private readonly win: Window;
@@ -37,7 +41,9 @@ export class AdaptiveRuntimeSlot {
   private readonly isRuntimeAlive: RuntimeLivenessCheck;
   private readonly explicitRuntime: AdaptiveRuntimeBridge | null | undefined;
   private readonly explicitEnsureFn:
-    | (() => Promise<ExtResponseFor<'ENSURE_ADAPTIVE_RUNTIME'>>)
+    | ((
+        options?: EnsureAdaptiveRuntimeOptions,
+      ) => Promise<ExtResponseFor<'ENSURE_ADAPTIVE_RUNTIME'>>)
     | undefined;
 
   private harmonizer: AdaptiveHarmonizerHandle | null = null;
@@ -49,9 +55,9 @@ export class AdaptiveRuntimeSlot {
     readonly sliceBudgetMs?: number;
     readonly isRuntimeAlive: RuntimeLivenessCheck;
     readonly explicitRuntime?: AdaptiveRuntimeBridge | null;
-    readonly explicitEnsureFn?: () => Promise<
-      ExtResponseFor<'ENSURE_ADAPTIVE_RUNTIME'>
-    >;
+    readonly explicitEnsureFn?: (
+      options?: EnsureAdaptiveRuntimeOptions,
+    ) => Promise<ExtResponseFor<'ENSURE_ADAPTIVE_RUNTIME'>>;
   }) {
     this.doc = options.doc;
     this.win = options.win;
@@ -134,7 +140,9 @@ export class AdaptiveRuntimeSlot {
     }
   }
 
-  public async ensureLoaded(): Promise<AdaptiveRuntimeBridge | null> {
+  public async ensureLoaded(
+    options?: EnsureAdaptiveRuntimeOptions,
+  ): Promise<AdaptiveRuntimeBridge | null> {
     const immediate = this.resolveRuntime();
     if (immediate) {
       return immediate;
@@ -157,7 +165,7 @@ export class AdaptiveRuntimeSlot {
     this.win[ADAPTIVE_READY_CALLBACK_KEY] = onReady;
 
     try {
-      const injectTask = ensureFn()
+      const injectTask = (options ? ensureFn(options) : ensureFn())
         .then(() => this.resolveRuntime())
         .catch(() => this.resolveRuntime());
       return await Promise.race([readyPromise, injectTask]);
