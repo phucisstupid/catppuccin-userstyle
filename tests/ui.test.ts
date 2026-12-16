@@ -3123,5 +3123,27 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
         expect(siteToggle.disabled, tc.label).toBe(true);
       }
     });
+
+    it('keeps interactive controls inside #view-icons.is-icons-disabled .section-block at full opacity (>= 4.5:1 WCAG 2.1 AA) while dimming only decorative .icon-preview-img glyphs (Round 30 #3)', () => {
+      // Never dim interactive controls/text inside `.section-block` when File Icons master toggle is OFF
+      expect(OPTIONS_CSS).not.toMatch(/#view-icons\.is-icons-disabled[^{]*\.section-block\b/);
+      // Subtle paused indicator applies ONLY to purely decorative `.icon-preview-img` glyphs
+      expect(OPTIONS_CSS).toMatch(/#view-icons\.is-icons-disabled\s+\.icon-preview-img\s*\{/);
+
+      // Verify full-opacity primary text & muted text keep >= 4.5:1 WCAG 2.1 AA contrast across all 4 flavors (normal + OLED)
+      for (const flavorId of FLAVOR_IDS) {
+        for (const oled of [false, true]) {
+          const p = getFlavorPalette(flavorId, oled);
+          expect(
+            contrastRatio(p.colors.text.rgb, p.colors.base.rgb),
+            `${flavorId} (oled=${oled}) primary text on base`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(p.colors.subtext1.rgb, p.colors.base.rgb),
+            `${flavorId} (oled=${oled}) muted text (subtext1) on base`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    });
   });
 });

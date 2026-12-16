@@ -12,6 +12,7 @@ import {
   commandsApi,
   isExtensionContext,
   onPermissionsAdded,
+  onPermissionsRemoved,
   runtimeApi,
   tabsApi,
   type BrowserMessageSender,
@@ -25,6 +26,7 @@ import {
   subscribeSettings,
   toggleSiteEnabled,
 } from '../shared/storage';
+import { isRestrictedWebHost } from '../shared/storage-light';
 import type { ExtMessage, ExtResponse } from '../shared/types';
 import { clearFallbackCssForTab } from './csp-fallback';
 import {
@@ -43,6 +45,7 @@ import {
   computeTabTitle,
   injectContentIntoOpenTabs,
   persistSyncKeysToSession,
+  refreshTabTitles,
   syncAdaptiveContentScriptInState,
   syncCuratedFramesContentScriptInState,
   syncFileIconsContentScriptInState,
@@ -149,6 +152,18 @@ export function initBackground(): void {
       );
       await injectContentIntoOpenTabs(settings);
       await broadcastSettingsToTabsInState(backgroundState, settings);
+      await refreshTabTitles(backgroundState, settings);
+    })().catch(() => {});
+  });
+
+  onPermissionsRemoved((perms) => {
+    if (!perms.origins || perms.origins.length === 0) {
+      return;
+    }
+    void (async () => {
+      backgroundState.tabDiagnosticsCache.clear();
+      const settings = await loadSettings();
+      await refreshTabTitles(backgroundState, settings);
     })().catch(() => {});
   });
 
@@ -161,7 +176,7 @@ export function initBackground(): void {
     void (async () => {
       const targetTab = tab ?? (await tabsApi.getActiveTab());
       const hostname = extractHostnameFromUrl(targetTab?.url);
-      if (!hostname) return;
+      if (!hostname || isRestrictedWebHost(hostname)) return;
       const toggled = await withSelfSettingsSave(backgroundState, () =>
         toggleSiteEnabled(hostname),
       );

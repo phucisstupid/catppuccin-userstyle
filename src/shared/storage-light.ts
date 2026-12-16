@@ -8,7 +8,7 @@
  * keeping ~8 KiB of write/sanitization logic out of every http(s) content script.
  */
 
-import { storageLocal } from './browser-api';
+import { isFirefox, storageLocal } from './browser-api';
 import {
   createDefaultSettings,
   DEFAULT_SETTINGS,
@@ -138,6 +138,44 @@ export function normalizeHostname(input: string): string {
   }
 
   return host;
+}
+
+declare const __TARGET_BROWSER__: 'chrome' | 'firefox' | undefined;
+
+/**
+ * Browser-restricted web store / account hosts where the active browser blocks
+ * content script injection by policy regardless of granted host permissions.
+ */
+const CHROMIUM_RESTRICTED_WEB_HOSTS = /*#__PURE__*/ new Set<string>([
+  'chromewebstore.google.com',
+  'chrome.google.com',
+  'microsoftedge.microsoft.com',
+  'addons.opera.com',
+]);
+
+const FIREFOX_RESTRICTED_WEB_HOSTS = /*#__PURE__*/ new Set<string>([
+  'addons.mozilla.org',
+  'accounts.firefox.com',
+]);
+
+/**
+ * Returns `true` if `hostname` is a browser-restricted store/account host where
+ * the active target browser blocks content-script injection by policy.
+ */
+export function isRestrictedWebHost(hostname: string): boolean {
+  const normalized = normalizeHostname(hostname);
+  if (!normalized) {
+    return false;
+  }
+  const restrictedHosts =
+    typeof __TARGET_BROWSER__ === 'string'
+      ? __TARGET_BROWSER__ === 'firefox'
+        ? FIREFOX_RESTRICTED_WEB_HOSTS
+        : CHROMIUM_RESTRICTED_WEB_HOSTS
+      : isFirefox()
+        ? FIREFOX_RESTRICTED_WEB_HOSTS
+        : CHROMIUM_RESTRICTED_WEB_HOSTS;
+  return restrictedHosts.has(normalized);
 }
 
 /**

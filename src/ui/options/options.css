@@ -1023,14 +1023,12 @@ label.row-label {
  * View 3: File Icons (Quiet Preview Strip + 7 Clean Platform Rows)
  * ------------------------------------------------------------------------- */
 
-#view-icons.is-icons-disabled .section-block {
-  opacity: 0.56;
-  transition: opacity var(--ui-transition-fast);
-}
-
-#view-icons.is-icons-disabled .section-block:hover,
-#view-icons.is-icons-disabled .section-block:focus-within {
-  opacity: 0.84;
+/* Only dim decorative preview glyphs when paused so interactive controls
+   and text keep >= 4.5:1 WCAG 2.1 AA contrast across all 4 flavors. */
+#view-icons.is-icons-disabled .icon-preview-img {
+  opacity: 0.48;
+  filter: grayscale(0.4);
+  transition: opacity var(--ui-transition-fast), filter var(--ui-transition-fast);
 }
 
 .icons-preview-strip {

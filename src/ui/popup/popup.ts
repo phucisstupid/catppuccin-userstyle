@@ -10,7 +10,6 @@ import {
   getCommandShortcut,
   hasHostPermissions,
   isExtensionContext,
-  isFirefox,
   requestHostPermissions,
   runtimeApi,
   storageLocal,
@@ -23,6 +22,7 @@ import {
   coerceContentSettings,
   extractHostnameFromUrl,
   findMatchingSiteRule,
+  isRestrictedWebHost,
   loadContentSettings,
   normalizeHostname,
   resolveEffectiveConfig,
@@ -44,41 +44,7 @@ import {
 import { computeMockDiagnostics } from './preview-mock';
 import { createPopupStore, type ReapplyOutcome } from './state';
 
-declare const __TARGET_BROWSER__: 'chrome' | 'firefox' | undefined;
-
 const SVG_NS = 'http://www.w3.org/2000/svg';
-
-/**
- * Browser-restricted web store / account hosts where the active browser blocks
- * content script injection by policy regardless of granted host permissions.
- */
-const CHROMIUM_RESTRICTED_WEB_HOSTS = /*#__PURE__*/ new Set<string>([
-  'chromewebstore.google.com',
-  'chrome.google.com',
-  'microsoftedge.microsoft.com',
-  'addons.opera.com',
-]);
-
-const FIREFOX_RESTRICTED_WEB_HOSTS = /*#__PURE__*/ new Set<string>([
-  'addons.mozilla.org',
-  'accounts.firefox.com',
-]);
-
-function isRestrictedWebHost(hostname: string): boolean {
-  const normalized = normalizeHostname(hostname);
-  if (!normalized) {
-    return false;
-  }
-  const restrictedHosts =
-    typeof __TARGET_BROWSER__ === 'string'
-      ? __TARGET_BROWSER__ === 'firefox'
-        ? FIREFOX_RESTRICTED_WEB_HOSTS
-        : CHROMIUM_RESTRICTED_WEB_HOSTS
-      : isFirefox()
-        ? FIREFOX_RESTRICTED_WEB_HOSTS
-        : CHROMIUM_RESTRICTED_WEB_HOSTS;
-  return restrictedHosts.has(normalized);
-}
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);

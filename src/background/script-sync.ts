@@ -8,6 +8,7 @@ import { findMatchingStyleIdsForUrl } from '../adapters/matcher';
 import {
   actionApi,
   getRawApi,
+  hasHostPermissions,
   scriptingApi,
   storageSession,
   tabsApi,
@@ -40,6 +41,7 @@ import {
   normalizeHostname,
   resolveEffectiveConfig,
 } from '../shared/storage';
+import { isRestrictedWebHost } from '../shared/storage-light';
 import {
   isPlainRecord,
   type ExtensionSettings,
@@ -640,6 +642,7 @@ export function computeTabTitle(
   settings: ExtensionSettings,
   url: string | undefined,
   diagnostics?: PageDiagnostics | null,
+  hostPermissionsGranted = true,
 ): string {
   const hostname = extractHostnameFromUrl(url);
   if (!hostname) {
@@ -648,6 +651,14 @@ export function computeTabTitle(
 
   if (!settings.globalEnabled) {
     return 'Catppuccin Web Theme — Disabled globally';
+  }
+
+  if (!diagnostics && !hostPermissionsGranted) {
+    return 'Catppuccin Web Theme — Site access needed';
+  }
+
+  if (!diagnostics && isRestrictedWebHost(hostname)) {
+    return `Catppuccin Web Theme — Inactive on ${hostname}`;
   }
 
   const effective = resolveEffectiveConfig(settings, hostname, true);
@@ -716,6 +727,7 @@ export async function updateTitleForTabInState(
   tab: BrowserTab,
   settings?: ExtensionSettings,
   diagnostics?: PageDiagnostics | null,
+  hostPermissionsGrantedOverride?: boolean,
 ): Promise<void> {
   if (tab.id === undefined) {
     return;
@@ -749,7 +761,17 @@ export async function updateTitleForTabInState(
     }
   }
 
-  const title = computeTabTitle(activeSettings, tab.url, effectiveDiagnostics);
+  const hostPermissionsGranted =
+    effectiveDiagnostics != null || !isThemeableUrl(tab.url)
+      ? true
+      : (hostPermissionsGrantedOverride ?? (await hasHostPermissions()));
+
+  const title = computeTabTitle(
+    activeSettings,
+    tab.url,
+    effectiveDiagnostics,
+    hostPermissionsGranted,
+  );
 
   if (state.lastTitleByTab.get(tab.id) === title) {
     return;
@@ -830,12 +852,15 @@ function buildTitleSettingsKey(settings: ExtensionSettings): string {
   ]);
 }
 
-async function refreshTabTitles(
+export async function refreshTabTitles(
   state: BackgroundState,
   settings: ExtensionSettings,
   targetHost?: string,
 ): Promise<void> {
-  const tabs = await tabsApi.query({});
+  const [tabs, hostPermissionsGranted] = await Promise.all([
+    tabsApi.query({}),
+    hasHostPermissions(),
+  ]);
   const normalizedTarget = targetHost ? normalizeHostname(targetHost) : '';
   const tasks: Promise<void>[] = [];
 
@@ -848,7 +873,15 @@ async function refreshTabTitles(
         continue;
       }
     }
-    tasks.push(updateTitleForTabInState(state, tab, settings));
+    tasks.push(
+      updateTitleForTabInState(
+        state,
+        tab,
+        settings,
+        undefined,
+        hostPermissionsGranted,
+      ),
+    );
   }
 
   await Promise.allSettled(tasks);

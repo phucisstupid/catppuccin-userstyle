@@ -186,8 +186,12 @@ export function areAllFileExplorerProvidersEnabled(
   );
 }
 
+function cleanHostForIconMatch(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/\.+$/, '');
+}
+
 function normalizeHostForIconMatch(hostname: string): string {
-  const clean = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  const clean = cleanHostForIconMatch(hostname);
   return clean.startsWith('www.') ? clean.slice(4) : clean;
 }
 
@@ -219,22 +223,26 @@ export function matchFileExplorerProvider(
     return null;
   }
 
-  const host = normalizeHostForIconMatch(hostname);
-  if (!host) {
+  const cleanHost = cleanHostForIconMatch(hostname);
+  if (!cleanHost) {
     return null;
   }
 
-  const builtinProvider = ownHas.call(BUILTIN_HOST_TO_PROVIDER, host)
-    ? BUILTIN_HOST_TO_PROVIDER[host]
+  // Strip `www.` exclusively for built-in provider lookups (e.g. www.github.com -> github.com).
+  const builtinHost = normalizeHostForIconMatch(cleanHost);
+  const builtinProvider = ownHas.call(BUILTIN_HOST_TO_PROVIDER, builtinHost)
+    ? BUILTIN_HOST_TO_PROVIDER[builtinHost]
     : undefined;
   if (builtinProvider && config.providers[builtinProvider]) {
     return builtinProvider;
   }
 
+  // Match custom domains against full normalized hostnames (preserving `www.`)
+  // so runtime matching stays 1:1 with MV3 `computeFileIconsMatchPatterns()`.
   for (let i = 0; i < config.customDomains.length; i++) {
-    const domain = normalizeHostForIconMatch(config.customDomains[i]!);
+    const domain = cleanHostForIconMatch(config.customDomains[i]!);
     if (!domain) continue;
-    if (host === domain || host.endsWith(`.${domain}`)) {
+    if (cleanHost === domain || cleanHost.endsWith(`.${domain}`)) {
       return 'custom';
     }
   }

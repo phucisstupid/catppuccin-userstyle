@@ -4415,4 +4415,307 @@ describe('background runtime message routing', () => {
       (globalThis as Record<string, unknown>).chrome = prevChrome;
     }
   });
+
+  it('respects hostPermissionsGranted and browser-scoped restricted store hosts in computeTabTitle, toggle-site shortcut, and onPermissionsRemoved (Round 30 #1)', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    const prevBrowser = (globalThis as Record<string, unknown>).browser;
+    const settings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      flavor: 'mocha',
+      accent: 'mauve',
+      autoSystemTheme: false,
+    };
+    const makeAdaptiveDiag = (hostname: string): PageDiagnostics => ({
+      hostname,
+      enabled: true,
+      activeEngine: 'adaptive',
+      adapterId: null,
+      adapterName: null,
+      flavor: 'mocha',
+      accent: 'mauve',
+      injectionMs: 1.0,
+      styleBytes: 1200,
+      adaptiveNodesStyled: 10,
+    });
+
+    try {
+      // 1. Direct computeTabTitle checks on Chrome vs Firefox
+      delete (globalThis as Record<string, unknown>).browser;
+      (globalThis as Record<string, unknown>).chrome = { runtime: { id: 'r30-chrome-ext' } };
+
+      // Ungranted host permissions (!diagnostics && !hostPermissionsGranted) -> 'Site access needed'
+      expect(computeTabTitle(settings, 'https://example.com/', null, false)).toBe(
+        'Catppuccin Web Theme — Site access needed',
+      );
+      // Active diagnostics take precedence cleanly
+      expect(
+        computeTabTitle(settings, 'https://example.com/', makeAdaptiveDiag('example.com'), false),
+      ).toBe('Catppuccin Mocha (Mauve) • Adaptive — example.com');
+
+      // Chrome: chromewebstore.google.com restricted when !diagnostics; active if diagnostics !== null; AMO unrestricted
+      expect(
+        computeTabTitle(
+          settings,
+          'https://chromewebstore.google.com/detail/catppuccin/abc',
+          null,
+          true,
+        ),
+      ).toBe('Catppuccin Web Theme — Inactive on chromewebstore.google.com');
+      expect(
+        computeTabTitle(
+          settings,
+          'https://chromewebstore.google.com/detail/catppuccin/abc',
+          makeAdaptiveDiag('chromewebstore.google.com'),
+          true,
+        ),
+      ).toBe('Catppuccin Mocha (Mauve) • Adaptive — chromewebstore.google.com');
+      expect(
+        computeTabTitle(settings, 'https://addons.mozilla.org/en-US/firefox/', null, true),
+      ).toBe('Catppuccin Mocha (Mauve) — addons.mozilla.org');
+
+      // Firefox: addons.mozilla.org restricted when !diagnostics; active if diagnostics !== null; CWS unrestricted
+      (globalThis as Record<string, unknown>).browser = {
+        runtime: {
+          id: 'r30-firefox-ext',
+          getBrowserInfo: async () => ({ name: 'Firefox' }),
+        },
+      };
+      expect(
+        computeTabTitle(settings, 'https://addons.mozilla.org/en-US/firefox/', null, true),
+      ).toBe('Catppuccin Web Theme — Inactive on addons.mozilla.org');
+      expect(
+        computeTabTitle(
+          settings,
+          'https://addons.mozilla.org/en-US/firefox/',
+          makeAdaptiveDiag('addons.mozilla.org'),
+          true,
+        ),
+      ).toBe('Catppuccin Mocha (Mauve) • Adaptive — addons.mozilla.org');
+      expect(
+        computeTabTitle(
+          settings,
+          'https://chromewebstore.google.com/detail/catppuccin/abc',
+          null,
+          true,
+        ),
+      ).toBe('Catppuccin Mocha (Mauve) — chromewebstore.google.com');
+
+      // 2. Chrome initBackground(): toggle-site shortcut ignores chromewebstore.google.com (0 siteRules persisted)
+      //    while still toggling ordinary web hosts
+      delete (globalThis as Record<string, unknown>).browser;
+      resetSettingsCache();
+      const chromeLocalStore: Record<string, unknown> = { [STORAGE_KEY]: settings };
+      let chromeStorageSetCalls = 0;
+      const chromeCommandListeners: Array<(command: string, tab?: BrowserTab) => void> = [];
+      (globalThis as Record<string, unknown>).chrome = {
+        runtime: {
+          id: 'r30-chrome-cmd-ext',
+          getURL: (p: string) => `chrome-extension://r30-chrome-cmd-ext/${p}`,
+          onInstalled: { addListener: () => {} },
+          onStartup: { addListener: () => {} },
+          onMessage: { addListener: () => {} },
+        },
+        storage: {
+          local: {
+            get: async () => ({ ...chromeLocalStore }),
+            set: async (items: Record<string, unknown>) => {
+              chromeStorageSetCalls++;
+              Object.assign(chromeLocalStore, items);
+            },
+            remove: async () => {},
+          },
+          onChanged: { addListener: () => {}, removeListener: () => {} },
+        },
+        permissions: {
+          contains: async () => true,
+          onAdded: { addListener: () => {}, removeListener: () => {} },
+          onRemoved: { addListener: () => {}, removeListener: () => {} },
+        },
+        tabs: {
+          query: async () => [],
+          onActivated: { addListener: () => {} },
+          onRemoved: { addListener: () => {} },
+          onUpdated: { addListener: () => {} },
+        },
+        action: { setBadgeText: async () => {}, setTitle: async () => {} },
+        commands: {
+          onCommand: {
+            addListener: (fn: (command: string, tab?: BrowserTab) => void) => {
+              chromeCommandListeners.push(fn);
+            },
+          },
+        },
+        scripting: {
+          getRegisteredContentScripts: async () => [],
+          registerContentScripts: async () => {},
+          updateContentScripts: async () => {},
+          unregisterContentScripts: async () => {},
+        },
+      };
+
+      vi.resetModules();
+      const freshChromeBg = await import('../src/background/testing');
+      freshChromeBg.initBackground();
+      expect(chromeCommandListeners.length).toBeGreaterThan(0);
+
+      chromeCommandListeners[chromeCommandListeners.length - 1]!(
+        'toggle-site',
+        { id: 10, url: 'https://chromewebstore.google.com/detail/catppuccin/abc' },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(chromeStorageSetCalls).toBe(0);
+      expect((chromeLocalStore[STORAGE_KEY] as ExtensionSettings).siteRules).toEqual({});
+
+      // Control: ordinary host toggles cleanly
+      chromeCommandListeners[chromeCommandListeners.length - 1]!(
+        'toggle-site',
+        { id: 11, url: 'https://example.com/docs' },
+      );
+      await vi.waitFor(
+        () => {
+          expect(
+            (chromeLocalStore[STORAGE_KEY] as ExtensionSettings).siteRules['example.com']?.enabled,
+          ).toBe(false);
+        },
+        { timeout: 2000, interval: 5 },
+      );
+
+      // 3. Firefox initBackground(): toggle-site shortcut ignores addons.mozilla.org (0 siteRules persisted)
+      //    AND onPermissionsRemoved clears tabDiagnosticsCache + refreshes open tab titles to 'Site access needed'!
+      const ffLocalStore: Record<string, unknown> = { [STORAGE_KEY]: settings };
+      let ffStorageSetCalls = 0;
+      let ffHostPermsGranted = true;
+      const ffOpenTabs: BrowserTab[] = [
+        { id: 21, url: 'https://github.com/catppuccin/userstyle' },
+      ];
+      const ffTitleCalls: Array<{ tabId?: number; title: string }> = [];
+      const ffCommandListeners: Array<(command: string, tab?: BrowserTab) => void> = [];
+      const ffPermsRemovedListeners: Array<(perms: { origins?: string[] }) => void> = [];
+      const ffApi = {
+        runtime: {
+          id: 'r30-firefox-cmd-ext',
+          getURL: (p: string) => `moz-extension://r30-firefox-cmd-ext/${p}`,
+          getBrowserInfo: async () => ({ name: 'Firefox' }),
+          onInstalled: { addListener: () => {} },
+          onStartup: { addListener: () => {} },
+          onMessage: { addListener: () => {} },
+        },
+        storage: {
+          local: {
+            get: async () => ({ ...ffLocalStore }),
+            set: async (items: Record<string, unknown>) => {
+              ffStorageSetCalls++;
+              Object.assign(ffLocalStore, items);
+            },
+            remove: async () => {},
+          },
+          onChanged: { addListener: () => {}, removeListener: () => {} },
+        },
+        permissions: {
+          contains: async () => ffHostPermsGranted,
+          onAdded: { addListener: () => {}, removeListener: () => {} },
+          onRemoved: {
+            addListener: (fn: (perms: { origins?: string[] }) => void) => {
+              ffPermsRemovedListeners.push(fn);
+            },
+            removeListener: () => {},
+          },
+        },
+        tabs: {
+          query: async () => ffOpenTabs,
+          onActivated: { addListener: () => {} },
+          onRemoved: { addListener: () => {} },
+          onUpdated: { addListener: () => {} },
+        },
+        action: {
+          setBadgeText: async () => {},
+          setTitle: async (details: { tabId?: number; title: string }) => {
+            ffTitleCalls.push(details);
+          },
+        },
+        commands: {
+          onCommand: {
+            addListener: (fn: (command: string, tab?: BrowserTab) => void) => {
+              ffCommandListeners.push(fn);
+            },
+          },
+        },
+        scripting: {
+          getRegisteredContentScripts: async () => [],
+          registerContentScripts: async () => {},
+          updateContentScripts: async () => {},
+          unregisterContentScripts: async () => {},
+        },
+      };
+      (globalThis as Record<string, unknown>).chrome = ffApi;
+      (globalThis as Record<string, unknown>).browser = ffApi;
+
+      vi.resetModules();
+      const freshFfBg = await import('../src/background/testing');
+      const freshFfScriptSync = await import('../src/background/script-sync');
+      freshFfBg.initBackground();
+      expect(ffCommandListeners.length).toBeGreaterThan(0);
+      expect(ffPermsRemovedListeners.length).toBeGreaterThan(0);
+
+      // toggle-site on addons.mozilla.org -> ignored (0 storage writes, 0 siteRules persisted)
+      ffCommandListeners[ffCommandListeners.length - 1]!(
+        'toggle-site',
+        { id: 20, url: 'https://addons.mozilla.org/en-US/firefox/addon/catppuccin/' },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ffStorageSetCalls).toBe(0);
+      expect((ffLocalStore[STORAGE_KEY] as ExtensionSettings).siteRules).toEqual({});
+
+      // Seed active diagnostics cache for tab 21, then revoke host permissions via onPermissionsRemoved
+      await freshFfScriptSync.updateTitleForTabInState(
+        freshFfBg.backgroundState,
+        ffOpenTabs[0]!,
+        settings,
+        {
+          hostname: 'github.com',
+          enabled: true,
+          activeEngine: 'curated',
+          adapterId: 'github',
+          adapterName: 'GitHub',
+          flavor: 'mocha',
+          accent: 'mauve',
+          injectionMs: 0.9,
+          styleBytes: 12000,
+          adaptiveNodesStyled: 0,
+        },
+      );
+      expect(freshFfBg.backgroundState.tabDiagnosticsCache.has(21)).toBe(true);
+      expect(ffTitleCalls[ffTitleCalls.length - 1]).toEqual({
+        tabId: 21,
+        title: 'Catppuccin Mocha (Mauve) • GitHub — github.com',
+      });
+
+      ffHostPermsGranted = false;
+      ffPermsRemovedListeners[ffPermsRemovedListeners.length - 1]!({
+        origins: ['http://*/*', 'https://*/*'],
+      });
+
+      await vi.waitFor(
+        () => {
+          expect(freshFfBg.backgroundState.tabDiagnosticsCache.size).toBe(0);
+          expect(ffTitleCalls[ffTitleCalls.length - 1]).toEqual({
+            tabId: 21,
+            title: 'Catppuccin Web Theme — Site access needed',
+          });
+        },
+        { timeout: 2000, interval: 5 },
+      );
+    } finally {
+      resetSettingsCache();
+      vi.resetModules();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+      if (prevBrowser === undefined) {
+        delete (globalThis as Record<string, unknown>).browser;
+      } else {
+        (globalThis as Record<string, unknown>).browser = prevBrowser;
+      }
+    }
+  });
 });

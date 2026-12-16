@@ -51,6 +51,7 @@ import {
   LIVE_ICON_PREVIEW_SPECS,
 } from '../src/shared/file-icons-meta';
 import { FLAVOR_IDS, PALETTES } from '../src/shared/palette';
+import { computeFileIconsMatchPatterns } from '../src/shared/prepaint';
 import {
   exportSettingsJson,
   importSettingsJson,
@@ -1986,5 +1987,44 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     } finally {
       mgr.teardown();
     }
+  });
+
+  it('preserves www. in customDomains matching 1:1 with computeFileIconsMatchPatterns while keeping www. stripping for built-in providers (Round 30 #2)', () => {
+    const baseConfig = createDefaultFileExplorerIconsConfig();
+    const cfgWww = {
+      ...baseConfig,
+      enabled: true,
+      customDomains: ['www.gitea.corp.local'],
+    };
+
+    // Custom domain `www.gitea.corp.local` MUST match ONLY itself & its subdomains (never parent/siblings!)
+    expect(matchFileExplorerProvider('www.gitea.corp.local', cfgWww)).toBe('custom');
+    expect(matchFileExplorerProvider('sub.www.gitea.corp.local', cfgWww)).toBe('custom');
+    expect(matchFileExplorerProvider('gitea.corp.local', cfgWww)).toBeNull();
+    expect(matchFileExplorerProvider('api.gitea.corp.local', cfgWww)).toBeNull();
+
+    // 1:1 alignment with MV3 script registration match patterns
+    const wwwPatterns = computeFileIconsMatchPatterns({
+      ...createDefaultSettings(),
+      fileExplorerIcons: cfgWww,
+    });
+    expect(wwwPatterns).toContain('*://www.gitea.corp.local/*');
+    expect(wwwPatterns).toContain('*://*.www.gitea.corp.local/*');
+    expect(wwwPatterns).not.toContain('*://gitea.corp.local/*');
+    expect(wwwPatterns).not.toContain('*://*.gitea.corp.local/*');
+
+    // Bare custom domain `gitea.corp.local` continues matching itself + `www.` + any subdomain
+    const cfgBare = {
+      ...baseConfig,
+      enabled: true,
+      customDomains: ['gitea.corp.local'],
+    };
+    expect(matchFileExplorerProvider('gitea.corp.local', cfgBare)).toBe('custom');
+    expect(matchFileExplorerProvider('www.gitea.corp.local', cfgBare)).toBe('custom');
+    expect(matchFileExplorerProvider('api.gitea.corp.local', cfgBare)).toBe('custom');
+
+    // Built-in providers still strip `www.` cleanly (e.g. www.github.com -> 'github')
+    expect(matchFileExplorerProvider('www.github.com', cfgWww)).toBe('github');
+    expect(matchFileExplorerProvider('github.com', cfgWww)).toBe('github');
   });
 });
