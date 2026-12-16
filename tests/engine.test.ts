@@ -28,6 +28,7 @@ import {
   createContentController,
   detectPageNonce,
   resolveActiveEngine,
+  shouldBootstrapFrame,
   type FallbackTransport,
 } from '../src/content/index';
 import {
@@ -828,5 +829,72 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
       '.mermaid-iframe-mocha{background:#1e1e2e}',
     );
     curatedIframe.destroy();
+  });
+
+  it('enforces Round 2 performance invariants: 0-IPC non-matching iframe bailout & 0 Element.closest() calls in AdaptiveHarmonizer', async () => {
+    // 1. shouldBootstrapFrame: top-frames always bootstrap; non-matching iframes bail out synchronously
+    expect(shouldBootstrapFrame('https://example.com/', true)).toBe(true);
+    expect(shouldBootstrapFrame('https://ads.doubleclick.net/safeframe/ad.html', false)).toBe(false);
+    expect(shouldBootstrapFrame('https://www.youtube.com/embed/dQw4w9WgXcQ', false)).toBe(true);
+    expect(shouldBootstrapFrame('https://discord.com/widget', false)).toBe(true);
+    expect(shouldBootstrapFrame('about:blank', false)).toBe(false);
+    expect(shouldBootstrapFrame('chrome://extensions', false)).toBe(false);
+
+    // Non-matching iframe controller.start() does ZERO loadSettings / storage work
+    const loadSettingsSpy = vi.fn(async () => createDefaultSettings());
+    const iframeCtrl = createContentController({
+      doc: document,
+      win: window,
+      url: 'https://ads.doubleclick.net/safeframe/ad.html',
+      isTopFrame: false,
+      loadSettingsFn: loadSettingsSpy,
+    });
+    const diag = await iframeCtrl.start();
+    expect(diag.activeEngine).toBe('off');
+    expect(loadSettingsSpy).not.toHaveBeenCalled();
+    iframeCtrl.destroy();
+
+    // 2. AdaptiveHarmonizer uses top-down code-block tracking (0 Element.closest() calls!)
+    resetDom();
+    const wrap = document.createElement('div');
+    wrap.style.backgroundColor = 'rgb(255, 255, 255)';
+    for (let i = 0; i < 40; i++) {
+      const span = document.createElement('span');
+      span.style.color = 'rgb(30, 41, 59)';
+      span.textContent = `item-${i}`;
+      wrap.appendChild(span);
+    }
+    const code = document.createElement('code');
+    const tok = document.createElement('span');
+    // rgb(220, 38, 38) on Mocha #1e1e2e has contrast ~3.67: passes syntax threshold (3.2) when contrastBoost=false,
+    // while failing normal text threshold (4.5) — proves top-down `inCodeBlock` tracking works with 0 `.closest()` calls!
+    tok.style.color = 'rgb(220, 38, 38)';
+    tok.textContent = 'const';
+    code.appendChild(tok);
+    const nonCodeRed = document.createElement('span');
+    nonCodeRed.style.color = 'rgb(220, 38, 38)';
+    nonCodeRed.textContent = 'alert';
+    wrap.appendChild(code);
+    wrap.appendChild(nonCodeRed);
+    document.body.appendChild(wrap);
+
+    const closestSpy = vi.spyOn(Element.prototype, 'closest');
+    const harmonizer = new AdaptiveHarmonizer({ doc: document, win: window });
+    const cfg = resolveEffectiveConfig(
+      { ...createDefaultSettings(), adaptiveContrastBoost: false },
+      'example.com',
+      true,
+    );
+    harmonizer.start(cfg, getFlavorPalette('mocha'));
+    harmonizer.flushSync(500);
+
+    expect(closestSpy).not.toHaveBeenCalled();
+    // Syntax token inside <code> preserved (3.67 >= 3.2), identical color outside <code> rescued (3.67 < 4.5)
+    expect(tok.hasAttribute(ATTR_FG)).toBe(false);
+    expect(nonCodeRed.hasAttribute(ATTR_FG)).toBe(true);
+    expect(harmonizer.getStyledCount()).toBeGreaterThan(20);
+
+    closestSpy.mockRestore();
+    harmonizer.teardown();
   });
 });

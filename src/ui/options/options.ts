@@ -1,7 +1,8 @@
 /**
  * Catppuccin Web Theme — Settings Controller
  *
- * Calm 4-section settings app:
+ * Calm 4-section settings app with zero-allocation in-place DOM filtering
+ * and diff-scoped rendering:
  * - Theme (flavor segmented control, system pairing, 14-accent row, display, live preview)
  * - Websites (custom per-site rules + scannable 129 built-in site themes)
  * - File Icons (Enable all / Disable all, live 10-icon preview, 7 platforms, options)
@@ -24,6 +25,7 @@ import {
   FILE_EXPLORER_PROVIDER_IDS,
   FILE_EXPLORER_PROVIDERS,
   renderFileIconSvg,
+  renderPackFileIconSvg,
   svgToDataUri,
 } from '../../shared/file-icons';
 import {
@@ -54,6 +56,7 @@ import type {
   EngineMode,
   ExtensionSettings,
   FileExplorerIconsConfig,
+  FileExplorerProviderId,
   FileIconsPack,
   FlavorId,
   SiteAdapterMetadata,
@@ -100,6 +103,7 @@ const MODE_LABELS: Readonly<Record<EngineMode, string>> = {
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const TEXT_ENCODER = new TextEncoder();
 
 interface IconPreviewRowSpec {
   readonly label: string;
@@ -147,12 +151,27 @@ const FALLBACK_PREVIEW_SVGS: Readonly<Record<string, string>> = {
     '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="var(--vscode-ctp-red)" stroke-linecap="round" stroke-linejoin="round" d="M2.5 1.5h3l3 4 3-4h3l-9 13h-3L7 8z"/></svg>',
 };
 
+interface WebsiteRowHandle {
+  readonly id: string;
+  readonly category: AdapterCategory;
+  readonly haystack: string;
+  readonly row: HTMLDivElement;
+  readonly checkbox: HTMLInputElement;
+  visible: boolean;
+  enabled: boolean;
+}
+
+interface IconPreviewItemHandle {
+  readonly spec: IconPreviewRowSpec;
+  readonly item: HTMLDivElement;
+  readonly img: HTMLImageElement;
+}
+
 interface OptionsState {
   settings: ExtensionSettings;
   prefersDark: boolean;
   activeView: ViewId;
   adapters: readonly SiteAdapterMetadata[];
-  searchIndex: ReadonlyMap<string, string>;
   adapterQuery: string;
   adapterCategory: AdapterCategory | 'all' | 'disabled';
   fileIconsPack: FileIconsPack | null;
@@ -173,19 +192,81 @@ function resolveView(raw: string | undefined): ViewId | null {
   return TAB_ALIASES[raw.trim().toLowerCase()] ?? null;
 }
 
-function buildSearchIndex(
-  adapters: readonly SiteAdapterMetadata[],
-): ReadonlyMap<string, string> {
-  const index = new Map<string, string>();
-  for (const a of adapters) {
-    index.set(
-      a.id,
-      [a.name, a.id, a.category, a.caveat ?? '', ...a.hosts]
-        .join(' ')
-        .toLowerCase(),
-    );
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
   }
-  return index;
+  return true;
+}
+
+function fileIconsEqual(
+  a: FileExplorerIconsConfig,
+  b: FileExplorerIconsConfig,
+): boolean {
+  if (a === b) return true;
+  if (
+    a.enabled !== b.enabled ||
+    a.specificFolders !== b.specificFolders ||
+    a.monochrome !== b.monochrome ||
+    !stringArraysEqual(a.customDomains, b.customDomains)
+  ) {
+    return false;
+  }
+  for (const id of FILE_EXPLORER_PROVIDER_IDS) {
+    if (a.providers[id] !== b.providers[id]) return false;
+  }
+  return true;
+}
+
+function siteRulesEqual(
+  a: Readonly<Record<string, SiteRule>>,
+  b: Readonly<Record<string, SiteRule>>,
+): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    const ra = a[key];
+    const rb = b[key];
+    if (
+      !ra ||
+      !rb ||
+      ra.hostname !== rb.hostname ||
+      ra.enabled !== rb.enabled ||
+      ra.mode !== rb.mode ||
+      ra.flavor !== rb.flavor ||
+      ra.accent !== rb.accent ||
+      ra.customCss !== rb.customCss
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function themeSettingsEqual(a: ExtensionSettings, b: ExtensionSettings): boolean {
+  return (
+    a.globalEnabled === b.globalEnabled &&
+    a.flavor === b.flavor &&
+    a.autoSystemTheme === b.autoSystemTheme &&
+    a.lightFlavor === b.lightFlavor &&
+    a.darkFlavor === b.darkFlavor &&
+    a.accent === b.accent &&
+    a.oledCrust === b.oledCrust &&
+    a.customScrollbars === b.customScrollbars &&
+    a.customSelection === b.customSelection
+  );
+}
+
+function advancedSettingsEqual(a: ExtensionSettings, b: ExtensionSettings): boolean {
+  return (
+    a.adaptiveFallback === b.adaptiveFallback &&
+    a.adaptiveContrastBoost === b.adaptiveContrastBoost &&
+    a.preserveMedia === b.preserveMedia
+  );
 }
 
 function createCheckmarkSvg(): SVGSVGElement {
@@ -206,7 +287,7 @@ function createCheckmarkSvg(): SVGSVGElement {
 }
 
 function formatByteCounter(text: string): string {
-  const bytes = new TextEncoder().encode(text).byteLength;
+  const bytes = TEXT_ENCODER.encode(text).byteLength;
   return bytes < 1024 ? `${bytes} B / 64 KB` : `${(bytes / 1024).toFixed(1)} KB / 64 KB`;
 }
 
@@ -254,7 +335,6 @@ async function initOptions(): Promise<void> {
     prefersDark: detectSystemPrefersDark(),
     activeView: 'theme',
     adapters: ADAPTER_METADATA,
-    searchIndex: buildSearchIndex(ADAPTER_METADATA),
     adapterQuery: '',
     adapterCategory: 'all',
     fileIconsPack: null,
@@ -384,7 +464,7 @@ async function initOptions(): Promise<void> {
     }
   }
 
-  // Populate Flavor & Accent Selects
+  // Populate Flavor & Accent Selects once
   function populateFlavorSelect(
     select: HTMLSelectElement,
     includeDefault: boolean,
@@ -423,7 +503,7 @@ async function initOptions(): Promise<void> {
   populateFlavorSelect(ruleFlavorSelect, true);
   populateAccentSelect(ruleAccentSelect);
 
-  // Build 4-Option Flavor Segmented Control
+  // Build 4-Option Flavor Segmented Control once
   const flavorButtons = new Map<
     FlavorId,
     { button: HTMLButtonElement; dot: HTMLSpanElement }
@@ -450,7 +530,7 @@ async function initOptions(): Promise<void> {
     flavorButtons.set(flavorId, { button: btn, dot });
   }
 
-  // Build 14 Accent Dots
+  // Build 14 Accent Dots once
   const accentButtons = new Map<AccentId, HTMLButtonElement>();
   for (const accentId of ACCENT_IDS) {
     const btn = document.createElement('button');
@@ -463,14 +543,262 @@ async function initOptions(): Promise<void> {
     accentButtons.set(accentId, btn);
   }
 
-  // Persist Settings
+  // Build 10 Live Icon Preview Slots once (updated in place on flavor/monochrome/folder changes)
+  const iconPreviewHandles: IconPreviewItemHandle[] = [];
+  {
+    const frag = document.createDocumentFragment();
+    for (const spec of LIVE_ICON_PREVIEW_SPECS) {
+      const item = document.createElement('div');
+      item.className = 'icon-preview-item';
+      item.title = spec.label;
+
+      const img = document.createElement('img');
+      img.className = 'icon-preview-img';
+      img.width = 16;
+      img.height = 16;
+      img.alt = '';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'icon-preview-name';
+      nameEl.textContent = spec.label;
+
+      item.appendChild(img);
+      item.appendChild(nameEl);
+      frag.appendChild(item);
+      iconPreviewHandles.push({ spec, item, img });
+    }
+    iconsPreviewGrid.replaceChildren(frag);
+  }
+
+  // Build 7 File-Icon Platform Rows once with 1 delegated change listener
+  const providerCheckboxes = new Map<FileExplorerProviderId, HTMLInputElement>();
+  {
+    const frag = document.createDocumentFragment();
+    for (const provider of FILE_EXPLORER_PROVIDERS) {
+      const row = document.createElement('div');
+      row.className = 'platform-row';
+
+      const copy = document.createElement('div');
+      copy.className = 'platform-copy';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'row-label';
+      nameEl.textContent = provider.name;
+
+      const hostsEl = document.createElement('span');
+      hostsEl.className = 'platform-hosts';
+      hostsEl.textContent = provider.hosts.join(', ');
+
+      copy.appendChild(nameEl);
+      copy.appendChild(hostsEl);
+
+      const switchLabel = document.createElement('label');
+      switchLabel.className = 'opt-switch';
+      switchLabel.setAttribute('aria-label', `Enable file icons on ${provider.name}`);
+
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.dataset.provider = provider.id;
+      providerCheckboxes.set(provider.id, checkbox);
+
+      const track = document.createElement('span');
+      track.className = 'opt-switch-track';
+      switchLabel.appendChild(checkbox);
+      switchLabel.appendChild(track);
+
+      row.appendChild(copy);
+      row.appendChild(switchLabel);
+      frag.appendChild(row);
+    }
+    iconsProvidersGrid.replaceChildren(frag);
+  }
+
+  // Delegated listener for all 7 platform switches
+  iconsProvidersGrid.addEventListener('change', (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    const providerId = target.dataset.provider as FileExplorerProviderId | undefined;
+    if (!providerId) return;
+
+    const nextConfig: FileExplorerIconsConfig = cloneFileExplorerIconsConfig(
+      state.settings.fileExplorerIcons,
+    );
+    nextConfig.providers[providerId] = target.checked;
+    if (target.checked) {
+      nextConfig.enabled = true;
+    } else if (
+      countEnabledFileExplorerProviders(nextConfig) === 0 &&
+      nextConfig.customDomains.length === 0
+    ) {
+      nextConfig.enabled = false;
+    }
+    void commitPatch({ fileExplorerIcons: nextConfig });
+  });
+
+  // In-place mounted 130-website rows (mounted ONCE, 0 allocations on keystroke!)
+  let mountedAdaptersRef: readonly SiteAdapterMetadata[] | null = null;
+  let websiteRows: WebsiteRowHandle[] = [];
+  let cachedPrimaryCount = 0;
+  let lastSelectAdaptersRef: readonly SiteAdapterMetadata[] | null = null;
+  let lastSelectDisabledCount = -1;
+  let lastVisibleWebsiteRow: HTMLDivElement | null = null;
+
+  function ensureWebsiteRowsMounted(): void {
+    if (mountedAdaptersRef === state.adapters) {
+      return;
+    }
+    mountedAdaptersRef = state.adapters;
+    let overlayCount = 0;
+    const handles: WebsiteRowHandle[] = [];
+    const frag = document.createDocumentFragment();
+
+    for (const adapter of state.adapters) {
+      if (adapter.overlayOnly) overlayCount++;
+
+      const row = document.createElement('div');
+      row.className = 'website-row';
+
+      const main = document.createElement('div');
+      main.className = 'website-main';
+
+      const headline = document.createElement('div');
+      headline.className = 'website-headline';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'website-name';
+      nameEl.textContent = adapter.name;
+      headline.appendChild(nameEl);
+
+      if (adapter.hosts.length > 0) {
+        const { text, title } = formatHostsSummary(adapter.hosts);
+        const domainsEl = document.createElement('span');
+        domainsEl.className = 'website-domains';
+        domainsEl.textContent = text;
+        domainsEl.title = title;
+        headline.appendChild(domainsEl);
+      }
+
+      main.appendChild(headline);
+
+      if (adapter.caveat) {
+        const caveatEl = document.createElement('span');
+        caveatEl.className = 'website-caveat';
+        caveatEl.textContent = adapter.caveat;
+        main.appendChild(caveatEl);
+      }
+
+      const switchLabel = document.createElement('label');
+      switchLabel.className = 'opt-switch';
+      switchLabel.setAttribute('aria-label', `Enable theme for ${adapter.name}`);
+
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = true;
+      checkbox.dataset.adapterId = adapter.id;
+
+      const track = document.createElement('span');
+      track.className = 'opt-switch-track';
+      switchLabel.appendChild(checkbox);
+      switchLabel.appendChild(track);
+
+      row.appendChild(main);
+      row.appendChild(switchLabel);
+      frag.appendChild(row);
+
+      handles.push({
+        id: adapter.id,
+        category: adapter.category,
+        haystack: [adapter.name, adapter.id, adapter.category, adapter.caveat ?? '', ...adapter.hosts]
+          .join(' ')
+          .toLowerCase(),
+        row,
+        checkbox,
+        visible: true,
+        enabled: true,
+      });
+    }
+
+    cachedPrimaryCount = state.adapters.length - overlayCount;
+    websiteRows = handles;
+    lastVisibleWebsiteRow = null;
+    adapterSearchInput.placeholder = `Filter ${cachedPrimaryCount} websites…`;
+    adaptersGrid.replaceChildren(frag);
+  }
+
+  // Single delegated listener for all 130 website switches
+  adaptersGrid.addEventListener('change', (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    const adapterId = target.dataset.adapterId;
+    if (!adapterId) return;
+
+    const nextDisabled = new Set(state.settings.disabledAdapters);
+    if (target.checked) {
+      nextDisabled.delete(adapterId);
+    } else {
+      nextDisabled.add(adapterId);
+    }
+    void commitPatch({ disabledAdapters: Array.from(nextDisabled) });
+  });
+
+  // Diff-scoped render state tracking (prevents 3x redundant renderAll() on each click)
+  let lastRenderedSettings: ExtensionSettings | null = null;
+  let lastRenderedPrefersDark = state.prefersDark;
+  let lastIconPreviewKey = '';
+  let lastCustomDomainsKey = '';
+
+  function syncSettingsAndRender(nextSettings: ExtensionSettings): void {
+    const prev = lastRenderedSettings;
+    const prevDark = lastRenderedPrefersDark;
+    state.settings = nextSettings;
+
+    if (
+      prev !== null &&
+      prevDark === state.prefersDark &&
+      themeSettingsEqual(prev, nextSettings) &&
+      stringArraysEqual(prev.disabledAdapters, nextSettings.disabledAdapters) &&
+      siteRulesEqual(prev.siteRules, nextSettings.siteRules) &&
+      fileIconsEqual(prev.fileExplorerIcons, nextSettings.fileExplorerIcons) &&
+      advancedSettingsEqual(prev, nextSettings)
+    ) {
+      return;
+    }
+
+    const themeChanged =
+      prev === null ||
+      prevDark !== state.prefersDark ||
+      !themeSettingsEqual(prev, nextSettings);
+    const rulesChanged = prev === null || !siteRulesEqual(prev.siteRules, nextSettings.siteRules);
+    const websitesChanged =
+      prev === null || !stringArraysEqual(prev.disabledAdapters, nextSettings.disabledAdapters);
+    const resolvedFlavorChanged =
+      prev === null ||
+      resolveUiFlavor(prev, prevDark) !== resolveUiFlavor(nextSettings, state.prefersDark);
+    const iconsChanged =
+      prev === null ||
+      resolvedFlavorChanged ||
+      !fileIconsEqual(prev.fileExplorerIcons, nextSettings.fileExplorerIcons);
+    const advancedChanged =
+      prev === null || !advancedSettingsEqual(prev, nextSettings);
+
+    lastRenderedSettings = cloneSettings(nextSettings);
+    lastRenderedPrefersDark = state.prefersDark;
+
+    if (themeChanged) renderTheme();
+    if (rulesChanged) renderSiteRules();
+    if (websitesChanged) renderWebsites();
+    if (iconsChanged) renderFileExplorerIcons();
+    if (advancedChanged) renderAdvanced();
+  }
+
   async function commitPatch(
     patch: Partial<ExtensionSettings>,
     replace = false,
   ): Promise<void> {
+    let optimistic: ExtensionSettings;
     if (replace) {
       const defaults = createDefaultSettings();
-      state.settings = {
+      optimistic = {
         ...defaults,
         ...patch,
         disabledAdapters: patch.disabledAdapters ?? [],
@@ -480,7 +808,7 @@ async function initOptions(): Promise<void> {
           : defaults.fileExplorerIcons,
       };
     } else {
-      state.settings = {
+      optimistic = {
         ...state.settings,
         ...patch,
         disabledAdapters: patch.disabledAdapters ?? state.settings.disabledAdapters,
@@ -491,7 +819,7 @@ async function initOptions(): Promise<void> {
       };
     }
 
-    renderAll();
+    syncSettingsAndRender(optimistic);
 
     if (!inExtension) {
       return;
@@ -499,8 +827,7 @@ async function initOptions(): Promise<void> {
 
     const res = await requestUpdateSettings(patch, replace);
     if (res.ok) {
-      state.settings = res.settings;
-      renderAll();
+      syncSettingsAndRender(res.settings);
     } else {
       showToast(res.error || 'Could not save settings.', 'error');
     }
@@ -541,7 +868,6 @@ async function initOptions(): Promise<void> {
       const isActive = flavorId === activeFlavor;
       entry.button.classList.toggle('is-active', isActive);
       entry.button.setAttribute('aria-pressed', String(isActive));
-      entry.dot.style.backgroundColor = PALETTES[flavorId].colors.base.hex;
     }
 
     optAccentName.textContent = accentDef.name;
@@ -565,7 +891,6 @@ async function initOptions(): Promise<void> {
     optCustomScrollbars.checked = state.settings.customScrollbars;
     optCustomSelection.checked = state.settings.customSelection;
 
-    // Live preview updates
     previewSelectionSample.classList.toggle(
       'is-plain',
       !state.settings.customSelection,
@@ -576,6 +901,23 @@ async function initOptions(): Promise<void> {
   }
 
   function renderCategorySelect(disabledCount: number): void {
+    if (state.adapterCategory === 'disabled' && disabledCount === 0) {
+      state.adapterCategory = 'all';
+    }
+
+    if (
+      lastSelectAdaptersRef === state.adapters &&
+      lastSelectDisabledCount === disabledCount
+    ) {
+      if (adapterCategorySelect.value !== state.adapterCategory) {
+        adapterCategorySelect.value = state.adapterCategory;
+      }
+      return;
+    }
+
+    lastSelectAdaptersRef = state.adapters;
+    lastSelectDisabledCount = disabledCount;
+
     const counts = new Map<AdapterCategory | 'all', number>();
     counts.set('all', state.adapters.length);
     for (const adapter of state.adapters) {
@@ -593,10 +935,6 @@ async function initOptions(): Promise<void> {
       'productivity',
       'other',
     ];
-
-    if (state.adapterCategory === 'disabled' && disabledCount === 0) {
-      state.adapterCategory = 'all';
-    }
 
     const frag = document.createDocumentFragment();
     for (const cat of ordered) {
@@ -622,103 +960,66 @@ async function initOptions(): Promise<void> {
   }
 
   function renderWebsites(): void {
+    ensureWebsiteRowsMounted();
+
     const disabledSet = new Set(state.settings.disabledAdapters);
-    const totalCount = state.adapters.length;
-    const overlayCount = state.adapters.filter((a) => a.overlayOnly).length;
-    const primaryCount = totalCount - overlayCount;
-    const disabledCount = state.adapters.filter((a) => disabledSet.has(a.id)).length;
+    const totalCount = websiteRows.length;
+    let disabledCount = 0;
+    for (let i = 0; i < totalCount; i++) {
+      if (disabledSet.has(websiteRows[i]!.id)) disabledCount++;
+    }
 
     renderCategorySelect(disabledCount);
 
-    adapterSearchInput.placeholder = `Filter ${primaryCount} websites…`;
     websitesCountMeta.textContent =
       disabledCount > 0
         ? `${totalCount - disabledCount} of ${totalCount} enabled`
-        : `${primaryCount} sites`;
+        : `${cachedPrimaryCount} sites`;
     enableAllAdaptersBtn.hidden = disabledCount === 0;
 
     const query = state.adapterQuery.trim().toLowerCase();
-    const filtered = state.adapters.filter((adapter) => {
-      if (state.adapterCategory === 'disabled') {
-        if (!disabledSet.has(adapter.id)) return false;
-      } else if (
-        state.adapterCategory !== 'all' &&
-        adapter.category !== state.adapterCategory
-      ) {
-        return false;
+    const category = state.adapterCategory;
+    let visibleCount = 0;
+    let nextLastVisible: HTMLDivElement | null = null;
+
+    // Zero-allocation in-place visibility & state sync
+    for (let i = 0; i < totalCount; i++) {
+      const handle = websiteRows[i]!;
+      const isEnabled = !disabledSet.has(handle.id);
+
+      let isVisible = true;
+      if (category === 'disabled') {
+        isVisible = !isEnabled;
+      } else if (category !== 'all' && handle.category !== category) {
+        isVisible = false;
+      }
+      if (isVisible && query && !handle.haystack.includes(query)) {
+        isVisible = false;
       }
 
-      if (!query) return true;
-      return (state.searchIndex.get(adapter.id) ?? '').includes(query);
-    });
-
-    adaptersEmpty.hidden = filtered.length > 0;
-
-    const frag = document.createDocumentFragment();
-    for (const adapter of filtered) {
-      const isEnabled = !disabledSet.has(adapter.id);
-
-      const row = document.createElement('div');
-      row.className = 'website-row';
-      row.classList.toggle('is-disabled', !isEnabled);
-
-      const main = document.createElement('div');
-      main.className = 'website-main';
-
-      const headline = document.createElement('div');
-      headline.className = 'website-headline';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'website-name';
-      nameEl.textContent = adapter.name;
-      headline.appendChild(nameEl);
-
-      if (adapter.hosts.length > 0) {
-        const { text, title } = formatHostsSummary(adapter.hosts);
-        const domainsEl = document.createElement('span');
-        domainsEl.className = 'website-domains';
-        domainsEl.textContent = text;
-        domainsEl.title = title;
-        headline.appendChild(domainsEl);
+      if (handle.visible !== isVisible) {
+        handle.visible = isVisible;
+        handle.row.hidden = !isVisible;
+      }
+      if (handle.enabled !== isEnabled) {
+        handle.enabled = isEnabled;
+        handle.row.classList.toggle('is-disabled', !isEnabled);
+        handle.checkbox.checked = isEnabled;
       }
 
-      main.appendChild(headline);
-
-      if (adapter.caveat) {
-        const caveatEl = document.createElement('span');
-        caveatEl.className = 'website-caveat';
-        caveatEl.textContent = adapter.caveat;
-        main.appendChild(caveatEl);
+      if (isVisible) {
+        visibleCount++;
+        nextLastVisible = handle.row;
       }
-
-      const switchLabel = document.createElement('label');
-      switchLabel.className = 'opt-switch';
-      switchLabel.setAttribute('aria-label', `Enable theme for ${adapter.name}`);
-
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.checked = isEnabled;
-      checkbox.addEventListener('change', () => {
-        const nextDisabled = new Set(state.settings.disabledAdapters);
-        if (checkbox.checked) {
-          nextDisabled.delete(adapter.id);
-        } else {
-          nextDisabled.add(adapter.id);
-        }
-        void commitPatch({ disabledAdapters: Array.from(nextDisabled) });
-      });
-
-      const track = document.createElement('span');
-      track.className = 'opt-switch-track';
-      switchLabel.appendChild(checkbox);
-      switchLabel.appendChild(track);
-
-      row.appendChild(main);
-      row.appendChild(switchLabel);
-      frag.appendChild(row);
     }
 
-    adaptersGrid.replaceChildren(frag);
+    if (lastVisibleWebsiteRow !== nextLastVisible) {
+      lastVisibleWebsiteRow?.classList.remove('is-last-visible');
+      nextLastVisible?.classList.add('is-last-visible');
+      lastVisibleWebsiteRow = nextLastVisible;
+    }
+
+    adaptersEmpty.hidden = visibleCount > 0;
   }
 
   function openRuleEditor(existingRule?: SiteRule): void {
@@ -861,151 +1162,100 @@ async function initOptions(): Promise<void> {
     optIconsSpecificFolders.checked = cfg.specificFolders;
     optIconsMonochrome.checked = cfg.monochrome;
 
-    // Live flavor-synced SVG icon preview strip
-    const previewFrag = document.createDocumentFragment();
-    for (const spec of LIVE_ICON_PREVIEW_SPECS) {
-      const targetKey =
-        !cfg.specificFolders && spec.genericFallbackId
-          ? spec.genericFallbackId
-          : spec.iconId;
-      const rawSvg =
-        state.fileIconsPack?.icons[targetKey] ??
-        FALLBACK_PREVIEW_SVGS[targetKey] ??
-        FALLBACK_PREVIEW_SVGS[spec.iconId] ??
-        '';
-      const coloredSvg = renderFileIconSvg(rawSvg, activeFlavor, cfg.monochrome);
-
-      const item = document.createElement('div');
-      item.className = 'icon-preview-item';
-      item.dataset.iconKey = targetKey;
-      item.title = spec.label;
-
-      const img = document.createElement('img');
-      img.className = 'icon-preview-img';
-      img.width = 16;
-      img.height = 16;
-      img.alt = '';
-      if (coloredSvg) {
-        img.src = svgToDataUri(coloredSvg);
+    // Update 10 preview SVGs in place only when flavor/monochrome/specificFolders/pack changed
+    const previewKey = `${activeFlavor}|${cfg.monochrome ? 1 : 0}|${cfg.specificFolders ? 1 : 0}|${state.fileIconsPack ? 1 : 0}`;
+    if (previewKey !== lastIconPreviewKey) {
+      lastIconPreviewKey = previewKey;
+      for (const handle of iconPreviewHandles) {
+        const targetKey =
+          !cfg.specificFolders && handle.spec.genericFallbackId
+            ? handle.spec.genericFallbackId
+            : handle.spec.iconId;
+        const coloredSvg = state.fileIconsPack
+          ? renderPackFileIconSvg(
+              state.fileIconsPack,
+              targetKey,
+              activeFlavor,
+              cfg.monochrome,
+            ) ||
+            renderFileIconSvg(
+              FALLBACK_PREVIEW_SVGS[targetKey] ??
+                FALLBACK_PREVIEW_SVGS[handle.spec.iconId] ??
+                '',
+              activeFlavor,
+              cfg.monochrome,
+            )
+          : renderFileIconSvg(
+              FALLBACK_PREVIEW_SVGS[targetKey] ??
+                FALLBACK_PREVIEW_SVGS[handle.spec.iconId] ??
+                '',
+              activeFlavor,
+              cfg.monochrome,
+            );
+        handle.item.dataset.iconKey = targetKey;
+        if (coloredSvg) {
+          handle.img.src = svgToDataUri(coloredSvg);
+        }
       }
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'icon-preview-name';
-      nameEl.textContent = spec.label;
-
-      item.appendChild(img);
-      item.appendChild(nameEl);
-      previewFrag.appendChild(item);
     }
-    iconsPreviewGrid.replaceChildren(previewFrag);
 
-    // 7 Platforms flat hairline list
-    const providersFrag = document.createDocumentFragment();
-    for (const provider of FILE_EXPLORER_PROVIDERS) {
-      const isProviderOn = Boolean(cfg.providers[provider.id]);
-
-      const row = document.createElement('div');
-      row.className = 'platform-row';
-
-      const copy = document.createElement('div');
-      copy.className = 'platform-copy';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'row-label';
-      nameEl.textContent = provider.name;
-
-      const hostsEl = document.createElement('span');
-      hostsEl.className = 'platform-hosts';
-      hostsEl.textContent = provider.hosts.join(', ');
-
-      copy.appendChild(nameEl);
-      copy.appendChild(hostsEl);
-
-      const switchLabel = document.createElement('label');
-      switchLabel.className = 'opt-switch';
-      switchLabel.setAttribute('aria-label', `Enable file icons on ${provider.name}`);
-
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.dataset.provider = provider.id;
-      checkbox.checked = isProviderOn;
-      checkbox.addEventListener('change', () => {
-        const nextConfig: FileExplorerIconsConfig = cloneFileExplorerIconsConfig(
-          state.settings.fileExplorerIcons,
-        );
-        nextConfig.providers[provider.id] = checkbox.checked;
-        if (checkbox.checked) {
-          nextConfig.enabled = true;
-        } else if (
-          countEnabledFileExplorerProviders(nextConfig) === 0 &&
-          nextConfig.customDomains.length === 0
-        ) {
-          nextConfig.enabled = false;
+    // Update 7 platform switches in place (0 DOM churn)
+    for (const providerId of FILE_EXPLORER_PROVIDER_IDS) {
+      const checkbox = providerCheckboxes.get(providerId);
+      if (checkbox) {
+        const nextChecked = Boolean(cfg.providers[providerId]);
+        if (checkbox.checked !== nextChecked) {
+          checkbox.checked = nextChecked;
         }
-        void commitPatch({ fileExplorerIcons: nextConfig });
-      });
-
-      const track = document.createElement('span');
-      track.className = 'opt-switch-track';
-      switchLabel.appendChild(checkbox);
-      switchLabel.appendChild(track);
-
-      row.appendChild(copy);
-      row.appendChild(switchLabel);
-      providersFrag.appendChild(row);
+      }
     }
-    iconsProvidersGrid.replaceChildren(providersFrag);
 
-    // Self-hosted domain chips
-    const domainsFrag = document.createDocumentFragment();
-    for (const domain of cfg.customDomains) {
-      const chip = document.createElement('span');
-      chip.className = 'domain-chip';
+    // Rebuild self-hosted domain chips only when list actually changed
+    const domainsKey = cfg.customDomains.join('\0');
+    if (domainsKey !== lastCustomDomainsKey) {
+      lastCustomDomainsKey = domainsKey;
+      const domainsFrag = document.createDocumentFragment();
+      for (const domain of cfg.customDomains) {
+        const chip = document.createElement('span');
+        chip.className = 'domain-chip';
 
-      const label = document.createElement('span');
-      label.textContent = domain;
+        const label = document.createElement('span');
+        label.textContent = domain;
 
-      const removeBtn = document.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.className = 'domain-chip-remove';
-      removeBtn.setAttribute('aria-label', `Remove ${domain}`);
-      removeBtn.textContent = '×';
-      removeBtn.addEventListener('click', () => {
-        const nextConfig = cloneFileExplorerIconsConfig(
-          state.settings.fileExplorerIcons,
-        );
-        nextConfig.customDomains = nextConfig.customDomains.filter(
-          (d) => d !== domain,
-        );
-        if (
-          countEnabledFileExplorerProviders(nextConfig) === 0 &&
-          nextConfig.customDomains.length === 0
-        ) {
-          nextConfig.enabled = false;
-        }
-        void commitPatch({ fileExplorerIcons: nextConfig });
-        showToast(`Removed ${domain}`, 'info');
-      });
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'domain-chip-remove';
+        removeBtn.setAttribute('aria-label', `Remove ${domain}`);
+        removeBtn.textContent = '×';
+        removeBtn.addEventListener('click', () => {
+          const nextConfig = cloneFileExplorerIconsConfig(
+            state.settings.fileExplorerIcons,
+          );
+          nextConfig.customDomains = nextConfig.customDomains.filter(
+            (d) => d !== domain,
+          );
+          if (
+            countEnabledFileExplorerProviders(nextConfig) === 0 &&
+            nextConfig.customDomains.length === 0
+          ) {
+            nextConfig.enabled = false;
+          }
+          void commitPatch({ fileExplorerIcons: nextConfig });
+          showToast(`Removed ${domain}`, 'info');
+        });
 
-      chip.appendChild(label);
-      chip.appendChild(removeBtn);
-      domainsFrag.appendChild(chip);
+        chip.appendChild(label);
+        chip.appendChild(removeBtn);
+        domainsFrag.appendChild(chip);
+      }
+      iconsCustomDomainsList.replaceChildren(domainsFrag);
     }
-    iconsCustomDomainsList.replaceChildren(domainsFrag);
   }
 
   function renderAdvanced(): void {
     optAdaptiveFallback.checked = state.settings.adaptiveFallback;
     optContrastBoost.checked = state.settings.adaptiveContrastBoost;
     optPreserveMedia.checked = state.settings.preserveMedia;
-  }
-
-  function renderAll(): void {
-    renderTheme();
-    renderSiteRules();
-    renderWebsites();
-    renderFileExplorerIcons();
-    renderAdvanced();
   }
 
   // -------------------------------------------------------------------------
@@ -1075,7 +1325,7 @@ async function initOptions(): Promise<void> {
     void commitPatch({ accent: ACCENT_IDS[nextIdx]! });
   });
 
-  // Websites events
+  // Websites events (in-place filter — 0 DOM allocations!)
   adapterSearchInput.addEventListener('input', () => {
     state.adapterQuery = adapterSearchInput.value;
     renderWebsites();
@@ -1135,7 +1385,7 @@ async function initOptions(): Promise<void> {
     }
 
     const rawCss = ruleCustomCssInput.value;
-    const cssBytes = new TextEncoder().encode(rawCss).byteLength;
+    const cssBytes = TEXT_ENCODER.encode(rawCss).byteLength;
     if (cssBytes > MAX_CUSTOM_CSS_BYTES) {
       ruleHostnameError.textContent = 'Custom CSS exceeds the 64 KB limit.';
       ruleHostnameError.hidden = false;
@@ -1303,6 +1553,7 @@ async function initOptions(): Promise<void> {
     importFeedback.hidden = true;
     importFeedback.classList.remove('is-success', 'is-error');
 
+    let nextSettings: ExtensionSettings;
     if (inExtension) {
       const res = await requestImportSettings(rawJson);
       if (!res.ok) {
@@ -1314,7 +1565,7 @@ async function initOptions(): Promise<void> {
         showToast(res.error, 'error');
         return;
       }
-      state.settings = res.settings;
+      nextSettings = res.settings;
     } else {
       const parsed = importSettingsJson(rawJson);
       if (!parsed.ok) {
@@ -1326,10 +1577,10 @@ async function initOptions(): Promise<void> {
         showToast(parsed.error, 'error');
         return;
       }
-      state.settings = parsed.settings;
+      nextSettings = parsed.settings;
     }
 
-    renderAll();
+    syncSettingsAndRender(nextSettings);
     importFeedback.textContent = 'Settings imported.';
     importFeedback.classList.add('is-success');
     importFeedback.hidden = false;
@@ -1394,8 +1645,7 @@ async function initOptions(): Promise<void> {
   // System theme watcher & hash routing
   watchSystemColorScheme((nextPrefersDark) => {
     state.prefersDark = nextPrefersDark;
-    renderTheme();
-    renderFileExplorerIcons();
+    syncSettingsAndRender(state.settings);
   });
 
   function applyHashView(): void {
@@ -1437,37 +1687,33 @@ async function initOptions(): Promise<void> {
       requestAdapters(),
     ]);
 
-    if (settingsRes.ok) {
-      state.settings = settingsRes.settings;
-    } else {
-      state.settings = await loadSettings();
-    }
+    const initialSettings = settingsRes.ok
+      ? settingsRes.settings
+      : await loadSettings();
 
     if (adaptersRes.ok && adaptersRes.adapters.length > 0) {
       state.adapters = adaptersRes.adapters;
-      state.searchIndex = buildSearchIndex(state.adapters);
     }
 
     applyHashView();
+    syncSettingsAndRender(initialSettings);
 
     subscribeSettings((nextSettings) => {
-      state.settings = cloneSettings(nextSettings);
-      renderAll();
+      syncSettingsAndRender(cloneSettings(nextSettings));
     });
   } else {
     const { settings, query } = applyStandaloneQueryOverrides(
       createDefaultSettings(),
     );
-    state.settings = settings;
     const queryView = resolveView(query.tab);
     if (queryView) {
       setActiveView(queryView);
     } else {
       applyHashView();
     }
+    syncSettingsAndRender(settings);
   }
 
-  renderAll();
   void loadFileIconsPack();
 }
 

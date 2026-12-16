@@ -9,11 +9,28 @@
 
 import { FLAVOR_IDS, getFlavorPalette, PALETTES } from './palette';
 import { normalizeHostname } from './storage';
-import type { ExtensionSettings, FlavorId } from './types';
+import type {
+  ExtensionSettings,
+  FileExplorerProviderId,
+  FlavorId,
+} from './types';
 
 export const PREPAINT_SCRIPT_ID = 'ctp-prepaint';
+export const FILE_ICONS_SCRIPT_ID = 'ctp-file-icons';
 
 const IPV4_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+const FILE_ICONS_PROVIDER_HOSTS: Readonly<
+  Record<FileExplorerProviderId, readonly string[]>
+> = {
+  github: ['github.com'],
+  gitlab: ['gitlab.com'],
+  gitea: ['gitea.com'],
+  forgejo: ['codeberg.org'],
+  bitbucket: ['bitbucket.org'],
+  tangled: ['tangled.org'],
+  sourcehut: ['git.sr.ht', 'hg.sr.ht'],
+};
 
 export interface PrepaintVariant {
   readonly path: string;
@@ -146,4 +163,58 @@ export function computePrepaintExcludeMatches(
   }
 
   return Array.from(patterns).sort();
+}
+
+/**
+ * Compute Chrome & Firefox MV3 match patterns for dynamic `file-icons.js`
+ * registration across enabled git providers and custom self-hosted domains.
+ * Returns `[]` when global theming or File Explorer Icons are disabled.
+ */
+export function computeFileIconsMatchPatterns(
+  settings: ExtensionSettings,
+): string[] {
+  const iconsConfig = settings.fileExplorerIcons;
+  if (!settings.globalEnabled || !iconsConfig.enabled) {
+    return [];
+  }
+
+  const patterns = new Set<string>();
+
+  for (const [providerId, hosts] of Object.entries(FILE_ICONS_PROVIDER_HOSTS) as [
+    FileExplorerProviderId,
+    readonly string[],
+  ][]) {
+    if (!iconsConfig.providers[providerId]) {
+      continue;
+    }
+    for (const host of hosts) {
+      patterns.add(`*://${host}/*`);
+      // Include `www.<host>` for root 2-label domains (e.g. `www.github.com`)
+      if (host.split('.').length === 2) {
+        patterns.add(`*://www.${host}/*`);
+      }
+    }
+  }
+
+  for (const rawDomain of iconsConfig.customDomains) {
+    const host = normalizeHostname(rawDomain);
+    if (!host || host.includes('*') || host.includes(':') || host.includes('/')) {
+      continue;
+    }
+    patterns.add(`*://${host}/*`);
+    if (host.includes('.') && !IPV4_REGEX.test(host)) {
+      patterns.add(`*://*.${host}/*`);
+    }
+  }
+
+  return Array.from(patterns).sort();
+}
+
+/**
+ * Compute MV3 `excludeMatches` patterns for dynamic `file-icons.js` registration.
+ */
+export function computeFileIconsExcludeMatches(
+  settings: ExtensionSettings,
+): string[] {
+  return computePrepaintExcludeMatches(settings);
 }

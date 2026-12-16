@@ -85,16 +85,32 @@ export interface FileExplorerIconsConfig {
   customDomains: string[];
 }
 
+export interface FileIconsAssociationsDirect {
+  readonly fileNames: Readonly<Record<string, string>>;
+  readonly fileExtensions: Readonly<Record<string, string>>;
+  readonly folderNames: Readonly<Record<string, string>>;
+  readonly languageIds: Readonly<Record<string, string>>;
+}
+
+export type InvertedAssociationMap = Readonly<
+  Record<string, string | readonly string[]>
+>;
+
+export interface FileIconsAssociationsInverted {
+  readonly fileNames: InvertedAssociationMap;
+  readonly fileExtensions: InvertedAssociationMap;
+  readonly folderNames: InvertedAssociationMap;
+  readonly languageIds: InvertedAssociationMap;
+}
+
 export interface FileIconsPack {
-  readonly version: 1;
+  readonly version: 1 | 2;
   readonly iconCount: number;
   readonly icons: Readonly<Record<string, string>>;
-  readonly associations: {
-    readonly fileNames: Readonly<Record<string, string>>;
-    readonly fileExtensions: Readonly<Record<string, string>>;
-    readonly folderNames: Readonly<Record<string, string>>;
-    readonly languageIds: Readonly<Record<string, string>>;
-  };
+  readonly viewBoxes?: Readonly<Record<string, string>>;
+  readonly associations:
+    | FileIconsAssociationsDirect
+    | FileIconsAssociationsInverted;
 }
 
 export interface ExtensionSettings {
@@ -142,14 +158,15 @@ export interface CompiledStyleTemplateGroup {
   readonly sections: readonly CompiledStyleSection[];
   readonly flavorSlotCount: number;
   readonly flavorSlots: Readonly<Partial<Record<FlavorId, readonly string[]>>>;
-  readonly accentSlots: Readonly<
+  readonly accentSlots?: Readonly<
     Partial<Record<FlavorId, Readonly<Record<AccentId, readonly string[]>>>>
   >;
 }
 
 export interface CompiledStyleBundle {
-  readonly version: 1;
+  readonly version: 1 | 2;
   readonly id: string;
+  readonly shared?: readonly string[];
   readonly flavorGroup: Readonly<Record<FlavorId, number>>;
   readonly groups: readonly CompiledStyleTemplateGroup[];
 }
@@ -209,7 +226,10 @@ export interface PageDiagnostics {
   activeEngine: ActiveEngine;
   adapterId: string | null;
   adapterName: string | null;
+  adapterUpstreamRef?: string;
+  adapterCaveat?: string;
   matchedStyleIds?: string[];
+  matchedStyleNames?: string[];
   flavor: FlavorId;
   accent: AccentId;
   injectionMs: number;

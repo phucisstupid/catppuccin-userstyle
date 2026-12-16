@@ -897,7 +897,12 @@ label.row-label {
   border-bottom: 1px solid var(--opt-hairline);
 }
 
-.website-row:last-child {
+.website-row[hidden] {
+  display: none;
+}
+
+.website-row:last-child,
+.website-row.is-last-visible {
   border-bottom: none;
 }
 

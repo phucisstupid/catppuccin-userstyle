@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (defaults to v<package.json version>, e.g. v1.0.0)'
+        description: 'Release tag (defaults to v<package.json version>, e.g. v1.1.0)'
         required: false
         type: string
 
@@ -108,10 +108,15 @@ jobs:
 
           ### Highlights
           - **4 Official Flavors × 14 Pastel Accents**: Latte, Frappé, Macchiato, and Mocha with optional **OLED Crust** mode and automatic system light/dark switching.
-          - **129 Curated Websites**: 127 official [\`catppuccin/userstyles\`](https://github.com/catppuccin/userstyles) compiled offline with 100% byte-for-byte LESS fidelity (including updated YouTube 2026 \`v2_0\` and Gmail GM3 fixes), plus custom **Discord** & **GitLab** themes and a **7TV** Twitch overlay.
+          - **129 Curated Websites**: 127 official [\`catppuccin/userstyles\`](https://github.com/catppuccin/userstyles) compiled offline with 100% byte-for-byte LESS fidelity (including updated YouTube 2026 \`v2_0\` and Gmail GM3 fixes), plus lazy-loaded custom **Discord** & **GitLab** bundles and a **7TV** Twitch overlay.
           - **Universal Adaptive Engine v2**: Cleanly themes any other website while preserving images, videos, canvases, and SVGs.
-          - **656 Web File Explorer Icons (Enabled by Default)**: Flavor-synced Catppuccin file & folder icons from [\`catppuccin/web-file-explorer-icons\`](https://github.com/catppuccin/web-file-explorer-icons) across GitHub, GitLab, Gitea, Codeberg/Forgejo, Bitbucket, Tangled, SourceHut, and self-hosted Git domains.
+          - **656 Web File Explorer Icons (Enabled by Default)**: Flavor-synced Catppuccin file & folder icons from [\`catppuccin/web-file-explorer-icons\`](https://github.com/catppuccin/web-file-explorer-icons) dynamically injected only on enabled git hosts (GitHub, GitLab, Gitea, Codeberg/Forgejo, Bitbucket, Tangled, SourceHut, and self-hosted Git domains).
           - **Zero-Flash Navigation**: 4-layer zero-FOUC pipeline (native MV3 pre-paint CSS, 0.1 ms synchronous origin fast-cache, 0 ms microtask style-order guard & SPA hooks, and synchronous above-the-fold adaptive pass).
+
+          ### Performance & Bundle Improvements (v1.1.0)
+          - **52% Smaller Extension Archives (\`2.35 MiB → 1.12 MiB\`)**: Schema v2 unified 4-flavor style bundles with bundle-level \`shared\` SVG & rule-body pooling (\`-67.8%\` raw / \`-57.4%\` zipped, 100.000% byte-for-byte LESS & OLED fidelity), Schema v2 compact icon pack (\`-24.1%\` raw), minified UI HTML/CSS, and \`zip -9\`.
+          - **42% Leaner \`content.js\` (\`143.8 KiB → 83.5 KiB\`) & 61% Leaner \`popup.js\` (\`72.5 KiB → 28.0 KiB\`)**: Decoupled \`FileExplorerIconsEngine\` into a dynamic MV3 script (\`file-icons.js\`) loaded only on git hosts, extracted a zero-CSS/zero-description URL matcher, and lazy-loaded custom Discord & GitLab bundles.
+          - **Faster Runtime & Zero-Work Subframes**: Slot-level cached OLED deepening (\`3.3×–6.0×\` faster), cross-URL rendered-CSS LRU caching (\`24.7×\` faster warm \`GET_STYLE_CSS\`), \`0\`-IPC/observer early exit on non-matching iframes, \`13.9×\` faster incremental File Explorer Icon updates, \`26×–34×\` faster Options filtering, and deduplicated single-apply settings propagation.
 
           ### Downloads & Installation
           - **Chrome / Brave / Edge / Arc / Vivaldi (Chrome 109+)**: Download \`catppuccin-chrome.zip\`, extract it, open \`chrome://extensions\`, enable **Developer mode**, and click **Load unpacked** on the extracted folder.

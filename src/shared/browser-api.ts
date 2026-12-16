@@ -70,6 +70,15 @@ export interface ContentScriptFilter {
   readonly ids?: string[];
 }
 
+export interface ScriptingScriptExecution {
+  readonly target: {
+    readonly tabId: number;
+    readonly frameIds?: number[];
+    readonly allFrames?: boolean;
+  };
+  readonly files: string[];
+}
+
 // Minimal internal runtime shape to avoid requiring @types/chrome or webextension-polyfill.
 interface RawStorageArea {
   get(
@@ -185,6 +194,10 @@ interface RawExtensionNamespace {
       filter?: ContentScriptFilter,
       cb?: (scripts: RegisteredContentScript[]) => void,
     ): Promise<RegisteredContentScript[]> | void;
+    executeScript?(
+      injection: ScriptingScriptExecution,
+      cb?: (results: unknown[]) => void,
+    ): Promise<unknown[]> | void;
   };
   action?: RawActionApi;
   browserAction?: RawActionApi;
@@ -639,6 +652,17 @@ export const scriptingApi = {
       cb ? fn(filter, cb) : filter ? fn(filter) : fn(),
     );
     return Array.isArray(result) ? result : [];
+  },
+
+  async executeScript(injection: ScriptingScriptExecution): Promise<void> {
+    const api = getRawApi();
+    const fn = api?.scripting?.executeScript;
+    if (!api || !fn) {
+      return;
+    }
+    await callApi<unknown[]>(api, (cb) =>
+      cb ? fn(injection, cb) : fn(injection),
+    );
   },
 };
 

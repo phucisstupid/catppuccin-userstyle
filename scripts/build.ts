@@ -41,7 +41,7 @@ const GENERATED_FILE_ICONS_FILE = path.join(
   'icons',
   'file-explorer-icons.json',
 );
-const MIN_STRICT_STYLE_BUNDLES = 100;
+const MIN_STRICT_STYLE_BUNDLES = 128;
 
 const ENTRIES: readonly EntrySpec[] = [
   {
@@ -54,6 +54,12 @@ const ENTRIES: readonly EntrySpec[] = [
     name: 'content',
     src: 'src/content/index.ts',
     outfile: 'content.js',
+    requiredAlways: false,
+  },
+  {
+    name: 'file-icons',
+    src: 'src/content/file-icons-entry.ts',
+    outfile: 'file-icons.js',
     requiredAlways: false,
   },
   {
@@ -186,7 +192,36 @@ function copyIcons(outDir: string): void {
   }
 }
 
-function copyUiAssets(outDir: string, isStrict: boolean): string[] {
+const PROTECTED_HTML_BLOCK_REGEX =
+  /<(pre|code|textarea|script|style)\b[^>]*>[\s\S]*?<\/\1>/gi;
+
+function minifyHtmlSafe(html: string): string {
+  const preserved: string[] = [];
+  const tokenized = html.replace(PROTECTED_HTML_BLOCK_REGEX, (match) => {
+    const id = preserved.length;
+    preserved.push(match);
+    return `\u0000HTML_KEEP_${id}\u0000`;
+  });
+
+  const compacted = tokenized
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/>\s*\r?\n\s*</g, '><')
+    .replace(/[ \t]*\r?\n[ \t]+/g, ' ')
+    .replace(/[ \t]+\r?\n[ \t]*/g, ' ')
+    .trim();
+
+  return compacted.replace(
+    /\u0000HTML_KEEP_(\d+)\u0000/g,
+    (_m, idx: string) => preserved[Number(idx)] ?? '',
+  );
+}
+
+function copyUiAssets(
+  outDir: string,
+  isStrict: boolean,
+  isDev: boolean,
+  logs: string[],
+): string[] {
   const missingStrict: string[] = [];
   for (const group of UI_ASSET_GROUPS) {
     const absSrcDir = path.join(ROOT, group.srcDir);
@@ -194,7 +229,7 @@ function copyUiAssets(outDir: string, isStrict: boolean): string[] {
       if (isStrict && group.srcDir !== 'src/ui/shared') {
         missingStrict.push(group.srcDir);
       } else {
-        console.log(`  [skip] ${group.name} (${group.srcDir} not present yet)`);
+        logs.push(`  [skip] ${group.name} (${group.srcDir} not present yet)`);
       }
       continue;
     }
@@ -213,7 +248,21 @@ function copyUiAssets(outDir: string, isStrict: boolean): string[] {
     const absDestDir = path.join(outDir, group.destRelDir);
     fs.mkdirSync(absDestDir, { recursive: true });
     for (const file of files) {
-      fs.copyFileSync(path.join(absSrcDir, file), path.join(absDestDir, file));
+      const srcPath = path.join(absSrcDir, file);
+      const destPath = path.join(absDestDir, file);
+      if (!isDev && file.endsWith('.css')) {
+        const rawCss = fs.readFileSync(srcPath, 'utf8');
+        const minified = esbuild.transformSync(rawCss, {
+          loader: 'css',
+          minify: true,
+        }).code;
+        fs.writeFileSync(destPath, minified, 'utf8');
+      } else if (!isDev && file.endsWith('.html')) {
+        const rawHtml = fs.readFileSync(srcPath, 'utf8');
+        fs.writeFileSync(destPath, minifyHtmlSafe(rawHtml), 'utf8');
+      } else {
+        fs.copyFileSync(srcPath, destPath);
+      }
     }
   }
   return missingStrict;
@@ -226,14 +275,14 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024).toFixed(2)} KiB`;
 }
 
-function copyCompiledStyles(outDir: string, isStrict: boolean): string[] {
+function copyCompiledStyles(outDir: string, isStrict: boolean, logs: string[]): string[] {
   if (!fs.existsSync(GENERATED_STYLES_DIR)) {
     if (isStrict) {
       return [
         `generated/styles/*.json (missing — run "npm run compile:styles" first; expected >= ${MIN_STRICT_STYLE_BUNDLES} bundles)`,
       ];
     }
-    console.log(
+    logs.push(
       '  [skip] compiled upstream styles (generated/styles not present yet — run "npm run compile:styles")',
     );
     return [];
@@ -251,7 +300,7 @@ function copyCompiledStyles(outDir: string, isStrict: boolean): string[] {
       ];
     }
     if (files.length === 0) {
-      console.log('  [skip] compiled upstream styles (0 bundles in generated/styles)');
+      logs.push('  [skip] compiled upstream styles (0 bundles in generated/styles)');
       return [];
     }
   }
@@ -266,20 +315,20 @@ function copyCompiledStyles(outDir: string, isStrict: boolean): string[] {
     totalBytes += fs.statSync(srcPath).size;
   }
 
-  console.log(
+  logs.push(
     `  [ok]   styles/*.json (${files.length} bundles, ${formatSize(totalBytes)} raw)`,
   );
   return [];
 }
 
-function copyFileIconsPack(outDir: string, isStrict: boolean): string[] {
+function copyFileIconsPack(outDir: string, isStrict: boolean, logs: string[]): string[] {
   if (!fs.existsSync(GENERATED_FILE_ICONS_FILE)) {
     if (isStrict) {
       return [
         'generated/icons/file-explorer-icons.json (missing — run "npm run compile:icons" first)',
       ];
     }
-    console.log(
+    logs.push(
       '  [skip] file explorer icons pack (generated/icons/file-explorer-icons.json not present yet — run "npm run compile:icons")',
     );
     return [];
@@ -290,13 +339,13 @@ function copyFileIconsPack(outDir: string, isStrict: boolean): string[] {
   const destFile = path.join(destDir, 'file-explorer-icons.json');
   fs.copyFileSync(GENERATED_FILE_ICONS_FILE, destFile);
   const bytes = fs.statSync(GENERATED_FILE_ICONS_FILE).size;
-  console.log(
+  logs.push(
     `  [ok]   icons-pack/file-explorer-icons.json (${formatSize(bytes)} raw)`,
   );
   return [];
 }
 
-function emitPrepaintCss(outDir: string): void {
+function emitPrepaintCss(outDir: string, logs: string[]): void {
   const variants = getPrepaintVariants();
   let totalBytes = 0;
   for (const variant of variants) {
@@ -305,7 +354,7 @@ function emitPrepaintCss(outDir: string): void {
     fs.writeFileSync(destPath, variant.css, 'utf8');
     totalBytes += Buffer.byteLength(variant.css, 'utf8');
   }
-  console.log(
+  logs.push(
     `  [ok]   prepaint/*.css (${variants.length} files, ${formatSize(totalBytes)} raw)`,
   );
 }
@@ -313,20 +362,21 @@ function emitPrepaintCss(outDir: string): void {
 async function buildTarget(
   target: BrowserTarget,
   options: { isDev: boolean; isStrict: boolean },
-): Promise<void> {
+): Promise<string[]> {
+  const logs: string[] = [];
   const outDir = path.join(DIST_ROOT, target);
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  console.log(`\nBuilding ${target} MV3 -> ${path.relative(ROOT, outDir)}`);
+  logs.push(`\nBuilding ${target} MV3 -> ${path.relative(ROOT, outDir)}`);
 
   buildManifest(target, outDir);
   copyIcons(outDir);
-  emitPrepaintCss(outDir);
+  emitPrepaintCss(outDir, logs);
   const missingAssets = [
-    ...copyUiAssets(outDir, options.isStrict),
-    ...copyCompiledStyles(outDir, options.isStrict),
-    ...copyFileIconsPack(outDir, options.isStrict),
+    ...copyUiAssets(outDir, options.isStrict, options.isDev, logs),
+    ...copyCompiledStyles(outDir, options.isStrict, logs),
+    ...copyFileIconsPack(outDir, options.isStrict, logs),
   ];
 
   const missingEntries: string[] = [];
@@ -338,7 +388,7 @@ async function buildTarget(
       if (entry.requiredAlways || options.isStrict) {
         missingEntries.push(entry.src);
       } else {
-        console.log(
+        logs.push(
           `  [skip] entrypoint "${entry.name}" (${entry.src} not present yet)`,
         );
       }
@@ -369,7 +419,7 @@ async function buildTarget(
     if (result.metafile) {
       for (const [outPath, meta] of Object.entries(result.metafile.outputs)) {
         if (outPath.endsWith('.map')) continue;
-        console.log(
+        logs.push(
           `  [ok]   ${path.relative(outDir, path.resolve(ROOT, outPath))} (${formatSize(meta.bytes)})`,
         );
       }
@@ -382,21 +432,20 @@ async function buildTarget(
       `Strict build failed for ${target}: missing required files:\n  - ${allMissing.join('\n  - ')}`,
     );
   }
+  return logs;
 }
 
-function packageTarget(target: BrowserTarget): void {
+function packageTarget(target: BrowserTarget): string {
   const sourceDir = path.join(DIST_ROOT, target);
   const archiveName =
     target === 'chrome' ? 'catppuccin-chrome.zip' : 'catppuccin-firefox.xpi';
   const archivePath = path.join(DIST_ROOT, archiveName);
 
   fs.rmSync(archivePath, { force: true });
-  execFileSync('zip', ['-rq', archivePath, '.'], { cwd: sourceDir });
+  execFileSync('zip', ['-9rq', archivePath, '.'], { cwd: sourceDir });
 
   const stats = fs.statSync(archivePath);
-  console.log(
-    `Packaged ${path.relative(ROOT, archivePath)} (${formatSize(stats.size)})`,
-  );
+  return `Packaged ${path.relative(ROOT, archivePath)} (${formatSize(stats.size)})`;
 }
 
 async function main(): Promise<void> {
@@ -405,11 +454,18 @@ async function main(): Promise<void> {
     process.argv.slice(2),
   );
 
-  for (const target of targets) {
-    await buildTarget(target, { isDev, isStrict });
-    if (shouldZip) {
-      packageTarget(target);
-    }
+  const outputs = await Promise.all(
+    targets.map(async (target) => {
+      const logs = await buildTarget(target, { isDev, isStrict });
+      if (shouldZip) {
+        logs.push(packageTarget(target));
+      }
+      return logs;
+    }),
+  );
+
+  for (const logs of outputs) {
+    console.log(logs.join('\n'));
   }
 
   const elapsedMs = (performance.now() - startedAt).toFixed(0);

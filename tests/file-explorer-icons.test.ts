@@ -8,15 +8,22 @@ import {
   setFileIconsPackLoader,
 } from '../src/background/index';
 import {
-  ContentThemeController,
   FILE_ICONS_ATTR,
   FILE_ICONS_OPEN_ATTR,
   FILE_ICONS_STYLE_ID,
   FileExplorerIconsEngine,
   ICON_CSS_VAR,
   OPEN_ICON_CSS_VAR,
-  createContentController,
   resetFileIconsPackCache,
+} from '../src/content/file-explorer-icons';
+import {
+  FILE_ICONS_RUNTIME_KEY,
+  FileIconsRuntimeController,
+  mountFileIconsRuntime,
+} from '../src/content/file-icons-entry';
+import {
+  ContentThemeController,
+  createContentController,
   type FallbackTransport,
 } from '../src/content/index';
 import { createDefaultSettings } from '../src/shared/defaults';
@@ -29,8 +36,10 @@ import {
   createDefaultFileExplorerIconsConfig,
   disableAllFileExplorerIcons,
   enableAllFileExplorerIcons,
+  expandFileIconsAssociations,
   matchFileExplorerProvider,
   renderFileIconSvg,
+  renderPackFileIconSvg,
   resolveFileIconName,
   svgToDataUri,
 } from '../src/shared/file-icons';
@@ -76,14 +85,15 @@ describe('Compiled 656-icon Catppuccin File Explorer Icons pack audit', () => {
   const pack = loadRealIconsPack();
 
   it('ships all 656 icons, all 2,372 associations, 0 broken targets, and MIT attribution files', () => {
-    expect(pack.version).toBe(1);
+    expect([1, 2]).toContain(pack.version);
     expect(pack.iconCount).toBe(656);
     expect(Object.keys(pack.icons)).toHaveLength(656);
 
-    const fileNameCount = Object.keys(pack.associations.fileNames).length;
-    const fileExtCount = Object.keys(pack.associations.fileExtensions).length;
-    const folderNameCount = Object.keys(pack.associations.folderNames).length;
-    const langIdCount = Object.keys(pack.associations.languageIds).length;
+    const expanded = expandFileIconsAssociations(pack);
+    const fileNameCount = Object.keys(expanded.fileNames).length;
+    const fileExtCount = Object.keys(expanded.fileExtensions).length;
+    const folderNameCount = Object.keys(expanded.folderNames).length;
+    const langIdCount = Object.keys(expanded.languageIds).length;
 
     expect(fileNameCount).toBe(1084);
     expect(fileExtCount).toBe(729);
@@ -108,7 +118,10 @@ describe('Compiled 656-icon Catppuccin File Explorer Icons pack audit', () => {
 
     // Every association target must resolve to an existing icon in pack.icons
     const ownHas = Object.prototype.hasOwnProperty;
-    for (const [groupName, table] of Object.entries(pack.associations)) {
+    for (const [groupName, table] of Object.entries(expanded) as [
+      string,
+      Readonly<Record<string, string>>,
+    ][]) {
       for (const [key, iconId] of Object.entries(table)) {
         expect(key, `${groupName} key must be lowercase`).toBe(key.toLowerCase());
         expect(
@@ -132,17 +145,23 @@ describe('Compiled 656-icon Catppuccin File Explorer Icons pack audit', () => {
     for (const flavor of FLAVOR_IDS) {
       const palette = PALETTES[flavor];
       for (const [iconId, svgTemplate] of iconEntries) {
-        const rendered = renderFileIconSvg(svgTemplate, flavor, false);
+        const rendered = renderPackFileIconSvg(pack, iconId, flavor, false);
         expect(rendered, `${iconId} (${flavor}) unresolved var()`).not.toContain(
           'var(--vscode-ctp-',
         );
+        expect(rendered, `${iconId} (${flavor}) unresolved v2 token`).not.toMatch(
+          /~[0-9a-f]/,
+        );
         expect(rendered, `${iconId} (${flavor}) starts with <svg`).toMatch(/^<svg\b/);
 
-        const mono = renderFileIconSvg(svgTemplate, flavor, true);
+        const mono = renderPackFileIconSvg(pack, iconId, flavor, true);
         expect(mono, `${iconId} (${flavor} mono) unresolved var()`).not.toContain(
           'var(--vscode-ctp-',
         );
-        if (svgTemplate.includes('var(--vscode-ctp-')) {
+        if (
+          svgTemplate.includes('var(--vscode-ctp-') ||
+          /~[0-9a-f]/.test(svgTemplate)
+        ) {
           expect(mono, `${iconId} (${flavor} mono) uses text hex`).toContain(
             palette.colors.text.hex,
           );
@@ -150,7 +169,7 @@ describe('Compiled 656-icon Catppuccin File Explorer Icons pack audit', () => {
       }
 
       // Verify exact color mapping on TypeScript icon & data URI encoding
-      const tsRendered = renderFileIconSvg(pack.icons.typescript!, flavor, false);
+      const tsRendered = renderPackFileIconSvg(pack, 'typescript', flavor, false);
       expect(tsRendered).toContain(palette.colors.blue.hex);
       const uri = svgToDataUri(tsRendered);
       expect(uri.startsWith('data:image/svg+xml,')).toBe(true);
@@ -737,6 +756,15 @@ describe('FileExplorerIconsEngine across all 7 platforms + custom domains', () =
     };
 
     const fetchIconsSpy = vi.fn(async () => ({ ok: true as const, pack }));
+    const fileIconsBridge = new FileIconsRuntimeController({
+      doc: document,
+      win: window,
+      hostname: 'github.com',
+      loadSettingsFn: async () => settings,
+      fetchFileIconsPackFn: fetchIconsSpy,
+      disableObserver: true,
+      disableMediaWatcher: true,
+    });
     const controller: ContentThemeController = createContentController({
       doc: document,
       win: window,
@@ -750,12 +778,12 @@ describe('FileExplorerIconsEngine across all 7 platforms + custom domains', () =
         renderMs: 0.4,
         bytes: 31,
       }),
-      fetchFileIconsPackFn: fetchIconsSpy,
+      fileIconsBridge,
       disableObservers: true,
     });
 
     await controller.start();
-    await controller.getFileExplorerIcons().flushPending();
+    await fileIconsBridge.flushPending();
 
     const diag = controller.getDiagnostics();
     expect(diag.fileIconsProvider).toBe('github');
@@ -764,6 +792,15 @@ describe('FileExplorerIconsEngine across all 7 platforms + custom domains', () =
 
     // Subframe must NEVER run FileExplorerIconsEngine
     const subFetchSpy = vi.fn(async () => ({ ok: true as const, pack }));
+    const subBridge = new FileIconsRuntimeController({
+      doc: document,
+      win: window,
+      hostname: 'github.com',
+      loadSettingsFn: async () => settings,
+      fetchFileIconsPackFn: subFetchSpy,
+      disableObserver: true,
+      disableMediaWatcher: true,
+    });
     const subController = createContentController({
       doc: document,
       win: window,
@@ -772,18 +809,20 @@ describe('FileExplorerIconsEngine across all 7 platforms + custom domains', () =
       isTopFrame: false,
       loadSettingsFn: async () => settings,
       fetchStyleCssFn: async () => ({ ok: true, css: '', renderMs: 0.1, bytes: 0 }),
-      fetchFileIconsPackFn: subFetchSpy,
+      fileIconsBridge: subBridge,
       disableObservers: true,
     });
     await subController.start();
     expect(subFetchSpy).not.toHaveBeenCalled();
     expect(subController.getDiagnostics().fileIconsProvider).toBeNull();
     subController.destroy();
+    subBridge.destroy();
 
     controller.destroy();
+    fileIconsBridge.destroy();
     expect(document.getElementById(FILE_ICONS_STYLE_ID)).toBeNull();
 
-    // CSP supplementary fallback verification
+    // CSP supplementary fallback verification across the isolated-world bridge
     const inserted: string[] = [];
     const fallbackTransport: FallbackTransport = {
       insertCss: async (css) => {
@@ -801,28 +840,40 @@ describe('FileExplorerIconsEngine across all 7 platforms + custom domains', () =
       return el;
     });
     try {
+      const cspSettings: ExtensionSettings = {
+        ...settings,
+        fileExplorerIcons: enableAllFileExplorerIcons({
+          customDomains: ['git.company.example'],
+        }),
+      };
+      const cspBridge = new FileIconsRuntimeController({
+        doc: document,
+        win: window,
+        hostname: 'git.company.example',
+        loadSettingsFn: async () => cspSettings,
+        fetchFileIconsPackFn: async () => ({ ok: true as const, pack }),
+        disableObserver: true,
+        disableMediaWatcher: true,
+      });
       const cspCtrl = createContentController({
         doc: document,
         win: window,
         url: 'https://git.company.example/repo',
         hostname: 'git.company.example',
         isTopFrame: true,
-        loadSettingsFn: async () => ({
-          ...settings,
-          fileExplorerIcons: enableAllFileExplorerIcons({
-            customDomains: ['git.company.example'],
-          }),
-        }),
-        fetchFileIconsPackFn: async () => ({ ok: true as const, pack }),
+        loadSettingsFn: async () => cspSettings,
+        fileIconsBridge: cspBridge,
         fallbackTransport,
         disableObservers: true,
       });
       await cspCtrl.start();
-      await cspCtrl.getFileExplorerIcons().flushPending();
+      await cspBridge.flushPending();
+      await cspCtrl.flushFallback();
 
-      expect(cspCtrl.getFileExplorerIcons().isUsingCspFallback()).toBe(true);
+      expect(cspBridge.isUsingCspFallback()).toBe(true);
       expect(inserted.some((css) => css.includes(ICON_CSS_VAR))).toBe(true);
       cspCtrl.destroy();
+      cspBridge.destroy();
     } finally {
       createSpy.mockRestore();
     }
@@ -999,6 +1050,24 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     await new Promise((r) => setTimeout(r, 20));
     expect(storedSettings.fileExplorerIcons.customDomains).toContain('git.internal.dev');
 
+    // Websites: in-place 130-site filtering preserves exact DOM row instances (0 destroy/recreate churn)
+    const searchInput = document.getElementById('adapter-search') as HTMLInputElement;
+    const grid = document.getElementById('adapters-grid')!;
+    const rowsBefore = Array.from(grid.querySelectorAll<HTMLElement>('.website-row'));
+    expect(rowsBefore.length).toBeGreaterThanOrEqual(129);
+    const firstRowRef = rowsBefore[0]!;
+    searchInput.value = 'github';
+    searchInput.dispatchEvent(new Event('input'));
+    const rowsAfter = Array.from(grid.querySelectorAll<HTMLElement>('.website-row'));
+    expect(rowsAfter.length).toBe(rowsBefore.length);
+    expect(rowsAfter[0]).toBe(firstRowRef);
+    const visibleAfterFilter = rowsAfter.filter((r) => !r.hidden);
+    expect(visibleAfterFilter.length).toBeGreaterThan(0);
+    expect(visibleAfterFilter.length).toBeLessThan(10);
+    searchInput.value = '';
+    searchInput.dispatchEvent(new Event('input'));
+    expect(rowsAfter.every((r) => !r.hidden)).toBe(true);
+
     // Advanced: Other websites toggles + Export/Import/Reset controls present
     for (const id of [
       'opt-adaptive-fallback',
@@ -1012,5 +1081,101 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     ]) {
       expect(document.getElementById(id), `Missing Advanced control #${id}`).not.toBeNull();
     }
+  });
+
+  it('ignores unrelated DOM mutations outside GitHub file trees (0 spurious rescans)', async () => {
+    resetDom();
+    document.body.innerHTML = `
+      <div id="diff_file_tree">
+        <ul aria-label="File Tree">
+          <li>
+            <div class="PRIVATE_TreeView-item-content">
+              <span class="PRIVATE_TreeView-item-visual"><svg class="octicon octicon-file"></svg></span>
+              <span class="PRIVATE_TreeView-item-content-text">index.ts</span>
+            </div>
+          </li>
+        </ul>
+      </div>
+      <div id="discussion-comments" class="comment-body">Initial comment</div>
+    `;
+
+    let rafCount = 0;
+    const origRaf = window.requestAnimationFrame;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafCount++;
+      return origRaf ? origRaf(cb) : 1;
+    }) as typeof window.requestAnimationFrame;
+
+    const pack = loadRealIconsPack();
+    const engine = new FileExplorerIconsEngine({
+      doc: document,
+      win: window,
+      fetchPackFn: async () => ({ ok: true, pack }),
+    });
+    engine.sync({
+      provider: 'github',
+      flavor: 'mocha',
+      specificFolders: true,
+      monochrome: false,
+    });
+    await engine.flushPending();
+    expect(engine.getStyledCount()).toBe(1);
+
+    rafCount = 0;
+    const comment = document.getElementById('discussion-comments')!;
+    comment.classList.add('is-hovered');
+    comment.textContent = 'Edited comment outside file tree';
+    await new Promise((r) => setTimeout(r, 15));
+    expect(rafCount).toBe(0);
+
+    engine.teardown();
+    window.requestAnimationFrame = origRaf;
+  });
+
+  it('mounts file-icons.js runtime bridge idempotently on repeated scripting.executeScript calls', async () => {
+    resetDom();
+    document.body.innerHTML = `
+      <div class="react-directory-filename-column">
+        <svg class="octicon-file"></svg>
+        <div class="react-directory-filename-cell"><a>index.ts</a></div>
+      </div>
+    `;
+    const pack = loadRealIconsPack();
+    const settings = createDefaultSettings();
+    const loadSpy = vi.fn(async () => settings);
+
+    const first = mountFileIconsRuntime({
+      doc: document,
+      win: window,
+      hostname: 'github.com',
+      loadSettingsFn: loadSpy,
+      subscribeSettingsFn: () => () => {},
+      fetchFileIconsPackFn: async () => ({ ok: true, pack }),
+      disableObserver: true,
+      disableMediaWatcher: true,
+    });
+    expect(first).not.toBeNull();
+    await first!.start();
+    await first!.flushPending();
+    expect(first!.getStyledCount()).toBe(1);
+
+    // Re-mounting (simulating scripting.executeScript on an already-open tab) returns the exact same bridge
+    const second = mountFileIconsRuntime({
+      doc: document,
+      win: window,
+      hostname: 'github.com',
+      loadSettingsFn: loadSpy,
+      subscribeSettingsFn: () => () => {},
+      fetchFileIconsPackFn: async () => ({ ok: true, pack }),
+      disableObserver: true,
+      disableMediaWatcher: true,
+    });
+    expect(second).toBe(first);
+    expect(document.querySelectorAll(`#${FILE_ICONS_STYLE_ID}`)).toHaveLength(1);
+
+    first!.destroy();
+    expect(
+      (window as unknown as Record<string, unknown>)[FILE_ICONS_RUNTIME_KEY],
+    ).toBeUndefined();
   });
 });

@@ -2,8 +2,12 @@
  * Shared Catppuccin Web File Explorer Icons metadata, provider matcher,
  * vscode-icons file/folder name resolver, and flavor-synced SVG colorizer.
  *
- * Zero SVG payload bloat — actual SVG strings live in the lazy-loaded
- * `icons-pack/file-explorer-icons.json` bundle served by `background.js`.
+ * Supports both Schema v1 (full `<svg>` + `var(--vscode-ctp-*)` + direct maps)
+ * and compact Schema v2 (stripped standard `16x16` `<svg>` wrapper, leading `!`
+ * hoisted `<g>`, `~0`..`~f` 16-color tokens, and lazily expanded inverted maps).
+ *
+ * Pure constants are annotated with `/*#__PURE__*\/` so UI-only provider labels
+ * and preview samples tree-shake cleanly out of `content.js`.
  */
 
 import { PALETTES } from './palette';
@@ -11,8 +15,10 @@ import type {
   ColorId,
   FileExplorerIconsConfig,
   FileExplorerProviderId,
+  FileIconsAssociationsDirect,
   FileIconsPack,
   FlavorId,
+  InvertedAssociationMap,
 } from './types';
 
 export interface FileExplorerProviderMeta {
@@ -32,7 +38,31 @@ export const FILE_EXPLORER_PROVIDER_IDS: readonly FileExplorerProviderId[] = [
   'sourcehut',
 ] as const;
 
-const PROVIDER_ID_SET: ReadonlySet<string> = new Set(FILE_EXPLORER_PROVIDER_IDS);
+/**
+ * Exact alphabetical 16-color lookup table for Schema v2 `~0`..`~f` SVG tokens.
+ */
+export const FILE_ICON_COLOR_TABLE: readonly ColorId[] = /*#__PURE__*/ Object.freeze([
+  'blue',      // ~0
+  'flamingo',  // ~1
+  'green',     // ~2
+  'lavender',  // ~3
+  'maroon',    // ~4
+  'mauve',     // ~5
+  'overlay1',  // ~6
+  'peach',     // ~7
+  'pink',      // ~8
+  'red',       // ~9
+  'rosewater', // ~a
+  'sapphire',  // ~b
+  'sky',       // ~c
+  'teal',      // ~d
+  'text',      // ~e
+  'yellow',    // ~f
+] as const);
+
+const PROVIDER_ID_SET: ReadonlySet<string> = /*#__PURE__*/ new Set(
+  FILE_EXPLORER_PROVIDER_IDS,
+);
 
 export function isFileExplorerProviderId(
   value: unknown,
@@ -41,65 +71,66 @@ export function isFileExplorerProviderId(
 }
 
 export const FILE_EXPLORER_PROVIDERS: readonly FileExplorerProviderMeta[] =
-  Object.freeze([
-    Object.freeze({
+  /*#__PURE__*/ Object.freeze([
+    /*#__PURE__*/ Object.freeze({
       id: 'github',
       name: 'GitHub',
-      hosts: Object.freeze(['github.com']),
+      hosts: /*#__PURE__*/ Object.freeze(['github.com']),
       description:
         'Repository side trees, file tables, PR/commit diff trees, and release assets.',
     }),
-    Object.freeze({
+    /*#__PURE__*/ Object.freeze({
       id: 'gitlab',
       name: 'GitLab',
-      hosts: Object.freeze(['gitlab.com']),
+      hosts: /*#__PURE__*/ Object.freeze(['gitlab.com']),
       description:
         'Repository tables, file tree browsers, blob headers, and merge request diffs.',
     }),
-    Object.freeze({
+    /*#__PURE__*/ Object.freeze({
       id: 'gitea',
       name: 'Gitea',
-      hosts: Object.freeze(['gitea.com']),
+      hosts: /*#__PURE__*/ Object.freeze(['gitea.com']),
       description:
         'Repository file lists, side trees, diff trees, and release downloads.',
     }),
-    Object.freeze({
+    /*#__PURE__*/ Object.freeze({
       id: 'forgejo',
       name: 'Forgejo / Codeberg',
-      hosts: Object.freeze(['codeberg.org']),
+      hosts: /*#__PURE__*/ Object.freeze(['codeberg.org']),
       description:
         'Repository tables, diff trees, and release lists on Codeberg and Forgejo.',
     }),
-    Object.freeze({
+    /*#__PURE__*/ Object.freeze({
       id: 'bitbucket',
       name: 'Bitbucket',
-      hosts: Object.freeze(['bitbucket.org']),
+      hosts: /*#__PURE__*/ Object.freeze(['bitbucket.org']),
       description: 'Repository directory tables and file view headers.',
     }),
-    Object.freeze({
+    /*#__PURE__*/ Object.freeze({
       id: 'tangled',
       name: 'Tangled',
-      hosts: Object.freeze(['tangled.org']),
+      hosts: /*#__PURE__*/ Object.freeze(['tangled.org']),
       description: 'Repository file trees and diff directory views.',
     }),
-    Object.freeze({
+    /*#__PURE__*/ Object.freeze({
       id: 'sourcehut',
       name: 'SourceHut',
-      hosts: Object.freeze(['git.sr.ht', 'hg.sr.ht']),
+      hosts: /*#__PURE__*/ Object.freeze(['git.sr.ht', 'hg.sr.ht']),
       description: 'Git and Mercurial repository tree listings on SourceHut.',
     }),
   ]);
 
-export const FILE_ICON_PREVIEW_SAMPLES: readonly string[] = Object.freeze([
-  'folder_src_open',
-  'typescript',
-  'rust',
-  'python',
-  'json',
-  'markdown',
-  'docker',
-  'git',
-]);
+export const FILE_ICON_PREVIEW_SAMPLES: readonly string[] =
+  /*#__PURE__*/ Object.freeze([
+    'folder_src_open',
+    'typescript',
+    'rust',
+    'python',
+    'json',
+    'markdown',
+    'docker',
+    'git',
+  ]);
 
 /**
  * Default File Explorer Icons configuration (all 7 platforms & 656 icons enabled by default).
@@ -200,7 +231,10 @@ export function areAllFileExplorerProvidersEnabled(
   if (!config.enabled) {
     return false;
   }
-  return countEnabledFileExplorerProviders(config) === FILE_EXPLORER_PROVIDER_IDS.length;
+  return (
+    countEnabledFileExplorerProviders(config) ===
+    FILE_EXPLORER_PROVIDER_IDS.length
+  );
 }
 
 function normalizeHostForIconMatch(hostname: string): string {
@@ -208,13 +242,19 @@ function normalizeHostForIconMatch(hostname: string): string {
   return clean.startsWith('www.') ? clean.slice(4) : clean;
 }
 
-// Fast O(1) lookup from normalized built-in host -> provider ID
-const BUILTIN_HOST_TO_PROVIDER: ReadonlyMap<string, FileExplorerProviderId> =
-  new Map(
-    FILE_EXPLORER_PROVIDERS.flatMap((provider) =>
-      provider.hosts.map((host) => [normalizeHostForIconMatch(host), provider.id]),
-    ),
-  );
+// Compact built-in host -> provider table (avoids referencing UI descriptions in content.js)
+const BUILTIN_HOST_TO_PROVIDER: Readonly<
+  Record<string, FileExplorerProviderId>
+> = {
+  'github.com': 'github',
+  'gitlab.com': 'gitlab',
+  'gitea.com': 'gitea',
+  'codeberg.org': 'forgejo',
+  'bitbucket.org': 'bitbucket',
+  'tangled.org': 'tangled',
+  'git.sr.ht': 'sourcehut',
+  'hg.sr.ht': 'sourcehut',
+};
 
 /**
  * Match a page hostname against enabled File Explorer Icon providers and custom domains.
@@ -234,13 +274,11 @@ export function matchFileExplorerProvider(
     return null;
   }
 
-  const builtinProvider = BUILTIN_HOST_TO_PROVIDER.get(host);
-  if (builtinProvider) {
-    if (config.providers[builtinProvider]) {
-      return builtinProvider;
-    }
-    // If the user explicitly left this built-in provider off, still check customDomains
-    // only if they explicitly added the host there.
+  const builtinProvider = ownHas.call(BUILTIN_HOST_TO_PROVIDER, host)
+    ? BUILTIN_HOST_TO_PROVIDER[host]
+    : undefined;
+  if (builtinProvider && config.providers[builtinProvider]) {
+    return builtinProvider;
   }
 
   for (let i = 0; i < config.customDomains.length; i++) {
@@ -255,10 +293,71 @@ export function matchFileExplorerProvider(
 }
 
 // ---------------------------------------------------------------------------
-// Exact `catppuccin/vscode-icons` File / Folder Name Resolution
+// Lazy Schema v1 / v2 Association Expansion
 // ---------------------------------------------------------------------------
 
 const ownHas = Object.prototype.hasOwnProperty;
+const expandedAssociationsCache = new WeakMap<
+  FileIconsPack,
+  FileIconsAssociationsDirect
+>();
+
+function invertAssociationGroup(
+  inverted: InvertedAssociationMap,
+): Record<string, string> {
+  const direct: Record<string, string> = Object.create(null) as Record<
+    string,
+    string
+  >;
+  for (const [iconId, keys] of Object.entries(inverted)) {
+    if (typeof keys === 'string') {
+      direct[keys] = iconId;
+    } else if (Array.isArray(keys)) {
+      for (let i = 0; i < keys.length; i++) {
+        direct[keys[i]!] = iconId;
+      }
+    }
+  }
+  return direct;
+}
+
+/**
+ * Return direct `key -> iconId` association tables for either a Schema v1 or
+ * Schema v2 (inverted) `FileIconsPack`, caching v2 expansion once per pack instance.
+ */
+export function expandFileIconsAssociations(
+  pack: FileIconsPack,
+): FileIconsAssociationsDirect {
+  if (pack.version === 1) {
+    return pack.associations as FileIconsAssociationsDirect;
+  }
+
+  const cached = expandedAssociationsCache.get(pack);
+  if (cached) {
+    return cached;
+  }
+
+  const inv = pack.associations as {
+    readonly fileNames: InvertedAssociationMap;
+    readonly fileExtensions: InvertedAssociationMap;
+    readonly folderNames: InvertedAssociationMap;
+    readonly languageIds: InvertedAssociationMap;
+  };
+
+  const expanded: FileIconsAssociationsDirect = {
+    fileNames: invertAssociationGroup(inv.fileNames),
+    fileExtensions: invertAssociationGroup(inv.fileExtensions),
+    folderNames: invertAssociationGroup(inv.folderNames),
+    languageIds: invertAssociationGroup(inv.languageIds),
+  };
+
+  expandedAssociationsCache.set(pack, expanded);
+  return expanded;
+}
+
+// ---------------------------------------------------------------------------
+// Exact `catppuccin/vscode-icons` File / Folder Name Resolution
+// ---------------------------------------------------------------------------
 
 function hasIcon(pack: FileIconsPack, iconId: string): boolean {
   return ownHas.call(pack.icons, iconId);
@@ -329,7 +428,12 @@ export function resolveFileIconName(
   }
 
   if (kind === 'symlink') {
-    for (const candidate of ['symlink', 'file_symlink', 'folder_symlink', '_file']) {
+    for (const candidate of [
+      'symlink',
+      'file_symlink',
+      'folder_symlink',
+      '_file',
+    ]) {
       if (hasIcon(pack, candidate)) {
         return candidate;
       }
@@ -337,9 +441,11 @@ export function resolveFileIconName(
     return '_file';
   }
 
+  const associations = expandFileIconsAssociations(pack);
+
   if (kind === 'folder') {
     if (specificFolders && lower) {
-      const folderNames = pack.associations.folderNames;
+      const folderNames = associations.folderNames;
       const candidates: string[] = [lower];
       if (lower.startsWith('.') && lower.length > 1) {
         candidates.push(lower.slice(1));
@@ -372,7 +478,7 @@ export function resolveFileIconName(
     return '_file';
   }
 
-  const { fileNames, fileExtensions, languageIds } = pack.associations;
+  const { fileNames, fileExtensions, languageIds } = associations;
 
   // 1. Exact fileName match (e.g. `package.json`, `dockerfile`, `.gitignore`)
   const exactFile = ownLookup(fileNames, fileName);
@@ -411,36 +517,115 @@ export function resolveFileIconName(
 }
 
 // ---------------------------------------------------------------------------
-// Flavor-Synced SVG Rendering & CSP-Safe Data URI Encoding
+// Flavor-Synced SVG Rendering (Schema v1 + v2) & CSP-Safe Data URI Encoding
 // ---------------------------------------------------------------------------
 
 const VSCODE_CTP_VAR_REGEX =
   /var\(\s*--vscode-ctp-([a-z0-9]+)(?:\s*,[^)]+)?\)/gi;
+const V2_COLOR_TOKEN_REGEX = /~([0-9a-f])/g;
+const HOISTED_GROUP_OPEN =
+  '<g fill="none" stroke-linecap="round" stroke-linejoin="round">';
+
+const flavorIconColorLut = new Map<FlavorId, readonly string[]>();
+
+function getFlavorIconColorLut(flavor: FlavorId): readonly string[] {
+  const cached = flavorIconColorLut.get(flavor);
+  if (cached) {
+    return cached;
+  }
+  const colors = PALETTES[flavor].colors;
+  const lut = FILE_ICON_COLOR_TABLE.map((colorId) => colors[colorId].hex);
+  flavorIconColorLut.set(flavor, lut);
+  return lut;
+}
 
 /**
- * Resolve every `var(--vscode-ctp-<color>)` token inside an upstream CSS-variable
- * SVG template to the active Catppuccin flavor's exact hex color (or `text` hex
- * in monochrome mode), making the SVG valid for both inline DOM and `data:image/svg+xml`.
+ * Render an icon template (Schema v1 full `<svg>` with `var(--vscode-ctp-*)` OR
+ * Schema v2 compact inner body with leading `!` group hoist and `~0`..`~f` tokens)
+ * into a complete `<svg xmlns="http://www.w3.org/2000/svg" ...>...</svg>` string
+ * colored for the active Catppuccin flavor (or monochrome `@text`).
  */
 export function renderFileIconSvg(
   svgTemplate: string,
   flavor: FlavorId,
   monochrome = false,
+  viewBox?: string,
 ): string {
   if (!svgTemplate) {
     return '';
   }
+
   const palette = PALETTES[flavor];
   const fallbackHex = palette.colors.text.hex;
 
-  return svgTemplate.replace(VSCODE_CTP_VAR_REGEX, (_match, rawColor: string) => {
-    if (monochrome) {
-      return fallbackHex;
+  let body = svgTemplate;
+  let wrapped = body.startsWith('<svg');
+
+  if (!wrapped) {
+    if (body.charCodeAt(0) === 33 /* '!' */) {
+      body = `${HOISTED_GROUP_OPEN}${body.slice(1)}</g>`;
     }
-    const key = rawColor.toLowerCase() as ColorId;
-    const def = ownHas.call(palette.colors, key) ? palette.colors[key] : undefined;
-    return def ? def.hex : fallbackHex;
-  });
+  }
+
+  // Fast Schema v2 `~0`..`~f` substitution
+  if (body.includes('~')) {
+    if (monochrome) {
+      body = body.replace(V2_COLOR_TOKEN_REGEX, fallbackHex);
+    } else {
+      const lut = getFlavorIconColorLut(flavor);
+      body = body.replace(V2_COLOR_TOKEN_REGEX, (_match, hexDigit: string) => {
+        const code = hexDigit.charCodeAt(0);
+        const idx = code <= 57 ? code - 48 : code - 87;
+        return lut[idx] ?? fallbackHex;
+      });
+    }
+  }
+
+  // Schema v1 `var(--vscode-ctp-<color>)` substitution
+  if (body.includes('var(--vscode-ctp-')) {
+    body = body.replace(
+      VSCODE_CTP_VAR_REGEX,
+      (_match, rawColor: string) => {
+        if (monochrome) {
+          return fallbackHex;
+        }
+        const key = rawColor.toLowerCase() as ColorId;
+        const def = ownHas.call(palette.colors, key)
+          ? palette.colors[key]
+          : undefined;
+        return def ? def.hex : fallbackHex;
+      },
+    );
+  }
+
+  if (!wrapped) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox ?? '0 0 16 16'}">${body}</svg>`;
+  }
+
+  return body;
+}
+
+/**
+ * Convenience helper to render a named icon directly from a `FileIconsPack`,
+ * automatically applying any custom `pack.viewBoxes[iconName]`.
+ */
+export function renderPackFileIconSvg(
+  pack: FileIconsPack,
+  iconName: string,
+  flavor: FlavorId,
+  monochrome = false,
+): string {
+  const template = ownHas.call(pack.icons, iconName)
+    ? pack.icons[iconName]
+    : undefined;
+  if (!template) {
+    return '';
+  }
+  const customViewBox =
+    pack.viewBoxes && ownHas.call(pack.viewBoxes, iconName)
+      ? pack.viewBoxes[iconName]
+      : undefined;
+  return renderFileIconSvg(template, flavor, monochrome, customViewBox);
 }
 
 /**

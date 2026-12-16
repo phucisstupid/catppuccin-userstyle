@@ -22,14 +22,12 @@
  */
 
 import {
-  ADAPTER_METADATA,
-  findMatchingStylesForUrl,
-  renderAdapterCss,
-  type MatchedStylesResult,
-} from '../adapters/index';
+  findMatchingStyleIdsForUrl,
+  hasCuratedMatchForUrl,
+  type MatchedStyleIdsResult,
+} from '../adapters/matcher';
 import { isExtensionContext } from '../shared/browser-api';
 import { createDefaultSettings } from '../shared/defaults';
-import { matchFileExplorerProvider } from '../shared/file-icons';
 import {
   onRuntimeMessage,
   requestStyleCss,
@@ -37,7 +35,6 @@ import {
 } from '../shared/messaging';
 import { getFlavorPalette } from '../shared/palette';
 import {
-  findMatchingSiteRule,
   loadSettings,
   migrateSettings,
   normalizeHostname,
@@ -72,10 +69,7 @@ import {
   writeFastThemeCache,
   type FastThemeCacheEntry,
 } from './fast-cache';
-import {
-  FileExplorerIconsEngine,
-  type FileIconsPackFetcher,
-} from './file-explorer-icons';
+import type { FileIconsRuntimeBridge } from './file-icons-entry';
 import {
   StyleInjector,
   type FallbackTransport,
@@ -122,23 +116,7 @@ export {
   type FastCacheSignatureFields,
   type FastThemeCacheEntry,
 } from './fast-cache';
-export {
-  buildIconVariableRule,
-  buildPlatformIconCss,
-  FILE_ICONS_ATTR,
-  FILE_ICONS_OPEN_ATTR,
-  FILE_ICONS_STYLE_ID,
-  FileExplorerIconsEngine,
-  getReplacementsForProvider,
-  ICON_CSS_VAR,
-  OPEN_ICON_CSS_VAR,
-  PROVIDER_REPLACEMENTS,
-  resetFileIconsPackCache,
-  type FileExplorerIconsEngineOptions,
-  type FileExplorerIconsSyncParams,
-  type FileIconsPackFetcher,
-  type ReplacementSelectorSet,
-} from './file-explorer-icons';
+export type { FileIconsRuntimeBridge } from './file-icons-entry';
 export {
   detectPageNonce,
   isStyleBlockedByCsp,
@@ -189,66 +167,146 @@ export function isTopFrame(win?: Window): boolean {
   }
 }
 
+/**
+ * Fast pre-bootstrap guard for `all_frames: true` content scripts.
+ * - Top frames ALWAYS bootstrap (supporting curated, adaptive, and file-explorer icons).
+ * - Subframes (`!topFrame`) ONLY bootstrap when the iframe URL matches at least one
+ *   curated style — bailing out in ~0.001 ms with 0 IPC, 0 storage reads, and 0 observers
+ *   on non-matching third-party iframes (ads, analytics, widgets, captchas).
+ */
+export function shouldBootstrapFrame(
+  url: string,
+  topFrame: boolean,
+  hasCuratedMatchFn: (url: string) => boolean = hasCuratedMatchForUrl,
+): boolean {
+  if (topFrame) {
+    return true;
+  }
+  if (!url) {
+    return false;
+  }
+  return hasCuratedMatchFn(url);
+}
+
+/**
+ * Structural legacy match shape accepted by `resolveActiveEngine()` and optional
+ * `ContentControllerOptions.findMatchingStylesFn` without importing `src/adapters/index.ts`.
+ */
+export interface LegacyMatchedStylesResult {
+  readonly primary: SiteAdapterMetadata | null;
+  readonly overlays: readonly SiteAdapterMetadata[];
+  readonly all: readonly SiteAdapterMetadata[];
+  readonly upstreamIds: readonly string[];
+  readonly customAdapter: SiteAdapter | null;
+}
+
 export interface EngineResolution {
   readonly activeEngine: ActiveEngine;
   readonly adapter: SiteAdapterMetadata | null;
+  readonly adapterId?: string | null;
 }
 
-function isMatchedStylesResult(
-  value: SiteAdapterMetadata | SiteAdapter | MatchedStylesResult | null,
-): value is MatchedStylesResult {
+function isLegacyMatchedStylesResult(
+  value:
+    | SiteAdapterMetadata
+    | SiteAdapter
+    | MatchedStyleIdsResult
+    | LegacyMatchedStylesResult
+    | null,
+): value is LegacyMatchedStylesResult {
   return (
     value !== null &&
     typeof value === 'object' &&
     'primary' in value &&
     'all' in value &&
-    Array.isArray((value as MatchedStylesResult).all)
+    Array.isArray((value as LegacyMatchedStylesResult).all)
+  );
+}
+
+function isMatchedStyleIdsResult(
+  value:
+    | SiteAdapterMetadata
+    | SiteAdapter
+    | MatchedStyleIdsResult
+    | LegacyMatchedStylesResult
+    | null,
+): value is MatchedStyleIdsResult {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    'primaryId' in value &&
+    'styleIds' in value &&
+    Array.isArray((value as MatchedStyleIdsResult).styleIds)
   );
 }
 
 /**
  * Pure resolution from effective site config + optional curated match to active engine.
- * Accepts either a full `MatchedStylesResult` or a single `SiteAdapterMetadata`/`SiteAdapter`.
+ * Accepts a lightweight `MatchedStyleIdsResult`, a legacy `MatchedStylesResult`,
+ * or a single `SiteAdapterMetadata`/`SiteAdapter`.
  */
 export function resolveActiveEngine(
   config: EffectiveSiteConfig,
-  matched: SiteAdapterMetadata | SiteAdapter | MatchedStylesResult | null,
+  matched:
+    | SiteAdapterMetadata
+    | SiteAdapter
+    | MatchedStyleIdsResult
+    | LegacyMatchedStylesResult
+    | null,
   allowAdaptive = true,
 ): EngineResolution {
-  const resolvedPrimary = isMatchedStylesResult(matched)
-    ? (matched.primary ?? matched.all[0] ?? null)
-    : matched;
-  const hasCuratedMatch = isMatchedStylesResult(matched)
-    ? matched.all.length > 0
-    : matched !== null;
+  let resolvedPrimary: SiteAdapterMetadata | null = null;
+  let resolvedPrimaryId: string | null = null;
+  let hasCuratedMatch = false;
+
+  if (isMatchedStyleIdsResult(matched)) {
+    hasCuratedMatch = matched.styleIds.length > 0;
+    resolvedPrimaryId = matched.primaryId ?? matched.styleIds[0] ?? null;
+  } else if (isLegacyMatchedStylesResult(matched)) {
+    resolvedPrimary = matched.primary ?? matched.all[0] ?? null;
+    resolvedPrimaryId = resolvedPrimary?.id ?? null;
+    hasCuratedMatch = matched.all.length > 0;
+  } else if (matched !== null) {
+    resolvedPrimary = matched;
+    resolvedPrimaryId = matched.id;
+    hasCuratedMatch = true;
+  }
 
   if (!config.enabled) {
-    return { activeEngine: 'off', adapter: null };
+    return { activeEngine: 'off', adapter: null, adapterId: null };
   }
 
   switch (config.mode) {
     case 'off':
-      return { activeEngine: 'off', adapter: null };
+      return { activeEngine: 'off', adapter: null, adapterId: null };
 
     case 'curated':
       return hasCuratedMatch
-        ? { activeEngine: 'curated', adapter: resolvedPrimary }
-        : { activeEngine: 'off', adapter: null };
+        ? {
+            activeEngine: 'curated',
+            adapter: resolvedPrimary,
+            adapterId: resolvedPrimaryId,
+          }
+        : { activeEngine: 'off', adapter: null, adapterId: null };
 
     case 'adaptive':
       return allowAdaptive
-        ? { activeEngine: 'adaptive', adapter: null }
-        : { activeEngine: 'off', adapter: null };
+        ? { activeEngine: 'adaptive', adapter: null, adapterId: null }
+        : { activeEngine: 'off', adapter: null, adapterId: null };
 
     case 'auto':
     default:
       if (hasCuratedMatch) {
-        return { activeEngine: 'curated', adapter: resolvedPrimary };
+        return {
+          activeEngine: 'curated',
+          adapter: resolvedPrimary,
+          adapterId: resolvedPrimaryId,
+        };
       }
       if (config.adaptiveFallback && allowAdaptive) {
-        return { activeEngine: 'adaptive', adapter: null };
+        return { activeEngine: 'adaptive', adapter: null, adapterId: null };
       }
-      return { activeEngine: 'off', adapter: null };
+      return { activeEngine: 'off', adapter: null, adapterId: null };
   }
 }
 
@@ -263,13 +321,24 @@ export interface ContentControllerOptions {
     listener: (settings: ExtensionSettings) => void,
   ) => () => void;
   readonly onMessageFn?: (handler: TypedMessageHandler) => () => void;
+  /**
+   * Lightweight ID-only style matcher (defaults to `findMatchingStyleIdsForUrl`
+   * from `src/adapters/matcher.ts`).
+   */
+  readonly findMatchingStyleIdsFn?: (
+    url: string,
+    disabledAdapters?: readonly string[],
+  ) => MatchedStyleIdsResult;
+  /**
+   * Optional legacy full-metadata matcher (for unit tests injecting custom mocks).
+   */
   readonly findMatchingStylesFn?: (
     url: string,
     disabledAdapters?: readonly string[],
-  ) => MatchedStylesResult;
+  ) => LegacyMatchedStylesResult;
   /**
    * Optional legacy single-adapter matcher (for unit tests injecting custom mocks).
-   * Ignored when `findMatchingStylesFn` is provided.
+   * Ignored when `findMatchingStylesFn` or `findMatchingStyleIdsFn` is provided.
    */
   readonly findAdapterFn?: (
     hostname: string,
@@ -278,7 +347,12 @@ export interface ContentControllerOptions {
   readonly fetchStyleCssFn?: (
     params: StyleCssRequestParams,
   ) => Promise<ExtResponseFor<'GET_STYLE_CSS'>>;
-  readonly fetchFileIconsPackFn?: FileIconsPackFetcher;
+  /**
+   * Optional injected File Explorer Icons runtime bridge (for unit/integration tests).
+   * In production, `content.js` reads `window.__ctpFileIconsRuntime` lazily once
+   * the dynamic `file-icons.js` script mounts on matched git hosts.
+   */
+  readonly fileIconsBridge?: FileIconsRuntimeBridge | null;
   readonly renderAdapterCssFn?: (
     adapter: SiteAdapter,
     ctx: AdapterRenderContext,
@@ -291,13 +365,32 @@ export interface ContentControllerOptions {
   readonly sliceBudgetMs?: number;
 }
 
-const EMPTY_MATCH: MatchedStylesResult = Object.freeze({
-  primary: null,
-  overlays: Object.freeze([]),
-  all: Object.freeze([]),
-  upstreamIds: Object.freeze([]),
+interface NormalizedCuratedMatch {
+  readonly primaryId: string | null;
+  readonly primaryName: string | null;
+  readonly styleIds: readonly string[];
+  readonly lazyStyleIds: readonly string[];
+  readonly customAdapter: SiteAdapter | null;
+}
+
+const EMPTY_NORMALIZED_MATCH: NormalizedCuratedMatch = Object.freeze({
+  primaryId: null,
+  primaryName: null,
+  styleIds: Object.freeze([]),
+  lazyStyleIds: Object.freeze([]),
   customAdapter: null,
 });
+
+const EMPTY_ADAPTER_METADATA: readonly SiteAdapterMetadata[] = Object.freeze([]);
+const FILE_ICONS_RUNTIME_KEY = '__ctpFileIconsRuntime';
+const FILE_ICONS_CSP_FALLBACK_KEY = '__ctpFileIconsCspFallback';
+
+function defaultRenderInlineAdapterCss(
+  adapter: SiteAdapter,
+  ctx: AdapterRenderContext,
+): string {
+  return typeof adapter.css === 'string' ? adapter.css : adapter.css(ctx);
+}
 
 function isInlineSiteAdapter(
   value: SiteAdapter | SiteAdapterMetadata | null,
@@ -332,10 +425,15 @@ export class ContentThemeController {
     listener: (settings: ExtensionSettings) => void,
   ) => () => void;
   private readonly onMessageFn: (handler: TypedMessageHandler) => () => void;
-  private readonly findMatchingStylesFn: (
+  private readonly findMatchingStyleIdsFn: (
     url: string,
     disabledAdapters?: readonly string[],
-  ) => MatchedStylesResult;
+  ) => MatchedStyleIdsResult;
+  private readonly hasCustomFindMatchingStyleIdsFn: boolean;
+  private readonly legacyFindMatchingStylesFn?: (
+    url: string,
+    disabledAdapters?: readonly string[],
+  ) => LegacyMatchedStylesResult;
   private readonly legacyFindAdapterFn?: (
     hostname: string,
     disabledAdapters?: readonly string[],
@@ -353,16 +451,22 @@ export class ContentThemeController {
 
   private readonly injector: StyleInjector;
   private readonly adaptive: AdaptiveHarmonizer;
-  private readonly fileIcons: FileExplorerIconsEngine;
+  private readonly explicitFileIconsBridge:
+    | FileIconsRuntimeBridge
+    | null
+    | undefined;
   private readonly observer: PageEnvironmentObserver;
+  private cspFallbackHandler: ((css: string) => void) | null = null;
 
   private started = false;
   private destroyed = false;
-  private prefersDark: boolean;
+  private prefersDark = true;
+  private prefersDarkResolved = false;
   private currentSettings: ExtensionSettings | null = null;
   private currentConfig: EffectiveSiteConfig | null = null;
   private activeEngine: ActiveEngine = 'off';
-  private activeAdapter: SiteAdapterMetadata | null = null;
+  private activeAdapterId: string | null = null;
+  private activeAdapterName: string | null = null;
   private matchedStyleIds: string[] = [];
   private lastInjectionMs = 0;
   private lastUrl = '';
@@ -374,6 +478,13 @@ export class ContentThemeController {
   private primedEntry: FastThemeCacheEntry | null = null;
   private primedSignature: string | null = null;
   private lastWrittenCacheKey = '';
+  private pendingFastCacheWrite: {
+    readonly entry: FastThemeCacheEntry;
+    readonly cacheKey: string;
+  } | null = null;
+  private fastCacheWriteHandle: { kind: 'idle' | 'timeout'; id: number } | null =
+    null;
+  private unloadFlushHandler: (() => void) | null = null;
 
   private unsubSettings: (() => void) | null = null;
   private unsubMessages: (() => void) | null = null;
@@ -390,15 +501,23 @@ export class ContentThemeController {
     this.loadSettingsFn = options.loadSettingsFn ?? loadSettings;
     this.subscribeSettingsFn = options.subscribeSettingsFn ?? subscribeSettings;
     this.onMessageFn = options.onMessageFn ?? onRuntimeMessage;
-    this.findMatchingStylesFn =
-      options.findMatchingStylesFn ?? findMatchingStylesForUrl;
-    this.legacyFindAdapterFn = options.findMatchingStylesFn
+    this.findMatchingStyleIdsFn =
+      options.findMatchingStyleIdsFn ?? findMatchingStyleIdsForUrl;
+    this.hasCustomFindMatchingStyleIdsFn = Boolean(
+      options.findMatchingStyleIdsFn,
+    );
+    this.legacyFindMatchingStylesFn = options.findMatchingStyleIdsFn
       ? undefined
-      : options.findAdapterFn;
+      : options.findMatchingStylesFn;
+    this.legacyFindAdapterFn =
+      options.findMatchingStyleIdsFn || options.findMatchingStylesFn
+        ? undefined
+        : options.findAdapterFn;
     this.fetchStyleCssFn = options.fetchStyleCssFn ?? requestStyleCss;
-    this.renderAdapterCssFn = options.renderAdapterCssFn ?? renderAdapterCss;
+    this.renderAdapterCssFn =
+      options.renderAdapterCssFn ?? defaultRenderInlineAdapterCss;
     this.getAdaptersMetadataFn =
-      options.getAdaptersMetadataFn ?? (() => ADAPTER_METADATA);
+      options.getAdaptersMetadataFn ?? (() => EMPTY_ADAPTER_METADATA);
     this.disableFastCache = Boolean(options.disableFastCache);
     this.disableObservers = Boolean(options.disableObservers);
 
@@ -414,15 +533,7 @@ export class ContentThemeController {
       sliceBudgetMs: options.sliceBudgetMs,
     });
 
-    this.fileIcons = new FileExplorerIconsEngine({
-      doc: this.doc,
-      win: this.win,
-      fetchPackFn: options.fetchFileIconsPackFn,
-      disableObserver: this.disableObservers,
-      onCspFallbackCss: (css) => {
-        this.injector.setSupplementaryFallbackCss(css);
-      },
-    });
+    this.explicitFileIconsBridge = options.fileIconsBridge;
 
     this.observer = new PageEnvironmentObserver(
       {
@@ -439,8 +550,15 @@ export class ContentThemeController {
       { doc: this.doc, win: this.win },
     );
 
-    this.prefersDark = getSystemPrefersDark(this.win);
     this.lastUrl = this.getCurrentUrl();
+  }
+
+  private resolvePrefersDark(): boolean {
+    if (!this.prefersDarkResolved) {
+      this.prefersDark = getSystemPrefersDark(this.win);
+      this.prefersDarkResolved = true;
+    }
+    return this.prefersDark;
   }
 
   /**
@@ -463,7 +581,8 @@ export class ContentThemeController {
     if (!cached.enabled) {
       this.injector.setDisabled(true);
       this.activeEngine = 'off';
-      this.activeAdapter = null;
+      this.activeAdapterId = null;
+      this.activeAdapterName = null;
       this.matchedStyleIds = [];
       this.primedEntry = cached;
       this.primedSignature = buildFastCacheSignature(cached);
@@ -488,6 +607,9 @@ export class ContentThemeController {
     });
 
     this.activeEngine = cached.engine;
+    this.activeAdapterId =
+      cached.engine === 'curated' ? (cached.styleIds[0] ?? null) : null;
+    this.activeAdapterName = null;
     this.matchedStyleIds = [...cached.styleIds];
     this.upstreamMountedKey =
       cached.engine === 'curated' && cached.styleIds.length > 0
@@ -510,8 +632,32 @@ export class ContentThemeController {
       return this.getDiagnostics();
     }
 
+    // Zero-cost early exit for non-matching iframes:
+    // Adaptive theming and File Explorer Icons never run inside subframes, so
+    // an iframe whose URL matches 0 curated styles does 0 storage IPC, 0 fast-cache
+    // reads/writes, 0 runtime listeners, and 0 MutationObservers.
+    if (!this.topFrame && !this.hasPotentialSubframeMatch()) {
+      const url = this.getCurrentUrl();
+      return {
+        hostname: this.getCurrentHostname(url),
+        enabled: false,
+        activeEngine: 'off',
+        adapterId: null,
+        adapterName: null,
+        matchedStyleIds: [],
+        flavor: 'mocha',
+        accent: 'mauve',
+        injectionMs: 0,
+        styleBytes: 0,
+        adaptiveNodesStyled: 0,
+        fileIconsCount: 0,
+        fileIconsProvider: null,
+      };
+    }
+
     if (!this.started) {
       this.started = true;
+      this.attachFileIconsCspBridge();
 
       // Synchronous 0.1ms full-CSS mount BEFORE awaiting storage.local!
       this.primeFromFastCache();
@@ -529,6 +675,9 @@ export class ContentThemeController {
       if (!this.disableObservers) {
         this.observer.start();
         this.prefersDark = this.observer.getPrefersDark();
+        this.prefersDarkResolved = true;
+      } else {
+        this.resolvePrefersDark();
       }
     }
 
@@ -544,7 +693,7 @@ export class ContentThemeController {
     }
 
     this.applySettings(settings);
-    return this.flushPendingApply();
+    return this.awaitPendingApply();
   }
 
   /**
@@ -567,39 +716,33 @@ export class ContentThemeController {
     const effectiveConfig = resolveEffectiveConfig(
       settings,
       hostname,
-      this.prefersDark,
+      this.resolvePrefersDark(),
     );
     this.currentConfig = effectiveConfig;
 
-    // Sync File Explorer Icons (top-frame only, zero IPC unless enabled & matched on host)
-    const matchedSiteRule = findMatchingSiteRule(settings.siteRules, hostname);
-    const siteToggleEnabled = matchedSiteRule
-      ? matchedSiteRule.rule.enabled
-      : true;
-    const fileIconsProvider =
-      this.topFrame && settings.globalEnabled && siteToggleEnabled
-        ? matchFileExplorerProvider(hostname, effectiveConfig.fileExplorerIcons)
-        : null;
-
-    this.fileIcons.sync({
-      provider: fileIconsProvider,
-      flavor: effectiveConfig.flavor,
-      specificFolders: effectiveConfig.fileExplorerIcons.specificFolders,
-      monochrome: effectiveConfig.fileExplorerIcons.monochrome,
-    });
+    // Ensure supplementary CSP fallback bridge is wired for dynamic `file-icons.js`
+    // and forward settings sync if `file-icons.js` is mounted on this top-frame host.
+    this.attachFileIconsCspBridge();
+    this.getFileIconsBridge()?.syncFromSettings(settings, this.resolvePrefersDark());
 
     const matched =
       effectiveConfig.enabled && effectiveConfig.mode !== 'adaptive'
         ? this.matchCuratedStyles(url, hostname, effectiveConfig.disabledAdapters)
-        : EMPTY_MATCH;
+        : EMPTY_NORMALIZED_MATCH;
 
-    const { activeEngine, adapter } = resolveActiveEngine(
+    const { activeEngine } = resolveActiveEngine(
       effectiveConfig,
-      matched,
+      matched.styleIds.length > 0
+        ? {
+            primaryId: matched.primaryId,
+            overlayIds: [],
+            styleIds: matched.styleIds,
+          }
+        : null,
       this.topFrame,
     );
 
-    const styleIds = activeEngine === 'curated' ? matched.all.map((m) => m.id) : [];
+    const styleIds = activeEngine === 'curated' ? [...matched.styleIds] : [];
     const urlBucket = computeUrlBucket(url);
     const customCssHash = hashCustomCss(effectiveConfig.customCss);
     const expectedSignature = buildFastCacheSignature({
@@ -620,7 +763,9 @@ export class ContentThemeController {
     this.primedEntry = null;
 
     this.activeEngine = activeEngine;
-    this.activeAdapter = adapter;
+    this.activeAdapterId = activeEngine === 'curated' ? matched.primaryId : null;
+    this.activeAdapterName =
+      activeEngine === 'curated' ? matched.primaryName : null;
     this.matchedStyleIds = styleIds;
 
     // --- WARM FAST-CACHE HIT (0 GET_STYLE_CSS IPC, 0 Service Worker wake, 0 DOM rewrite!) ---
@@ -658,7 +803,7 @@ export class ContentThemeController {
           this.adaptive.teardown();
         }
         this.upstreamMountedKey =
-          matched.upstreamIds.length > 0 ? matched.upstreamIds.join(',') : null;
+          matched.lazyStyleIds.length > 0 ? matched.lazyStyleIds.join(',') : null;
       }
 
       return this.getDiagnostics();
@@ -709,9 +854,9 @@ export class ContentThemeController {
       isDark: effectiveConfig.isDark,
     };
 
-    // Path A: Upstream compiled bundle(s) lazy-loaded via background `GET_STYLE_CSS`
-    if (matched.upstreamIds.length > 0) {
-      const upstreamKey = matched.upstreamIds.join(',');
+    // Path A: All 130 compiled style bundles (128 upstream + discord + gitlab) lazy-loaded via `GET_STYLE_CSS`
+    if (matched.lazyStyleIds.length > 0) {
+      const upstreamKey = matched.lazyStyleIds.join(',');
       const alreadyHasStyledCss =
         this.upstreamMountedKey === upstreamKey ||
         Boolean(primedEntry?.enabled && primedEntry.css.trim().length > 0);
@@ -737,7 +882,7 @@ export class ContentThemeController {
         urlBucket,
         customCssHash,
         upstreamKey,
-        upstreamIds: matched.upstreamIds,
+        upstreamIds: matched.lazyStyleIds,
         allStyleIds: styleIds,
         customAdapter: matched.customAdapter,
         effectiveConfig,
@@ -749,7 +894,7 @@ export class ContentThemeController {
       return this.getDiagnostics();
     }
 
-    // Path B: Custom inline adapter (`discord`, `gitlab`, or unit-test mock adapter)
+    // Path B: Injected inline mock adapter (unit tests using `findAdapterFn`)
     this.upstreamMountedKey = null;
     this.injector.setPending(false);
     if (matched.customAdapter) {
@@ -784,9 +929,10 @@ export class ContentThemeController {
       return this.getDiagnostics();
     }
 
-    // Defensive fallback if a curated match had neither upstream IDs nor custom CSS
+    // Defensive fallback if a curated match had neither lazy bundle IDs nor custom CSS
     this.activeEngine = 'off';
-    this.activeAdapter = null;
+    this.activeAdapterId = null;
+    this.activeAdapterName = null;
     this.matchedStyleIds = [];
     this.injector.teardown();
     this.injector.setDisabled(true);
@@ -809,19 +955,46 @@ export class ContentThemeController {
       return this.getDiagnostics();
     }
     this.applySettings(targetSettings);
-    return this.flushPendingApply();
+    return this.awaitPendingApply();
   }
 
   /**
-   * Await any in-flight async upstream `GET_STYLE_CSS` or `GET_FILE_ICONS_PACK` fetches.
+   * Await any in-flight async upstream `GET_STYLE_CSS` or `GET_FILE_ICONS_PACK` fetches,
+   * and flush any deferred idle fast-cache write synchronously.
    */
   public async flushPendingApply(): Promise<PageDiagnostics> {
+    const diag = await this.awaitPendingApply();
+    this.flushFastCacheWrite();
+    return diag;
+  }
+
+  /**
+   * Synchronously flush any deferred `fast-cache` write queued for idle persistence.
+   * Called automatically on `requestIdleCallback`, `pagehide`/`beforeunload`, and `flushPendingApply()`.
+   */
+  public flushFastCacheWrite(): boolean {
+    this.cancelFastCacheWriteTimer();
+    const pending = this.pendingFastCacheWrite;
+    if (!pending) {
+      return false;
+    }
+    this.pendingFastCacheWrite = null;
+    if (this.disableFastCache || this.destroyed) {
+      return false;
+    }
+    writeFastThemeCache(this.win, pending.entry);
+    this.lastWrittenCacheKey = pending.cacheKey;
+    return true;
+  }
+
+  private async awaitPendingApply(): Promise<PageDiagnostics> {
     const tasks: Promise<unknown>[] = [];
     if (this.pendingApplyPromise) {
       tasks.push(this.pendingApplyPromise);
     }
-    if (this.fileIcons.hasPending()) {
-      tasks.push(this.fileIcons.flushPending());
+    const fileIconsBridge = this.getFileIconsBridge();
+    if (fileIconsBridge?.hasPending()) {
+      tasks.push(fileIconsBridge.flushPending());
     }
     if (tasks.length > 0) {
       await Promise.all(tasks);
@@ -840,15 +1013,16 @@ export class ContentThemeController {
       resolveEffectiveConfig(
         this.currentSettings ?? createDefaultSettings(),
         hostname,
-        this.prefersDark,
+        this.resolvePrefersDark(),
       );
+    const fileIconsBridge = this.getFileIconsBridge();
 
     return {
       hostname,
       enabled: this.activeEngine !== 'off',
       activeEngine: this.activeEngine,
-      adapterId: this.activeAdapter?.id ?? null,
-      adapterName: this.activeAdapter?.name ?? null,
+      adapterId: this.activeAdapterId,
+      adapterName: this.activeAdapterName,
       matchedStyleIds: [...this.matchedStyleIds],
       flavor: config.flavor,
       accent: config.accent,
@@ -857,8 +1031,10 @@ export class ContentThemeController {
         this.activeEngine === 'off' ? 0 : this.injector.getStyleBytes(),
       adaptiveNodesStyled:
         this.activeEngine === 'adaptive' ? this.adaptive.getStyledCount() : 0,
-      fileIconsCount: this.fileIcons.getStyledCount(),
-      fileIconsProvider: this.fileIcons.getActiveProvider(),
+      fileIconsCount: fileIconsBridge ? fileIconsBridge.getStyledCount() : 0,
+      fileIconsProvider: fileIconsBridge
+        ? fileIconsBridge.getActiveProvider()
+        : null,
     };
   }
 
@@ -875,8 +1051,11 @@ export class ContentThemeController {
         if (!this.topFrame) {
           return undefined;
         }
-        if (this.pendingApplyPromise || this.fileIcons.hasPending()) {
-          return this.flushPendingApply().then((diagnostics) => ({
+        if (
+          this.pendingApplyPromise ||
+          this.getFileIconsBridge()?.hasPending()
+        ) {
+          return this.awaitPendingApply().then((diagnostics) => ({
             ok: true as const,
             diagnostics,
           }));
@@ -920,10 +1099,12 @@ export class ContentThemeController {
     this.upstreamMountedKey = null;
     this.primedEntry = null;
     this.primedSignature = null;
+    this.cancelPendingFastCacheWrite();
     this.activeEngine = 'off';
-    this.activeAdapter = null;
+    this.activeAdapterId = null;
+    this.activeAdapterName = null;
     this.matchedStyleIds = [];
-    this.fileIcons.teardown();
+    this.getFileIconsBridge()?.teardown();
     this.adaptive.teardown();
     this.injector.teardown();
   }
@@ -937,7 +1118,9 @@ export class ContentThemeController {
     }
     this.destroyed = true;
     this.started = false;
+    this.detachUnloadFlushListeners();
     this.teardown();
+    this.detachFileIconsCspBridge();
     this.observer.stop();
 
     if (this.unsubSettings) {
@@ -955,7 +1138,7 @@ export class ContentThemeController {
   }
 
   public rescanFileIconsSync(): number {
-    return this.fileIcons.rescanSync();
+    return this.getFileIconsBridge()?.rescanSync() ?? 0;
   }
 
   public flushFallback(): Promise<void> {
@@ -970,8 +1153,18 @@ export class ContentThemeController {
     return this.adaptive;
   }
 
-  public getFileExplorerIcons(): FileExplorerIconsEngine {
-    return this.fileIcons;
+  public getFileIconsBridge(): FileIconsRuntimeBridge | null {
+    if (!this.topFrame) {
+      return null;
+    }
+    if (this.explicitFileIconsBridge !== undefined) {
+      return this.explicitFileIconsBridge;
+    }
+    const bag = this.win as unknown as Record<string, unknown>;
+    const bridge = bag[FILE_ICONS_RUNTIME_KEY];
+    return bridge && typeof bridge === 'object'
+      ? (bridge as FileIconsRuntimeBridge)
+      : null;
   }
 
   public isInTopFrame(): boolean {
@@ -981,6 +1174,30 @@ export class ContentThemeController {
   // -------------------------------------------------------------------------
   // Internal Orchestration Helpers
   // -------------------------------------------------------------------------
+
+  private attachFileIconsCspBridge(): void {
+    if (!this.topFrame || this.destroyed || this.cspFallbackHandler !== null) {
+      return;
+    }
+    const handler = (css: string) => {
+      this.injector.setSupplementaryFallbackCss(css);
+    };
+    this.cspFallbackHandler = handler;
+    (this.win as unknown as Record<string, unknown>)[
+      FILE_ICONS_CSP_FALLBACK_KEY
+    ] = handler;
+  }
+
+  private detachFileIconsCspBridge(): void {
+    if (this.cspFallbackHandler === null) {
+      return;
+    }
+    const bag = this.win as unknown as Record<string, unknown>;
+    if (bag[FILE_ICONS_CSP_FALLBACK_KEY] === this.cspFallbackHandler) {
+      delete bag[FILE_ICONS_CSP_FALLBACK_KEY];
+    }
+    this.cspFallbackHandler = null;
+  }
 
   private getCurrentUrl(): string {
     if (this.explicitUrl) {
@@ -1014,6 +1231,24 @@ export class ContentThemeController {
     return normalizeHostname(rawHost);
   }
 
+  private hasPotentialSubframeMatch(): boolean {
+    const url = this.getCurrentUrl();
+    const hostname = this.getCurrentHostname(url);
+    if (this.legacyFindAdapterFn) {
+      return this.legacyFindAdapterFn(hostname) !== null;
+    }
+    if (!url) {
+      return false;
+    }
+    if (this.legacyFindMatchingStylesFn) {
+      return this.legacyFindMatchingStylesFn(url).all.length > 0;
+    }
+    if (this.hasCustomFindMatchingStyleIdsFn) {
+      return this.findMatchingStyleIdsFn(url).styleIds.length > 0;
+    }
+    return hasCuratedMatchForUrl(url);
+  }
+
   private persistFastCache(params: {
     readonly hostname: string;
     readonly enabled: boolean;
@@ -1039,7 +1274,11 @@ export class ContentThemeController {
       customCssHash: params.customCssHash,
     });
     const cacheKey = `${params.hostname}|${sig}|${params.css.length}`;
-    if (cacheKey === this.lastWrittenCacheKey) {
+    if (
+      (cacheKey === this.lastWrittenCacheKey &&
+        this.pendingFastCacheWrite === null) ||
+      this.pendingFastCacheWrite?.cacheKey === cacheKey
+    ) {
       return;
     }
 
@@ -1064,42 +1303,158 @@ export class ContentThemeController {
       savedAt: Date.now(),
     };
 
-    writeFastThemeCache(this.win, entry);
-    this.lastWrittenCacheKey = cacheKey;
+    // Tiny disabled markers (~160 B) write synchronously immediately so disabling a site
+    // clears any stale enabled cache right away without blocking main-thread paint.
+    if (!params.enabled || params.css.length === 0) {
+      this.cancelPendingFastCacheWrite();
+      writeFastThemeCache(this.win, entry);
+      this.lastWrittenCacheKey = cacheKey;
+      return;
+    }
+
+    // Non-empty CSS payloads defer serialization + dual storage writes out of the
+    // critical paint / hot-swap path, coalescing rapid theme changes and flushing
+    // synchronously on `pagehide`/`beforeunload` so fast navigations never miss cache.
+    this.pendingFastCacheWrite = { entry, cacheKey };
+    this.ensureUnloadFlushListeners();
+    this.scheduleFastCacheWrite();
+  }
+
+  private scheduleFastCacheWrite(): void {
+    if (this.fastCacheWriteHandle !== null || this.destroyed) {
+      return;
+    }
+
+    const run = () => {
+      this.fastCacheWriteHandle = null;
+      this.flushFastCacheWrite();
+    };
+
+    const ric = (
+      this.win as unknown as {
+        requestIdleCallback?: (
+          cb: () => void,
+          opts?: { timeout: number },
+        ) => number;
+      }
+    ).requestIdleCallback;
+
+    if (typeof ric === 'function') {
+      const id = ric.call(this.win, run, { timeout: 250 });
+      this.fastCacheWriteHandle = { kind: 'idle', id };
+    } else {
+      const id = Number(setTimeout(run, 0));
+      this.fastCacheWriteHandle = { kind: 'timeout', id };
+    }
+  }
+
+  private cancelFastCacheWriteTimer(): void {
+    if (!this.fastCacheWriteHandle) {
+      return;
+    }
+    const { kind, id } = this.fastCacheWriteHandle;
+    this.fastCacheWriteHandle = null;
+    if (kind === 'idle') {
+      const cic = (
+        this.win as unknown as { cancelIdleCallback?: (handle: number) => void }
+      ).cancelIdleCallback;
+      if (typeof cic === 'function') {
+        cic.call(this.win, id);
+      }
+    } else {
+      clearTimeout(id);
+    }
+  }
+
+  private cancelPendingFastCacheWrite(): void {
+    this.cancelFastCacheWriteTimer();
+    this.pendingFastCacheWrite = null;
+  }
+
+  private ensureUnloadFlushListeners(): void {
+    if (
+      this.unloadFlushHandler !== null ||
+      typeof this.win.addEventListener !== 'function'
+    ) {
+      return;
+    }
+    this.unloadFlushHandler = () => {
+      this.flushFastCacheWrite();
+    };
+    this.win.addEventListener('pagehide', this.unloadFlushHandler);
+    this.win.addEventListener('beforeunload', this.unloadFlushHandler);
+  }
+
+  private detachUnloadFlushListeners(): void {
+    if (
+      this.unloadFlushHandler === null ||
+      typeof this.win.removeEventListener !== 'function'
+    ) {
+      return;
+    }
+    this.win.removeEventListener('pagehide', this.unloadFlushHandler);
+    this.win.removeEventListener('beforeunload', this.unloadFlushHandler);
+    this.unloadFlushHandler = null;
   }
 
   private matchCuratedStyles(
     url: string,
     hostname: string,
     disabledAdapters: readonly string[],
-  ): MatchedStylesResult {
+  ): NormalizedCuratedMatch {
     if (this.legacyFindAdapterFn) {
       const legacyMatch = this.legacyFindAdapterFn(hostname, disabledAdapters);
       if (!legacyMatch) {
-        return EMPTY_MATCH;
+        return EMPTY_NORMALIZED_MATCH;
       }
       if (isInlineSiteAdapter(legacyMatch)) {
         return {
-          primary: legacyMatch,
-          overlays: [],
-          all: [legacyMatch],
-          upstreamIds: [],
+          primaryId: legacyMatch.id,
+          primaryName: legacyMatch.name,
+          styleIds: [legacyMatch.id],
+          lazyStyleIds: [],
           customAdapter: legacyMatch,
         };
       }
       return {
-        primary: legacyMatch,
-        overlays: [],
-        all: [legacyMatch],
-        upstreamIds: legacyMatch.source === 'upstream' ? [legacyMatch.id] : [],
+        primaryId: legacyMatch.id,
+        primaryName: legacyMatch.name,
+        styleIds: [legacyMatch.id],
+        lazyStyleIds: [legacyMatch.id],
         customAdapter: null,
       };
     }
 
     if (!url) {
-      return EMPTY_MATCH;
+      return EMPTY_NORMALIZED_MATCH;
     }
-    return this.findMatchingStylesFn(url, disabledAdapters);
+
+    if (this.legacyFindMatchingStylesFn) {
+      const legacy = this.legacyFindMatchingStylesFn(url, disabledAdapters);
+      if (legacy.all.length === 0) {
+        return EMPTY_NORMALIZED_MATCH;
+      }
+      const primary = legacy.primary ?? legacy.all[0] ?? null;
+      return {
+        primaryId: primary?.id ?? null,
+        primaryName: primary?.name ?? null,
+        styleIds: legacy.all.map((m) => m.id),
+        lazyStyleIds: legacy.upstreamIds,
+        customAdapter: legacy.customAdapter,
+      };
+    }
+
+    const res = this.findMatchingStyleIdsFn(url, disabledAdapters);
+    if (res.styleIds.length === 0) {
+      return EMPTY_NORMALIZED_MATCH;
+    }
+    return {
+      primaryId: res.primaryId ?? res.styleIds[0] ?? null,
+      primaryName: null,
+      styleIds: res.styleIds,
+      lazyStyleIds: res.styleIds,
+      customAdapter: null,
+    };
   }
 
   private activateAdaptive(
@@ -1109,7 +1464,8 @@ export class ContentThemeController {
     customCssHash: string,
   ): PageDiagnostics {
     this.activeEngine = 'adaptive';
-    this.activeAdapter = null;
+    this.activeAdapterId = null;
+    this.activeAdapterName = null;
     this.matchedStyleIds = [];
     this.upstreamMountedKey = null;
 
@@ -1266,7 +1622,8 @@ export class ContentThemeController {
       }
 
       this.activeEngine = 'off';
-      this.activeAdapter = null;
+      this.activeAdapterId = null;
+      this.activeAdapterName = null;
       this.matchedStyleIds = [];
       this.injector.teardown();
       this.injector.setDisabled(true);
@@ -1284,10 +1641,14 @@ export class ContentThemeController {
   // -------------------------------------------------------------------------
 
   private handleSystemThemeChange(prefersDark: boolean): void {
-    if (this.destroyed || this.prefersDark === prefersDark) {
+    if (
+      this.destroyed ||
+      (this.prefersDarkResolved && this.prefersDark === prefersDark)
+    ) {
       return;
     }
     this.prefersDark = prefersDark;
+    this.prefersDarkResolved = true;
     if (this.currentSettings?.autoSystemTheme) {
       this.applySettings(this.currentSettings);
     }
@@ -1313,9 +1674,10 @@ export class ContentThemeController {
       this.injector.ensureIntact();
     }
 
-    if (this.fileIcons.getActiveProvider() !== null) {
-      this.fileIcons.ensureIntact();
-      this.fileIcons.rescanSync();
+    const fileIconsBridge = this.getFileIconsBridge();
+    if (fileIconsBridge && fileIconsBridge.getActiveProvider() !== null) {
+      fileIconsBridge.ensureIntact?.();
+      fileIconsBridge.rescanSync();
     }
   }
 
@@ -1331,8 +1693,9 @@ export class ContentThemeController {
       return;
     }
 
-    if (this.fileIcons.getActiveProvider() !== null) {
-      this.fileIcons.ensureIntact();
+    const fileIconsBridge = this.getFileIconsBridge();
+    if (fileIconsBridge && fileIconsBridge.getActiveProvider() !== null) {
+      fileIconsBridge.ensureIntact?.();
     }
 
     if (this.activeEngine === 'off') {
@@ -1377,10 +1740,13 @@ function isThemeableBrowserDocument(): boolean {
 }
 
 if (isThemeableBrowserDocument() && isExtensionContext()) {
-  // 1. Kick off storage.local.get at T = 0.0ms
-  const initialSettingsPromise = loadSettings();
-  const controller = createContentController();
-  // 2. controller.start() synchronously primes full cached CSS (or data-ctp-disabled="1")
-  //    at T = 0.1ms BEFORE awaiting initialSettingsPromise!
-  void controller.start(initialSettingsPromise);
+  const topFrame = isTopFrame(window);
+  if (shouldBootstrapFrame(location.href, topFrame)) {
+    // 1. Kick off storage.local.get at T = 0.0ms
+    const initialSettingsPromise = loadSettings();
+    const controller = createContentController({ isTopFrame: topFrame });
+    // 2. controller.start() synchronously primes full cached CSS (or data-ctp-disabled="1")
+    //    at T = 0.1ms BEFORE awaiting initialSettingsPromise!
+    void controller.start(initialSettingsPromise);
+  }
 }

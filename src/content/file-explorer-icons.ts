@@ -1,21 +1,20 @@
 /**
  * Catppuccin Web File Explorer Icons Engine (all 7 platforms + self-hosted domains).
  *
- * Design highlights:
+ * Optimizations:
  * - Zero SVG bloat in `content.js`: lazily fetches the 656-icon `FileIconsPack`
  *   from `background.js` (`GET_FILE_ICONS_PACK`) ONLY when enabled AND on a matched
  *   provider or custom domain, caching the pack in memory for <1ms live hot-swaps.
  * - SPA-safe DOM strategy (React / Turbo / PJAX / Svelte): NEVER inserts or removes
- *   child DOM nodes inside host rows. Tags rows with `data-catppuccin-file-explorer-icons`
- *   (and `data-ctp-icon-open="1"` for open folders) and paints icons via CSS custom
- *   properties (`--catppuccin-icon` / `--catppuccin-icon-open`).
- * - Emits CSS ONLY for icons actually present on the current page (`usedIcons`),
- *   resolving every `var(--vscode-ctp-<color>)` token into exact active-flavor hexes
- *   (or `text` hex when `monochrome` is enabled) before `data:image/svg+xml` encoding.
- * - Zero-dep frame-batched `MutationObserver` handles dynamic tree expansion, diff
- *   views, and SPA route transitions with minimal overhead.
- * - Clean full `teardown()` removes `<style id="ctp-file-icons-style">`, all row
- *   attributes, and observers with zero residue.
+ *   child DOM nodes inside host rows.
+ * - `WeakMap<Element, CachedRowState>` caches resolved `(iconEl, fileNameEl, rawName,
+ *   iconName, isOpen)` per row so rescans skip 100% of redundant DOM queries and
+ *   icon lookups on unchanged rows; O(1) ID/tag/class pre-checks avoid expensive
+ *   `:has(...)` scans on irrelevant views.
+ * - Target-filtered `MutationObserver` ignores unrelated page mutations (`0 ms`, `0`
+ *   rAF scheduled) and processes ONLY dirty rows/subtrees on incremental updates.
+ * - Incremental `styleEl.sheet.insertRule()` appends newly discovered icon rules
+ *   without rebuilding or reparsing the existing stylesheet.
  */
 
 import {
@@ -35,6 +34,7 @@ import type {
 import {
   detectPageNonce,
   isStyleBlockedByCsp,
+  STYLE_ELEMENT_ID,
   STYLE_MANAGED_ATTR,
 } from './injector';
 
@@ -75,7 +75,8 @@ export interface ReplacementSelectorSet {
     fileNameEl: Element,
     iconEl: Element,
   ) => boolean;
-  readonly isOpen?: (rowEl: Element) => boolean;
+  readonly isOpen?: (rowEl: Element, iconEl: Element) => boolean;
+  readonly queryRows?: (doc: Document, root: ParentNode) => Element[];
   readonly findIconEl?: (rowEl: Element) => Element | null;
   readonly findFileNameEl?: (rowEl: Element) => Element | null;
   readonly getFilename?: (
@@ -103,6 +104,18 @@ export interface FileExplorerIconsEngineOptions {
   readonly disableObserver?: boolean;
   /** Invoked when host CSP blocks `<style id="ctp-file-icons-style">` so the controller can merge CSS into fallback. */
   readonly onCspFallbackCss?: (css: string) => void;
+}
+
+interface CachedRowState {
+  readonly spec: ReplacementSelectorSet;
+  readonly iconEl: Element;
+  readonly fileNameEl: Element;
+  readonly rawName: string;
+  readonly isDirectory: boolean;
+  readonly isSubmodule: boolean;
+  readonly isSymlink: boolean;
+  readonly isOpen: boolean;
+  readonly iconName: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +165,63 @@ async function loadSharedFileIconsPack(): Promise<FileIconsPack | null> {
 // ---------------------------------------------------------------------------
 
 function stripLrmAndTrim(raw: string): string {
-  return raw.replace(/[\u200e\u200f]/g, '').trim();
+  if (raw.includes('\u200e') || raw.includes('\u200f')) {
+    return raw.replace(/[\u200e\u200f]/g, '').trim();
+  }
+  return raw.trim();
+}
+
+function getFastTextContent(el: Element): string {
+  const first = el.firstChild;
+  if (first && first.nodeType === 3 && first.nextSibling === null) {
+    return first.nodeValue ?? '';
+  }
+  return el.textContent ?? '';
+}
+
+function isFastContained(parent: Element, child: Element): boolean {
+  if (child === parent) {
+    return true;
+  }
+  let cur = child.parentElement;
+  if (cur === parent) {
+    return true;
+  }
+  if (cur) {
+    cur = cur.parentElement;
+    if (cur === parent) {
+      return true;
+    }
+  }
+  return parent.contains(child);
+}
+
+function hasClassToken(cls: string, token: string): boolean {
+  if (cls === token) {
+    return true;
+  }
+  const idx = cls.indexOf(token);
+  if (idx === -1) {
+    return false;
+  }
+  const len = token.length;
+  let pos = idx;
+  while (pos !== -1) {
+    const beforeOk = pos === 0 || cls.charCodeAt(pos - 1) <= 32;
+    const afterIdx = pos + len;
+    const afterOk = afterIdx === cls.length || cls.charCodeAt(afterIdx) <= 32;
+    if (beforeOk && afterOk) {
+      return true;
+    }
+    pos = cls.indexOf(token, pos + 1);
+  }
+  return false;
+}
+
+function extractTailFilename(raw: string): string {
+  const slashIdx = raw.lastIndexOf('/');
+  const tail = slashIdx === -1 ? raw : raw.slice(slashIdx + 1);
+  return stripLrmAndTrim(tail);
 }
 
 function extractFilenameFromHref(el: Element): string {
@@ -203,31 +272,292 @@ function safeMatches(el: Element, selector: string): boolean {
   }
 }
 
+function isDocumentRootScope(doc: Document, root: ParentNode): boolean {
+  return root === doc || root === doc.body || root === doc.documentElement;
+}
+
+function hasAnyClassInRoot(root: ParentNode, className: string): boolean {
+  const fn = (root as Element).getElementsByClassName;
+  if (typeof fn === 'function') {
+    return fn.call(root, className).length > 0;
+  }
+  return true;
+}
+
+function hasAnyTagInRoot(root: ParentNode, tagName: string): boolean {
+  const fn = (root as Element).getElementsByTagName;
+  if (typeof fn === 'function') {
+    return fn.call(root, tagName).length > 0;
+  }
+  return true;
+}
+
+function queryByClassFast(root: ParentNode, className: string): Element[] {
+  const fn = (root as Element).getElementsByClassName;
+  if (typeof fn === 'function') {
+    return Array.from(fn.call(root, className));
+  }
+  return safeQuerySelectorAll(root, `.${className}`);
+}
+
 // ---------------------------------------------------------------------------
 // All 7 Web File Explorer Providers (Exact Upstream v1.7.1 Selector Parity)
 // ---------------------------------------------------------------------------
 
-const GITHUB_SIDE_TREE_BASE: Omit<ReplacementSelectorSet, 'row'> = {
+function queryRowsInLabeledUl(
+  root: ParentNode,
+  ariaLabel: string,
+  rowClass: string,
+  requiredAncestorId?: string,
+): Element[] {
+  const getByTag = (root as Element).getElementsByTagName;
+  if (typeof getByTag !== 'function') {
+    const sel = requiredAncestorId
+      ? `#${requiredAncestorId} ul[aria-label="${ariaLabel}"] .${rowClass}`
+      : `ul[aria-label="${ariaLabel}"] .${rowClass}`;
+    return safeQuerySelectorAll(root, sel);
+  }
+  const uls = getByTag.call(root, 'ul');
+  if (uls.length === 0) {
+    return [];
+  }
+  const out: Element[] = [];
+  for (let i = 0; i < uls.length; i++) {
+    const ul = uls[i]!;
+    if (ul.getAttribute('aria-label') !== ariaLabel) {
+      continue;
+    }
+    if (requiredAncestorId && !ul.closest(`#${requiredAncestorId}`)) {
+      continue;
+    }
+    const items = ul.getElementsByClassName(rowClass);
+    for (let j = 0; j < items.length; j++) {
+      out.push(items[j]!);
+    }
+  }
+  return out;
+}
+
+const GITHUB_SIDE_TREE_BASE: Omit<ReplacementSelectorSet, 'row' | 'queryRows'> = {
   filename:
     '.PRIVATE_TreeView-item-content > .PRIVATE_TreeView-item-content-text, .PRIVATE_TreeView-item-content-text',
   icon: '.PRIVATE_TreeView-item-visual svg',
+  findIconEl: (rowEl) => {
+    const visual = rowEl.getElementsByClassName('PRIVATE_TreeView-item-visual')[0];
+    if (visual) {
+      return visual.getElementsByTagName('svg')[0] ?? null;
+    }
+    return safeQuerySelector(rowEl, '.PRIVATE_TreeView-item-visual svg');
+  },
+  findFileNameEl: (rowEl) =>
+    rowEl.getElementsByClassName('PRIVATE_TreeView-item-content-text')[0] ?? null,
   isDirectory: (_rowEl, _fileNameEl, iconEl) =>
     (iconEl.getAttribute('class') ?? '').includes('octicon-file-directory-'),
   isSubmodule: (_rowEl, _fileNameEl, iconEl) =>
-    iconEl.classList.contains('octicon-file-submodule'),
+    hasClassToken(iconEl.getAttribute('class') ?? '', 'octicon-file-submodule'),
   open: ':has(.octicon-file-directory-open-fill)',
-  isOpen: (rowEl) =>
-    rowEl.querySelector('.octicon-file-directory-open-fill') !== null,
+  isOpen: (rowEl, iconEl) => {
+    const cls = iconEl.getAttribute('class') ?? '';
+    if (hasClassToken(cls, 'octicon-file-directory-open-fill')) {
+      return true;
+    }
+    if (hasClassToken(cls, 'octicon-file-directory-fill')) {
+      return false;
+    }
+    return (
+      rowEl.getElementsByClassName('octicon-file-directory-open-fill').length > 0
+    );
+  },
 };
+
+const GITHUB_SKIP_DESCEND_TAGS = new Set([
+  'SVG',
+  'PATH',
+  'G',
+  'CIRCLE',
+  'RECT',
+  'LINE',
+  'POLYGON',
+  'POLYLINE',
+  'USE',
+  'DEFS',
+  'SCRIPT',
+  'STYLE',
+  'NOSCRIPT',
+  'TEMPLATE',
+  'IMG',
+  'PICTURE',
+  'VIDEO',
+  'AUDIO',
+  'CANVAS',
+  'IFRAME',
+  'BR',
+  'HR',
+  'INPUT',
+  'TEXTAREA',
+  'SELECT',
+  'OPTION',
+  'CODE',
+  'PRE',
+]);
+
+// Bitmask ancestor flags tracked top-down in a single O(n) pass for GitHub
+const GH_FLAG_FILES_UL = 1;
+const GH_FLAG_DIFF_TREE = 2;
+const GH_FLAG_DIFF_TREE_UL = 4;
+const GH_FLAG_FILE_TREE_TAG = 8;
+const GH_FLAG_FOLDER_ROW_0 = 16;
+
+function scanGithubDocumentRows(
+  root: Element,
+  specs: readonly ReplacementSelectorSet[],
+  onRow: (rowEl: Element, spec: ReplacementSelectorSet) => void,
+): void {
+  const specFilesUl = specs[0]!;
+  const specDiffTree = specs[1]!;
+  const specReactDir = specs[2]!;
+  const specFileTree = specs[3]!;
+  const specParentDir = specs[4]!;
+  const specRelease = specs[5]!;
+
+  const elStack: Element[] = [root];
+  const flagStack: number[] = [0];
+
+  while (elStack.length > 0) {
+    const el = elStack.pop()!;
+    let flags = flagStack.pop()!;
+
+    const tag = el.tagName.toUpperCase();
+    if (GITHUB_SKIP_DESCEND_TAGS.has(tag)) {
+      continue;
+    }
+
+    const id = el.id;
+    if (id) {
+      if (id === 'diff_file_tree') {
+        flags |= GH_FLAG_DIFF_TREE;
+      } else if (id === 'folder-row-0') {
+        flags |= GH_FLAG_FOLDER_ROW_0;
+      }
+    }
+
+    if (tag === 'UL') {
+      const label = el.getAttribute('aria-label');
+      if (label === 'Files') {
+        flags |= GH_FLAG_FILES_UL;
+      } else if (label === 'File Tree' && (flags & GH_FLAG_DIFF_TREE) !== 0) {
+        flags |= GH_FLAG_DIFF_TREE_UL;
+      }
+    } else if (tag === 'FILE-TREE') {
+      flags |= GH_FLAG_FILE_TREE_TAG;
+    }
+
+    if (
+      (flags & GH_FLAG_FOLDER_ROW_0) !== 0 &&
+      el.getAttribute('aria-label') === 'Parent directory'
+    ) {
+      onRow(el, specParentDir);
+      continue;
+    }
+
+    const cls = el.getAttribute('class');
+    if (cls) {
+      if (
+        (flags & (GH_FLAG_FILES_UL | GH_FLAG_DIFF_TREE_UL)) !== 0 &&
+        hasClassToken(cls, 'PRIVATE_TreeView-item-content')
+      ) {
+        onRow(
+          el,
+          (flags & GH_FLAG_DIFF_TREE_UL) !== 0 ? specDiffTree : specFilesUl,
+        );
+        // Row itself never contains nested rows (child subtrees are sibling <ul>s)
+        continue;
+      }
+      if (hasClassToken(cls, 'react-directory-filename-column')) {
+        onRow(el, specReactDir);
+        continue;
+      }
+      if (
+        (flags & GH_FLAG_FILE_TREE_TAG) !== 0 &&
+        hasClassToken(cls, 'ActionList-content')
+      ) {
+        onRow(el, specFileTree);
+        continue;
+      }
+      if (tag === 'LI' && hasClassToken(cls, 'Box-row')) {
+        if (
+          safeQuerySelector(
+            el,
+            'a[href*="/releases/download/"], a[href*="/archive/refs/tags/"]',
+          ) !== null
+        ) {
+          onRow(el, specRelease);
+          continue;
+        }
+      }
+    }
+
+    const children = el.children;
+    for (let i = children.length - 1; i >= 0; i--) {
+      elStack.push(children[i]!);
+      flagStack.push(flags);
+    }
+  }
+}
 
 const GITHUB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
   {
     ...GITHUB_SIDE_TREE_BASE,
     row: 'ul[aria-label="Files"] .PRIVATE_TreeView-item-content',
+    queryRows: (doc, root) => {
+      if (!hasAnyClassInRoot(root, 'PRIVATE_TreeView-item-content')) {
+        return [];
+      }
+      if (isDocumentRootScope(doc, root)) {
+        return queryRowsInLabeledUl(
+          root,
+          'Files',
+          'PRIVATE_TreeView-item-content',
+        );
+      }
+      if ((root as Element).closest?.('ul[aria-label="Files"]')) {
+        return queryByClassFast(root, 'PRIVATE_TreeView-item-content');
+      }
+      return queryRowsInLabeledUl(
+        root,
+        'Files',
+        'PRIVATE_TreeView-item-content',
+      );
+    },
   },
   {
     ...GITHUB_SIDE_TREE_BASE,
     row: '#diff_file_tree ul[aria-label="File Tree"] .PRIVATE_TreeView-item-content',
+    queryRows: (doc, root) => {
+      if (isDocumentRootScope(doc, root)) {
+        const container = doc.getElementById('diff_file_tree');
+        if (!container) return [];
+        return queryRowsInLabeledUl(
+          container,
+          'File Tree',
+          'PRIVATE_TreeView-item-content',
+        );
+      }
+      if (!hasAnyClassInRoot(root, 'PRIVATE_TreeView-item-content')) {
+        return [];
+      }
+      if (
+        (root as Element).closest?.('#diff_file_tree ul[aria-label="File Tree"]')
+      ) {
+        return queryByClassFast(root, 'PRIVATE_TreeView-item-content');
+      }
+      return queryRowsInLabeledUl(
+        root,
+        'File Tree',
+        'PRIVATE_TreeView-item-content',
+        'diff_file_tree',
+      );
+    },
   },
   {
     row: '.react-directory-filename-column',
@@ -237,6 +567,8 @@ const GITHUB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('icon-directory'),
     isSubmodule: (_rowEl, fileNameEl) =>
       (fileNameEl.getAttribute('aria-label') ?? '').includes('(Submodule)'),
+    queryRows: (_doc, root) =>
+      queryByClassFast(root, 'react-directory-filename-column'),
   },
   {
     row: 'file-tree .ActionList-content',
@@ -248,6 +580,12 @@ const GITHUB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.getAttribute('aria-label') === 'Submodule',
     open: '[aria-expanded="true"]',
     isOpen: (rowEl) => rowEl.getAttribute('aria-expanded') === 'true',
+    queryRows: (_doc, root) => {
+      if (!hasAnyTagInRoot(root, 'file-tree')) {
+        return [];
+      }
+      return safeQuerySelectorAll(root, 'file-tree .ActionList-content');
+    },
   },
   {
     row: '#folder-row-0 [aria-label="Parent directory"]',
@@ -256,6 +594,20 @@ const GITHUB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isDirectory: () => true,
     isSubmodule: () => false,
     getFilename: () => '..',
+    queryRows: (doc, root) => {
+      if (isDocumentRootScope(doc, root)) {
+        const folderRow = doc.getElementById('folder-row-0');
+        if (!folderRow) return [];
+        return safeQuerySelectorAll(
+          folderRow,
+          '[aria-label="Parent directory"]',
+        );
+      }
+      return safeQuerySelectorAll(
+        root,
+        '#folder-row-0 [aria-label="Parent directory"]',
+      );
+    },
   },
   {
     row: 'li.Box-row:has(a[href*="/releases/download/"], a[href*="/archive/refs/tags/"])',
@@ -265,6 +617,15 @@ const GITHUB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isDirectory: () => false,
     isSubmodule: () => false,
     getFilename: (_rowEl, fileNameEl) => extractFilenameFromHref(fileNameEl),
+    queryRows: (_doc, root) => {
+      if (!hasAnyClassInRoot(root, 'Box-row')) {
+        return [];
+      }
+      return safeQuerySelectorAll(
+        root,
+        'li.Box-row:has(a[href*="/releases/download/"], a[href*="/archive/refs/tags/"])',
+      );
+    },
   },
 ];
 
@@ -277,6 +638,10 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('folder-icon'),
     isSubmodule: (_rowEl, fileNameEl) =>
       fileNameEl.classList.contains('is-submodule'),
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'tree-item')
+        ? safeQuerySelectorAll(root, '.tree-table .tree-item')
+        : [],
   },
   {
     row: '.file-tree-browser .repository-tree-list .file-row',
@@ -288,6 +653,13 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       stripLrmAndTrim(fileNameEl.textContent ?? ''),
     open: '.is-open',
     isOpen: (rowEl) => rowEl.classList.contains('is-open'),
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'file-row')
+        ? safeQuerySelectorAll(
+            root,
+            '.file-tree-browser .repository-tree-list .file-row',
+          )
+        : [],
   },
   {
     row: '.tree-ref-container + div > [data-testid="repository-heading"]',
@@ -297,6 +669,13 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('folder-icon'),
     isSubmodule: () => false,
     getFilename: (rowEl) => stripLrmAndTrim(rowEl.textContent ?? ''),
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'tree-ref-container')
+        ? safeQuerySelectorAll(
+            root,
+            '.tree-ref-container + div > [data-testid="repository-heading"]',
+          )
+        : [],
   },
   {
     row: '.blob-content-holder .file-holder .file-header-content',
@@ -304,6 +683,13 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     icon: 'span svg:has(use)',
     isDirectory: () => false,
     isSubmodule: () => false,
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'file-header-content')
+        ? safeQuerySelectorAll(
+            root,
+            '.blob-content-holder .file-holder .file-header-content',
+          )
+        : [],
   },
   {
     row: '.diff-tree-list .file-row',
@@ -320,6 +706,10 @@ const GITLAB_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isOpen: (rowEl) => rowEl.classList.contains('is-open'),
     getFilename: (_rowEl, fileNameEl) =>
       stripLrmAndTrim(fileNameEl.textContent ?? ''),
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'diff-tree-list')
+        ? safeQuerySelectorAll(root, '.diff-tree-list .file-row')
+        : [],
   },
 ];
 
@@ -332,6 +722,13 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('octicon-file-directory-fill'),
     isSubmodule: (_rowEl, _fileNameEl, iconEl) =>
       iconEl.classList.contains('octicon-file-submodule'),
+    queryRows: (doc, root) => {
+      if (isDocumentRootScope(doc, root)) {
+        const table = doc.getElementById('repo-files-table');
+        return table ? queryByClassFast(table, 'repo-file-item') : [];
+      }
+      return safeQuerySelectorAll(root, '#repo-files-table .repo-file-item');
+    },
   },
   {
     row: '#repo-files-table .repo-file-line.parent-link',
@@ -340,6 +737,18 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isDirectory: () => true,
     isSubmodule: () => false,
     getFilename: () => '..',
+    queryRows: (doc, root) => {
+      if (isDocumentRootScope(doc, root)) {
+        const table = doc.getElementById('repo-files-table');
+        return table
+          ? safeQuerySelectorAll(table, '.repo-file-line.parent-link')
+          : [];
+      }
+      return safeQuerySelectorAll(
+        root,
+        '#repo-files-table .repo-file-line.parent-link',
+      );
+    },
   },
   {
     row: '.view-file-tree-items .tree-item',
@@ -351,6 +760,10 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     open: ':has(.item-toggle .octicon-chevron-down)',
     isOpen: (rowEl) =>
       rowEl.querySelector('.item-toggle .octicon-chevron-down') !== null,
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'view-file-tree-items')
+        ? safeQuerySelectorAll(root, '.view-file-tree-items .tree-item')
+        : [],
   },
   {
     row: '.diff-file-tree-items .item-directory, .diff-file-tree-items .item-file',
@@ -363,6 +776,13 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('octicon-file-submodule'),
     open: ':has(.octicon-chevron-down)',
     isOpen: (rowEl) => rowEl.querySelector('.octicon-chevron-down') !== null,
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'diff-file-tree-items')
+        ? safeQuerySelectorAll(
+            root,
+            '.diff-file-tree-items .item-directory, .diff-file-tree-items .item-file',
+          )
+        : [],
   },
   {
     row: '#release-list .download li',
@@ -371,6 +791,13 @@ const GITEA_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isDirectory: () => false,
     isSubmodule: () => false,
     getFilename: (_rowEl, fileNameEl) => extractFilenameFromHref(fileNameEl),
+    queryRows: (doc, root) => {
+      if (isDocumentRootScope(doc, root)) {
+        const list = doc.getElementById('release-list');
+        return list ? safeQuerySelectorAll(list, '.download li') : [];
+      }
+      return safeQuerySelectorAll(root, '#release-list .download li');
+    },
   },
 ];
 
@@ -383,6 +810,13 @@ const FORGEJO_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('octicon-file-directory-fill'),
     isSubmodule: (_rowEl, _fileNameEl, iconEl) =>
       iconEl.classList.contains('octicon-file-submodule'),
+    queryRows: (doc, root) => {
+      if (isDocumentRootScope(doc, root)) {
+        const table = doc.getElementById('repo-files-table');
+        return table ? queryByClassFast(table, 'entry') : [];
+      }
+      return safeQuerySelectorAll(root, '#repo-files-table .entry');
+    },
   },
   {
     row: '.diff-file-tree-items .item-directory, .diff-file-tree-items .item-file',
@@ -394,6 +828,13 @@ const FORGEJO_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       iconEl.classList.contains('octicon-file-submodule'),
     open: ':has(.octicon-chevron-down)',
     isOpen: (rowEl) => rowEl.querySelector('.octicon-chevron-down') !== null,
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'diff-file-tree-items')
+        ? safeQuerySelectorAll(
+            root,
+            '.diff-file-tree-items .item-directory, .diff-file-tree-items .item-file',
+          )
+        : [],
   },
   {
     row: '#release-list .download li',
@@ -402,6 +843,13 @@ const FORGEJO_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isDirectory: () => false,
     isSubmodule: () => false,
     getFilename: (_rowEl, fileNameEl) => extractFilenameFromHref(fileNameEl),
+    queryRows: (doc, root) => {
+      if (isDocumentRootScope(doc, root)) {
+        const list = doc.getElementById('release-list');
+        return list ? safeQuerySelectorAll(list, '.download li') : [];
+      }
+      return safeQuerySelectorAll(root, '#release-list .download li');
+    },
   },
 ];
 
@@ -468,6 +916,14 @@ const TANGLED_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isDirectory: (rowEl) => rowEl.getAttribute('data-kind') === 'directory',
     isSubmodule: (rowEl) => rowEl.getAttribute('data-kind') === 'submodule',
     isSymlink: (rowEl) => rowEl.getAttribute('data-kind') === 'symlink',
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'tree-entry') ||
+      hasAnyClassInRoot(root, 'tree-file')
+        ? safeQuerySelectorAll(
+            root,
+            '.file-tree .tree-entry, .diff-file-tree .tree-file',
+          )
+        : [],
   },
   {
     row: '.diff-file-tree .tree-directory',
@@ -478,6 +934,10 @@ const TANGLED_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
     isSubmodule: () => false,
     open: '[aria-expanded="true"]',
     isOpen: (rowEl) => rowEl.getAttribute('aria-expanded') === 'true',
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'tree-directory')
+        ? safeQuerySelectorAll(root, '.diff-file-tree .tree-directory')
+        : [],
     styles:
       '.diff-file-tree .tree-directory .tree-name::before{width:14px;height:14px;margin-right:8px;vertical-align:-2px;}',
   },
@@ -496,6 +956,10 @@ const SOURCEHUT_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
       rowEl.previousElementSibling?.querySelector('[title="120000"]') !== null,
     getFilename: (_rowEl, fileNameEl) =>
       stripLrmAndTrim(fileNameEl.textContent ?? '').replace(/\/+$/, ''),
+    queryRows: (_doc, root) =>
+      hasAnyClassInRoot(root, 'tree-list')
+        ? safeQuerySelectorAll(root, '.tree-list .name')
+        : [],
     styles: `.tree-list .name[${FILE_ICONS_ATTR}] a::before{width:1em;height:1em;margin-right:0.4em;vertical-align:-0.125em;}`,
   },
 ];
@@ -607,7 +1071,7 @@ const ownHas = Object.prototype.hasOwnProperty;
 
 /**
  * Generate the per-icon CSS variable declaration block with all `var(--vscode-ctp-*)`
- * tokens resolved to the active Catppuccin flavor hex (or `text` in monochrome mode).
+ * (or v2 `~0`..`~f`) tokens resolved to the active Catppuccin flavor hex.
  */
 export function buildIconVariableRule(
   pack: FileIconsPack,
@@ -615,22 +1079,31 @@ export function buildIconVariableRule(
   flavor: FlavorId,
   monochrome: boolean,
 ): string {
-  const rawSvg = ownHas.call(pack.icons, iconName)
-    ? pack.icons[iconName]
-    : pack.icons._file;
+  const resolvedName = ownHas.call(pack.icons, iconName) ? iconName : '_file';
+  const rawSvg = pack.icons[resolvedName];
   if (!rawSvg) {
     return '';
   }
 
-  const baseUri = svgToDataUri(renderFileIconSvg(rawSvg, flavor, monochrome));
+  const baseViewBox =
+    pack.viewBoxes && ownHas.call(pack.viewBoxes, resolvedName)
+      ? pack.viewBoxes[resolvedName]
+      : undefined;
+  const baseUri = svgToDataUri(
+    renderFileIconSvg(rawSvg, flavor, monochrome, baseViewBox),
+  );
   let decls = `${ICON_CSS_VAR}:url("${baseUri}");`;
 
   const openName = `${iconName}_open`;
   if (ownHas.call(pack.icons, openName)) {
     const openSvg = pack.icons[openName];
     if (openSvg) {
+      const openViewBox =
+        pack.viewBoxes && ownHas.call(pack.viewBoxes, openName)
+          ? pack.viewBoxes[openName]
+          : undefined;
       const openUri = svgToDataUri(
-        renderFileIconSvg(openSvg, flavor, monochrome),
+        renderFileIconSvg(openSvg, flavor, monochrome, openViewBox),
       );
       decls += `${OPEN_ICON_CSS_VAR}:url("${openUri}");`;
     }
@@ -640,7 +1113,7 @@ export function buildIconVariableRule(
 }
 
 // ---------------------------------------------------------------------------
-// FileExplorerIconsEngine (Lazy Pack Fetch, Batched Observer, Clean Teardown)
+// FileExplorerIconsEngine (Lazy Pack Fetch, Incremental Scan & Rule Append)
 // ---------------------------------------------------------------------------
 
 export class FileExplorerIconsEngine {
@@ -661,6 +1134,11 @@ export class FileExplorerIconsEngine {
 
   private usedIcons = new Set<string>();
   private iconRulesMap = new Map<string, string>();
+  private rowCache = new WeakMap<Element, CachedRowState>();
+  private dirtyRows = new Set<Element>();
+  private dirtyRoots = new Set<Element>();
+  private needsFullScan = false;
+
   private styleEl: HTMLStyleElement | null = null;
   private currentCss = '';
   private usingCspFallback = false;
@@ -714,6 +1192,7 @@ export class FileExplorerIconsEngine {
       this.platformCss = buildPlatformIconCss(this.replacements);
       this.usedIcons.clear();
       this.iconRulesMap.clear();
+      this.rowCache = new WeakMap<Element, CachedRowState>();
     }
 
     const pack = this.getCachedPack();
@@ -764,10 +1243,14 @@ export class FileExplorerIconsEngine {
   }
 
   /**
-   * Synchronously rescan the document right now (canceling any pending frame batch).
+   * Synchronously rescan the document right now (canceling any pending frame batch),
+   * leveraging `WeakMap` row caching and incremental `sheet.insertRule()` append.
    */
   public rescanSync(): number {
     this.cancelScheduledScan();
+    this.dirtyRows.clear();
+    this.dirtyRoots.clear();
+    this.needsFullScan = false;
     const pack = this.getCachedPack();
     if (!pack || !this.activeProvider) {
       return 0;
@@ -785,6 +1268,7 @@ export class FileExplorerIconsEngine {
     if (!this.usingCspFallback && (!this.styleEl || !this.styleEl.isConnected)) {
       this.mountStyleCss(this.currentCss);
     }
+    this.needsFullScan = true;
     this.scheduleScan();
   }
 
@@ -816,6 +1300,10 @@ export class FileExplorerIconsEngine {
     this.platformCss = '';
     this.usedIcons.clear();
     this.iconRulesMap.clear();
+    this.rowCache = new WeakMap<Element, CachedRowState>();
+    this.dirtyRows.clear();
+    this.dirtyRoots.clear();
+    this.needsFullScan = false;
     this.currentCss = '';
   }
 
@@ -843,7 +1331,7 @@ export class FileExplorerIconsEngine {
   }
 
   // -------------------------------------------------------------------------
-  // Internal Pack Loading, Row Resolution & Stylesheet Management
+  // Internal Pack Loading, Row Resolution & Incremental Stylesheet Append
   // -------------------------------------------------------------------------
 
   private getCachedPack(): FileIconsPack | null {
@@ -875,6 +1363,7 @@ export class FileExplorerIconsEngine {
     if (flags.resolutionChanged) {
       this.usedIcons.clear();
       this.iconRulesMap.clear();
+      this.rowCache = new WeakMap<Element, CachedRowState>();
     } else if (flags.paletteChanged) {
       this.rebuildIconRulesForCurrentFlavor(pack);
     }
@@ -923,9 +1412,9 @@ export class FileExplorerIconsEngine {
     }
   }
 
-  private ensureIconDefined(pack: FileIconsPack, iconName: string): boolean {
+  private ensureIconDefined(pack: FileIconsPack, iconName: string): string | null {
     if (this.usedIcons.has(iconName)) {
-      return false;
+      return null;
     }
     this.usedIcons.add(iconName);
     const rule = buildIconVariableRule(
@@ -936,11 +1425,22 @@ export class FileExplorerIconsEngine {
     );
     if (rule) {
       this.iconRulesMap.set(iconName, rule);
+      return rule;
     }
-    return true;
+    return null;
   }
 
-  private scanDocument(pack: FileIconsPack, forceFlush = false): number {
+  private queryRowsForSpec(
+    root: ParentNode,
+    spec: ReplacementSelectorSet,
+  ): Element[] {
+    if (spec.queryRows) {
+      return spec.queryRows(this.doc, root);
+    }
+    return safeQuerySelectorAll(root, spec.row);
+  }
+
+  private scanDocument(pack: FileIconsPack, forceFullRebuild = false): number {
     if (!this.activeProvider || this.replacements.length === 0) {
       return 0;
     }
@@ -950,67 +1450,201 @@ export class FileExplorerIconsEngine {
       return 0;
     }
 
-    let cssDirty = forceFlush || (!this.styleEl && !this.usingCspFallback);
+    const newRules: string[] = [];
     let styledCount = 0;
 
-    for (let i = 0; i < this.replacements.length; i++) {
-      const spec = this.replacements[i]!;
-      const rows = safeQuerySelectorAll(root, spec.row);
-      for (let j = 0; j < rows.length; j++) {
-        const rowEl = rows[j]!;
+    // Single-pass top-down DOM walk for GitHub (checks all 6 selector sets in
+    // one pass while skipping SVG/leaf subtrees and matched row interiors).
+    if (this.activeProvider === 'github' && this.replacements === GITHUB_REPLACEMENTS) {
+      scanGithubDocumentRows(root, this.replacements, (rowEl, spec) => {
         const outcome = this.tagRow(pack, rowEl, spec);
-        if (outcome.addedNewIcon) {
-          cssDirty = true;
+        if (outcome.newRule) {
+          newRules.push(outcome.newRule);
         }
         if (outcome.styled) {
           styledCount++;
         }
+      });
+    } else {
+      for (let i = 0; i < this.replacements.length; i++) {
+        const spec = this.replacements[i]!;
+        const rows = this.queryRowsForSpec(root, spec);
+        for (let j = 0; j < rows.length; j++) {
+          const rowEl = rows[j]!;
+          const outcome = this.tagRow(pack, rowEl, spec);
+          if (outcome.newRule) {
+            newRules.push(outcome.newRule);
+          }
+          if (outcome.styled) {
+            styledCount++;
+          }
+        }
       }
     }
 
-    if (cssDirty || !this.currentCss) {
-      this.flushStyleSheet();
+    this.applyPendingCssRules(newRules, forceFullRebuild);
+    return styledCount;
+  }
+
+  private scanDirtyTargets(pack: FileIconsPack): void {
+    if (!this.activeProvider || this.replacements.length === 0) {
+      return;
     }
 
-    return styledCount;
+    const rowsToCheck = Array.from(this.dirtyRows);
+    const rootsToCheck = Array.from(this.dirtyRoots);
+    this.dirtyRows.clear();
+    this.dirtyRoots.clear();
+
+    const newRules: string[] = [];
+    const processedRows = new Set<Element>();
+
+    // 1. Re-tag directly mutated rows using cached spec (O(dirty rows))
+    for (let i = 0; i < rowsToCheck.length; i++) {
+      const rowEl = rowsToCheck[i]!;
+      if (!rowEl.isConnected || processedRows.has(rowEl)) {
+        continue;
+      }
+      const cached = this.rowCache.get(rowEl);
+      const spec = cached?.spec ?? this.findMatchingSpecForRow(rowEl);
+      if (!spec) {
+        continue;
+      }
+      processedRows.add(rowEl);
+      const outcome = this.tagRow(pack, rowEl, spec);
+      if (outcome.newRule) {
+        newRules.push(outcome.newRule);
+      }
+    }
+
+    // 2. Scan only newly inserted subtrees that contain provider rows
+    for (let i = 0; i < rootsToCheck.length; i++) {
+      const subRoot = rootsToCheck[i]!;
+      if (!subRoot.isConnected) {
+        continue;
+      }
+      for (let s = 0; s < this.replacements.length; s++) {
+        const spec = this.replacements[s]!;
+        if (!processedRows.has(subRoot) && safeMatches(subRoot, spec.row)) {
+          processedRows.add(subRoot);
+          const outcome = this.tagRow(pack, subRoot, spec);
+          if (outcome.newRule) {
+            newRules.push(outcome.newRule);
+          }
+        }
+        const rows = this.queryRowsForSpec(subRoot, spec);
+        for (let j = 0; j < rows.length; j++) {
+          const rowEl = rows[j]!;
+          if (processedRows.has(rowEl)) {
+            continue;
+          }
+          processedRows.add(rowEl);
+          const outcome = this.tagRow(pack, rowEl, spec);
+          if (outcome.newRule) {
+            newRules.push(outcome.newRule);
+          }
+        }
+      }
+    }
+
+    if (newRules.length > 0) {
+      this.applyPendingCssRules(newRules, false);
+    }
+  }
+
+  private findMatchingSpecForRow(rowEl: Element): ReplacementSelectorSet | null {
+    for (let i = 0; i < this.replacements.length; i++) {
+      const spec = this.replacements[i]!;
+      if (safeMatches(rowEl, spec.row)) {
+        return spec;
+      }
+    }
+    return null;
   }
 
   private tagRow(
     pack: FileIconsPack,
     rowEl: Element,
     spec: ReplacementSelectorSet,
-  ): { readonly styled: boolean; readonly addedNewIcon: boolean } {
-    const iconEl = spec.findIconEl
-      ? spec.findIconEl(rowEl)
-      : safeQuerySelector(rowEl, spec.icon);
-    if (!iconEl) {
-      rowEl.removeAttribute(FILE_ICONS_ATTR);
-      rowEl.removeAttribute(FILE_ICONS_OPEN_ATTR);
-      return { styled: false, addedNewIcon: false };
-    }
+  ): { readonly styled: boolean; readonly newRule: string | null } {
+    const cached = this.rowCache.get(rowEl);
+    let iconEl: Element | null = null;
+    let fileNameEl: Element | null = null;
 
-    const fileNameEl = spec.findFileNameEl
-      ? spec.findFileNameEl(rowEl)
-      : spec.filename === CSS_SELECTOR_SELF
-        ? rowEl
-        : safeQuerySelector(rowEl, spec.filename);
-    if (!fileNameEl) {
-      rowEl.removeAttribute(FILE_ICONS_ATTR);
-      rowEl.removeAttribute(FILE_ICONS_OPEN_ATTR);
-      return { styled: false, addedNewIcon: false };
+    if (
+      cached &&
+      cached.spec === spec &&
+      cached.iconEl.isConnected &&
+      cached.fileNameEl.isConnected &&
+      isFastContained(rowEl, cached.iconEl) &&
+      isFastContained(rowEl, cached.fileNameEl)
+    ) {
+      iconEl = cached.iconEl;
+      fileNameEl = cached.fileNameEl;
+    } else {
+      iconEl = spec.findIconEl
+        ? spec.findIconEl(rowEl)
+        : safeQuerySelector(rowEl, spec.icon);
+      if (!iconEl) {
+        rowEl.removeAttribute(FILE_ICONS_ATTR);
+        rowEl.removeAttribute(FILE_ICONS_OPEN_ATTR);
+        this.rowCache.delete(rowEl);
+        return { styled: false, newRule: null };
+      }
+
+      fileNameEl = spec.findFileNameEl
+        ? spec.findFileNameEl(rowEl)
+        : spec.filename === CSS_SELECTOR_SELF
+          ? rowEl
+          : safeQuerySelector(rowEl, spec.filename);
+      if (!fileNameEl) {
+        rowEl.removeAttribute(FILE_ICONS_ATTR);
+        rowEl.removeAttribute(FILE_ICONS_OPEN_ATTR);
+        this.rowCache.delete(rowEl);
+        return { styled: false, newRule: null };
+      }
     }
 
     const rawName = spec.getFilename
       ? spec.getFilename(rowEl, fileNameEl, iconEl)
-      : stripLrmAndTrim(
-          (fileNameEl.textContent ?? '').split('/').at(-1) ?? '',
-        );
+      : extractTailFilename(getFastTextContent(fileNameEl));
 
     const isDirectory = spec.isDirectory(rowEl, fileNameEl, iconEl);
     const isSubmodule = spec.isSubmodule(rowEl, fileNameEl, iconEl);
     const isSymlink = spec.isSymlink
       ? spec.isSymlink(rowEl, fileNameEl, iconEl)
       : false;
+
+    const openNow =
+      (isDirectory || isSubmodule) && spec.open
+        ? spec.isOpen
+          ? spec.isOpen(rowEl, iconEl)
+          : safeMatches(rowEl, spec.open)
+        : false;
+
+    // Fast O(1) cache hit: row's name, kind, open state, and tag are completely unchanged!
+    if (
+      cached &&
+      cached.spec === spec &&
+      cached.iconEl === iconEl &&
+      cached.fileNameEl === fileNameEl &&
+      cached.rawName === rawName &&
+      cached.isDirectory === isDirectory &&
+      cached.isSubmodule === isSubmodule &&
+      cached.isSymlink === isSymlink &&
+      this.usedIcons.has(cached.iconName) &&
+      rowEl.getAttribute(FILE_ICONS_ATTR) === cached.iconName
+    ) {
+      if (cached.isOpen !== openNow && spec.open) {
+        if (openNow) {
+          rowEl.setAttribute(FILE_ICONS_OPEN_ATTR, '1');
+        } else {
+          rowEl.removeAttribute(FILE_ICONS_OPEN_ATTR);
+        }
+        this.rowCache.set(rowEl, { ...cached, isOpen: openNow });
+      }
+      return { styled: true, newRule: null };
+    }
 
     const iconName = this.resolveRowIconName(pack, rawName, {
       isDirectory,
@@ -1019,16 +1653,13 @@ export class FileExplorerIconsEngine {
     });
 
     // Ensure CSS variable rule is emitted before tagging the row
-    const addedNewIcon = this.ensureIconDefined(pack, iconName);
+    const newRule = this.ensureIconDefined(pack, iconName);
 
     if (rowEl.getAttribute(FILE_ICONS_ATTR) !== iconName) {
       rowEl.setAttribute(FILE_ICONS_ATTR, iconName);
     }
 
     if (spec.open) {
-      const openNow = spec.isOpen
-        ? spec.isOpen(rowEl)
-        : safeMatches(rowEl, spec.open);
       if (openNow) {
         if (rowEl.getAttribute(FILE_ICONS_OPEN_ATTR) !== '1') {
           rowEl.setAttribute(FILE_ICONS_OPEN_ATTR, '1');
@@ -1038,7 +1669,19 @@ export class FileExplorerIconsEngine {
       }
     }
 
-    return { styled: true, addedNewIcon };
+    this.rowCache.set(rowEl, {
+      spec,
+      iconEl,
+      fileNameEl,
+      rawName,
+      isDirectory,
+      isSubmodule,
+      isSymlink,
+      isOpen: openNow,
+      iconName,
+    });
+
+    return { styled: true, newRule };
   }
 
   private resolveRowIconName(
@@ -1080,6 +1723,46 @@ export class FileExplorerIconsEngine {
       isOpen: false,
       specificFolders: this.specificFolders,
     });
+  }
+
+  /**
+   * Append newly discovered icon rules incrementally via `sheet.insertRule()`
+   * without rebuilding or reparsing the existing `<style>` stylesheet; fall back
+   * to full `flushStyleSheet()` on initial mount, flavor/monochrome swaps, or CSP fallback.
+   */
+  private applyPendingCssRules(
+    newRules: readonly string[],
+    forceFullRebuild: boolean,
+  ): void {
+    if (
+      forceFullRebuild ||
+      !this.currentCss ||
+      this.usingCspFallback ||
+      !this.styleEl ||
+      !this.styleEl.isConnected
+    ) {
+      this.flushStyleSheet();
+      return;
+    }
+
+    if (newRules.length === 0) {
+      return;
+    }
+
+    const sheet = this.styleEl.sheet;
+    if (sheet) {
+      try {
+        for (let i = 0; i < newRules.length; i++) {
+          sheet.insertRule(newRules[i]!, sheet.cssRules.length);
+        }
+        this.currentCss = `${this.currentCss}\n${newRules.join('\n')}`;
+        return;
+      } catch {
+        // Fall through to full textContent update if sheet.insertRule is unsupported.
+      }
+    }
+
+    this.flushStyleSheet();
   }
 
   private flushStyleSheet(): void {
@@ -1182,8 +1865,21 @@ export class FileExplorerIconsEngine {
   }
 
   // -------------------------------------------------------------------------
-  // Zero-Dep Frame-Batched MutationObserver
+  // Target-Filtered Frame-Batched MutationObserver (Zero Work on Unrelated DOM)
   // -------------------------------------------------------------------------
+
+  private subtreeContainsMatchingRows(node: Element): boolean {
+    for (let i = 0; i < this.replacements.length; i++) {
+      const spec = this.replacements[i]!;
+      if (safeMatches(node, spec.row)) {
+        return true;
+      }
+      if (this.queryRowsForSpec(node, spec).length > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   private attachObserver(): void {
     if (this.disableObserver || typeof MutationObserver === 'undefined') {
@@ -1201,26 +1897,87 @@ export class FileExplorerIconsEngine {
       if (!this.activeProvider) {
         return;
       }
-      let relevant = false;
+
+      let foundDirty = false;
       for (let i = 0; i < records.length; i++) {
         const rec = records[i]!;
-        if (
-          rec.type === 'characterData' ||
-          rec.type === 'attributes' ||
-          rec.addedNodes.length > 0
-        ) {
+
+        if (rec.type === 'characterData') {
+          const parent = rec.target.parentElement;
+          const taggedRow = parent?.closest(`[${FILE_ICONS_ATTR}]`);
+          if (taggedRow) {
+            this.dirtyRows.add(taggedRow);
+            foundDirty = true;
+          }
+          continue;
+        }
+
+        if (rec.type === 'attributes') {
+          const el = rec.target as Element;
           if (
-            rec.target === this.styleEl ||
-            (rec.target instanceof Element &&
-              rec.target.id === FILE_ICONS_STYLE_ID)
+            el.nodeType !== 1 ||
+            el.id === FILE_ICONS_STYLE_ID ||
+            el.id === STYLE_ELEMENT_ID
           ) {
             continue;
           }
-          relevant = true;
-          break;
+          const taggedRow = el.closest(`[${FILE_ICONS_ATTR}]`);
+          if (taggedRow) {
+            this.dirtyRows.add(taggedRow);
+            foundDirty = true;
+          } else if (this.findMatchingSpecForRow(el) !== null) {
+            this.dirtyRows.add(el);
+            foundDirty = true;
+          }
+          continue;
+        }
+
+        // childList mutation
+        const targetEl = rec.target as Element;
+        if (
+          targetEl.nodeType === 1 &&
+          (targetEl.id === FILE_ICONS_STYLE_ID ||
+            targetEl.id === STYLE_ELEMENT_ID)
+        ) {
+          continue;
+        }
+
+        if (rec.removedNodes.length > 0 && targetEl.nodeType === 1) {
+          const taggedRow = targetEl.closest(`[${FILE_ICONS_ATTR}]`);
+          if (taggedRow) {
+            this.dirtyRows.add(taggedRow);
+            foundDirty = true;
+          }
+        }
+
+        const added = rec.addedNodes;
+        for (let j = 0; j < added.length; j++) {
+          const node = added[j];
+          if (!node || node.nodeType !== 1) {
+            continue;
+          }
+          const el = node as Element;
+          const tag = el.tagName.toUpperCase();
+          if (
+            tag === 'STYLE' ||
+            tag === 'SCRIPT' ||
+            el.id === FILE_ICONS_STYLE_ID ||
+            el.id === STYLE_ELEMENT_ID
+          ) {
+            continue;
+          }
+          const taggedRow = el.closest(`[${FILE_ICONS_ATTR}]`);
+          if (taggedRow) {
+            this.dirtyRows.add(taggedRow);
+            foundDirty = true;
+          } else if (this.subtreeContainsMatchingRows(el)) {
+            this.dirtyRoots.add(el);
+            foundDirty = true;
+          }
         }
       }
-      if (relevant) {
+
+      if (foundDirty) {
         this.scheduleScan();
       }
     });
@@ -1249,8 +2006,16 @@ export class FileExplorerIconsEngine {
     const run = () => {
       this.scheduledScanHandle = null;
       const pack = this.getCachedPack();
-      if (pack && this.activeProvider) {
+      if (!pack || !this.activeProvider) {
+        return;
+      }
+      if (this.needsFullScan) {
+        this.needsFullScan = false;
+        this.dirtyRows.clear();
+        this.dirtyRoots.clear();
         this.scanDocument(pack);
+      } else {
+        this.scanDirtyTargets(pack);
       }
     };
 

@@ -114,6 +114,15 @@ export function detectPageNonce(doc: Document): string | null {
   }
 }
 
+function hasNonWhitespace(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 32) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Detect whether a connected `<style>` element's rules were blocked by a strict host CSP.
  */
@@ -121,7 +130,7 @@ export function isStyleBlockedByCsp(
   styleEl: HTMLStyleElement,
   css: string,
 ): boolean {
-  if (!css.trim() || !styleEl.isConnected) {
+  if (!hasNonWhitespace(css) || !styleEl.isConnected) {
     return false;
   }
   try {
@@ -147,6 +156,7 @@ export class StyleInjector {
 
   private styleEl: HTMLStyleElement | null = null;
   private currentCss = '';
+  private mountedCss = '';
   private currentBytes = 0;
   private currentMeta: RootThemeMetadata | null = null;
 
@@ -234,9 +244,8 @@ export class StyleInjector {
       this.stampRootAttributes(meta);
     }
 
-    const bytes = getCssByteSize(css);
-
-    // Fast no-op path when CSS hasn't changed and our active mechanism is still healthy.
+    // Fast no-op path BEFORE UTF-8 byte counting when CSS hasn't changed and our
+    // active mechanism is still healthy.
     if (
       css === this.currentCss &&
       ((this.usingCspFallback &&
@@ -256,10 +265,13 @@ export class StyleInjector {
       };
     }
 
+    const nonEmpty = hasNonWhitespace(css);
+    const bytes = nonEmpty ? getCssByteSize(css) : 0;
+
     this.currentCss = css;
     this.currentBytes = bytes;
 
-    if (!css.trim()) {
+    if (!nonEmpty) {
       this.removeStyleElement();
       this.usingCspFallback = false;
       const remaining = this.supplementaryFallbackCss.trim();
@@ -310,8 +322,9 @@ export class StyleInjector {
       };
     }
 
-    if (styleEl.textContent !== css) {
+    if (this.mountedCss !== css) {
       styleEl.textContent = css;
+      this.mountedCss = css;
     }
     this.ensureStyleAtEnd();
 
@@ -355,7 +368,7 @@ export class StyleInjector {
       this.stampRootAttributes(this.currentMeta);
     }
 
-    if (!this.currentCss.trim() || this.usingCspFallback) {
+    if (!hasNonWhitespace(this.currentCss) || this.usingCspFallback) {
       return;
     }
 
@@ -363,6 +376,7 @@ export class StyleInjector {
       const el = this.ensureStyleElement();
       if (el) {
         el.textContent = this.currentCss;
+        this.mountedCss = this.currentCss;
         this.ensureStyleAtEnd();
         if (!this.disableOrderGuard) {
           this.ensureOrderGuard();
@@ -522,6 +536,7 @@ export class StyleInjector {
       const reused = existing as HTMLStyleElement;
       reused.setAttribute(STYLE_MANAGED_ATTR, '1');
       this.styleEl = reused;
+      this.mountedCss = '';
       return reused;
     }
 
@@ -541,6 +556,7 @@ export class StyleInjector {
 
     target.appendChild(styleEl);
     this.styleEl = styleEl;
+    this.mountedCss = '';
     return styleEl;
   }
 
@@ -551,6 +567,7 @@ export class StyleInjector {
       }
       this.styleEl = null;
     }
+    this.mountedCss = '';
     const stray = this.doc.getElementById(STYLE_ELEMENT_ID);
     if (stray && stray.getAttribute(STYLE_MANAGED_ATTR) === '1') {
       stray.parentNode?.removeChild(stray);

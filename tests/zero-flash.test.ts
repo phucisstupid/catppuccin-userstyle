@@ -2,7 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { syncPrepaintContentScript } from '../src/background/index';
+import {
+  syncFileIconsContentScript,
+  syncPrepaintContentScript,
+} from '../src/background/index';
 import { AdaptiveHarmonizer } from '../src/content/adaptive';
 import {
   FAST_CACHE_KEY,
@@ -28,7 +31,9 @@ import {
 import { createDefaultSettings, createDefaultSiteRule } from '../src/shared/defaults';
 import { getFlavorPalette } from '../src/shared/palette';
 import {
+  FILE_ICONS_SCRIPT_ID,
   PREPAINT_SCRIPT_ID,
+  computeFileIconsMatchPatterns,
   computePrepaintExcludeMatches,
   getPrepaintVariants,
   resolvePrepaintCssPath,
@@ -230,6 +235,70 @@ describe('MV3 Pre-Paint CSS & Dynamic Content Script Registration (#70)', () => 
     await syncPrepaintContentScript({ ...enabledSettings, globalEnabled: false });
     expect(events).toEqual([
       { op: 'unregister', payload: { ids: [PREPAINT_SCRIPT_ID] } },
+    ]);
+  });
+
+  it('registers dynamic ctp-file-icons (file-icons.js) ONLY on enabled git hosts + customDomains and unregisters when disabled', async () => {
+    const events: Array<{ op: 'register' | 'unregister'; payload: unknown }> = [];
+    (globalThis as Record<string, unknown>).chrome = {
+      runtime: { id: 'test-file-icons-script-ext' },
+      scripting: {
+        unregisterContentScripts: (filter: unknown, cb?: () => void) => {
+          events.push({ op: 'unregister', payload: filter });
+          if (cb) cb();
+          return Promise.resolve();
+        },
+        registerContentScripts: (scripts: unknown, cb?: () => void) => {
+          events.push({ op: 'register', payload: scripts });
+          if (cb) cb();
+          return Promise.resolve();
+        },
+      },
+    };
+
+    const customSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      fileExplorerIcons: {
+        ...createDefaultSettings().fileExplorerIcons,
+        enabled: true,
+        customDomains: ['git.internal.dev'],
+      },
+    };
+    const matches = computeFileIconsMatchPatterns(customSettings);
+    expect(matches).toContain('*://github.com/*');
+    expect(matches).toContain('*://gitlab.com/*');
+    expect(matches).toContain('*://git.internal.dev/*');
+    // Must NEVER inject file-icons.js across all websites
+    expect(matches).not.toContain('http://*/*');
+    expect(matches).not.toContain('https://*/*');
+
+    await syncFileIconsContentScript(customSettings);
+    expect(events).toHaveLength(2);
+    expect(events[0]).toEqual({
+      op: 'unregister',
+      payload: { ids: [FILE_ICONS_SCRIPT_ID] },
+    });
+    expect(events[1]).toMatchObject({
+      op: 'register',
+      payload: [
+        {
+          id: FILE_ICONS_SCRIPT_ID,
+          js: ['file-icons.js'],
+          runAt: 'document_end',
+          allFrames: false,
+          persistAcrossSessions: true,
+        },
+      ],
+    });
+
+    // Disabling fileExplorerIcons unregisters without re-registering
+    events.length = 0;
+    await syncFileIconsContentScript({
+      ...customSettings,
+      fileExplorerIcons: { ...customSettings.fileExplorerIcons, enabled: false },
+    });
+    expect(events).toEqual([
+      { op: 'unregister', payload: { ids: [FILE_ICONS_SCRIPT_ID] } },
     ]);
   });
 });

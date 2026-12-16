@@ -945,8 +945,13 @@ export class AdaptiveHarmonizer {
 
   private visited = new WeakSet<Element>();
   private queued = new WeakSet<Element>();
+  private inCodeSet = new WeakSet<Element>();
   private resolvedBgCache = new WeakMap<Element, RgbTuple>();
+  private walkEls: Element[] = [];
+  private walkInCode: boolean[] = [];
   private queue: Element[] = [];
+  private queueInCode: boolean[] = [];
+  private queueHead = 0;
   private nodesStyled = 0;
   private totalProcessed = 0;
 
@@ -1044,56 +1049,50 @@ export class AdaptiveHarmonizer {
   }
 
   /**
-   * Enqueue an element and its eligible descendants in top-down order.
-   * Pass `deferSchedule = true` when the caller will immediately execute a synchronous slice.
+   * Queue a subtree root for incremental top-down DFS harmonization without blocking
+   * the main thread on deep DOM walks. Pass `deferSchedule = true` when the caller
+   * will immediately run a synchronous slice.
    */
   public enqueueSubtree(root: Element, deferSchedule = false): void {
     if (!this.active || !this.config) {
       return;
     }
     const preserveMedia = this.config.preserveMedia;
-
-    const stack: Element[] = [root];
-    while (stack.length > 0 && this.queue.length < MAX_QUEUE_SIZE) {
-      const el = stack.pop()!;
-      if (this.shouldSkipElementStatic(el, preserveMedia)) {
-        continue;
-      }
-
-      if (!this.visited.has(el) && !this.queued.has(el)) {
-        this.queued.add(el);
-        this.queue.push(el);
-      }
-
-      // Push children in reverse so pop() visits them in document top-down order
-      const children = el.children;
-      for (let i = children.length - 1; i >= 0; i--) {
-        const child = children[i];
-        if (child) {
-          stack.push(child);
-        }
-      }
+    if (this.shouldSkipElementStatic(root, preserveMedia)) {
+      return;
     }
 
-    if (!deferSchedule && this.queue.length > 0) {
+    const parentInCode =
+      root.parentElement !== null && this.inCodeSet.has(root.parentElement);
+    this.walkEls.push(root);
+    this.walkInCode.push(parentInCode);
+
+    if (!deferSchedule) {
       this.scheduleNextSlice();
     }
   }
 
   /**
-   * Synchronously process up to `maxElements` queued elements (useful for tests).
+   * Synchronously process up to `maxElements` queued/pending elements (useful for tests).
    * Returns the number of elements processed (including any initial first-paint sync slice).
    */
   public flushSync(maxElements = MAX_QUEUE_SIZE): number {
     if (!this.active || !this.config || !this.palette) {
       return 0;
     }
-    if (this.queue.length === 0 && this.doc.body) {
+    if (this.getPendingCount() === 0 && this.doc.body) {
       this.enqueueSubtree(this.doc.body, true);
     }
     let processed = 0;
-    while (this.queue.length > 0 && processed < maxElements) {
-      const chunkLimit = Math.min(READ_WRITE_CHUNK_SIZE, maxElements - processed);
+    while (processed < maxElements) {
+      const remaining = maxElements - processed;
+      const chunkLimit = Math.min(READ_WRITE_CHUNK_SIZE, remaining);
+      if (this.getQueueLength() < chunkLimit && this.walkEls.length > 0) {
+        this.pumpWalkStack(chunkLimit - this.getQueueLength());
+      }
+      if (this.getQueueLength() === 0) {
+        break;
+      }
       processed += this.processChunk(chunkLimit);
     }
     return processed > 0 ? processed : this.totalProcessed;
@@ -1108,14 +1107,27 @@ export class AdaptiveHarmonizer {
   }
 
   // -------------------------------------------------------------------------
-  // Internal Scheduling, Read-Then-Write Batching & DOM Helpers
+  // Internal Scheduling, Incremental DFS, O(1) Queue & Read-Then-Write Batching
   // -------------------------------------------------------------------------
+
+  private getQueueLength(): number {
+    return this.queue.length - this.queueHead;
+  }
+
+  private getPendingCount(): number {
+    return this.getQueueLength() + this.walkEls.length;
+  }
 
   private resetTrackingState(): void {
     this.visited = new WeakSet<Element>();
     this.queued = new WeakSet<Element>();
+    this.inCodeSet = new WeakSet<Element>();
     this.resolvedBgCache = new WeakMap<Element, RgbTuple>();
+    this.walkEls = [];
+    this.walkInCode = [];
     this.queue = [];
+    this.queueInCode = [];
+    this.queueHead = 0;
     this.pendingMutations = [];
     this.nodesStyled = 0;
     this.totalProcessed = 0;
@@ -1127,7 +1139,7 @@ export class AdaptiveHarmonizer {
     this.resetTrackingState();
     if (this.doc.body) {
       this.enqueueSubtree(this.doc.body, true);
-      // Immediately harmonize visible above-the-fold cards (<= 4ms) before deferring rest to idle
+      // Budget-bounded synchronous first-paint pass (<= 4ms total including DFS walk)
       this.runBudgetedSlice(this.sliceBudgetMs);
       this.attachObserver();
     }
@@ -1136,11 +1148,74 @@ export class AdaptiveHarmonizer {
   private beginScanAndObserve(): void {
     if (this.doc.body) {
       this.enqueueSubtree(this.doc.body, true);
-      // Run one synchronous bounded first-paint slice (<= 4ms) covering top viewport elements
-      // before yielding remaining below-the-fold nodes to requestIdleCallback.
+      // Run one strictly budget-bounded synchronous first-paint slice (<= 4ms total
+      // covering both DFS walk and getComputedStyle) before yielding to requestIdleCallback.
       this.runBudgetedSlice(this.sliceBudgetMs);
     }
     this.attachObserver();
+  }
+
+  /**
+   * Incrementally pop up to `limit` eligible elements from the DFS stack into the
+   * O(1) processing queue, tracking `inCodeBlock` top-down (zero `el.closest()` calls!).
+   */
+  private pumpWalkStack(
+    limit: number,
+    startMs?: number,
+    budgetMs?: number,
+  ): void {
+    const config = this.config;
+    if (!config) {
+      return;
+    }
+    const preserveMedia = config.preserveMedia;
+    let added = 0;
+
+    while (
+      added < limit &&
+      this.walkEls.length > 0 &&
+      this.getQueueLength() < MAX_QUEUE_SIZE
+    ) {
+      if (
+        startMs !== undefined &&
+        budgetMs !== undefined &&
+        (added & 7) === 7 &&
+        performance.now() - startMs >= budgetMs
+      ) {
+        break;
+      }
+
+      const el = this.walkEls.pop()!;
+      const inheritedInCode = this.walkInCode.pop()!;
+
+      if (this.shouldSkipElementStatic(el, preserveMedia)) {
+        continue;
+      }
+
+      const tag = el.tagName.toUpperCase();
+      const isCodeContainer = tag === 'PRE' || tag === 'CODE';
+      const elInCode = inheritedInCode || isCodeContainer;
+      if (elInCode) {
+        this.inCodeSet.add(el);
+      }
+
+      if (!this.visited.has(el) && !this.queued.has(el)) {
+        this.queued.add(el);
+        this.queue.push(el);
+        this.queueInCode.push(inheritedInCode);
+        added++;
+      }
+
+      // Push children in reverse so pop() visits them in document top-down order
+      const children = el.children;
+      for (let i = children.length - 1; i >= 0; i--) {
+        const child = children[i];
+        if (child) {
+          this.walkEls.push(child);
+          this.walkInCode.push(elInCode);
+        }
+      }
+    }
   }
 
   private stripHarmonizerAttributes(): void {
@@ -1175,18 +1250,16 @@ export class AdaptiveHarmonizer {
     return false;
   }
 
-  private isSyntaxCodeToken(el: Element): boolean {
-    const tag = el.tagName.toUpperCase();
-    if (tag !== 'SPAN' && tag !== 'FONT' && tag !== 'B' && tag !== 'I') {
+  private isSyntaxCodeToken(tagUpper: string, insideCodeBlock: boolean): boolean {
+    if (!insideCodeBlock) {
       return false;
     }
-    const parent = el.parentElement;
-    if (!parent) return false;
-    const pTag = parent.tagName.toUpperCase();
-    if (pTag === 'CODE' || pTag === 'PRE') {
-      return true;
-    }
-    return typeof el.closest === 'function' && el.closest('pre, code') !== null;
+    return (
+      tagUpper === 'SPAN' ||
+      tagUpper === 'FONT' ||
+      tagUpper === 'B' ||
+      tagUpper === 'I'
+    );
   }
 
   private resolveEffectiveParentBg(el: Element, palette: FlavorPalette): RgbTuple {
@@ -1216,7 +1289,11 @@ export class AdaptiveHarmonizer {
   }
 
   private scheduleNextSlice(): void {
-    if (!this.active || this.scheduledHandle !== null || this.queue.length === 0) {
+    if (
+      !this.active ||
+      this.scheduledHandle !== null ||
+      this.getPendingCount() === 0
+    ) {
       return;
     }
 
@@ -1247,16 +1324,19 @@ export class AdaptiveHarmonizer {
     }
     const { kind, id } = this.scheduledHandle;
     this.scheduledHandle = null;
-    if (kind === 'idle' && hasIdleCallback(this.win)) {
-      this.win.cancelIdleCallback(id);
+    if (kind === 'idle') {
+      if (typeof this.win.cancelIdleCallback === 'function') {
+        this.win.cancelIdleCallback(id);
+      }
     } else {
       clearTimeout(id);
     }
   }
 
   /**
-   * Execute a single time-boxed work slice (`<= sliceBudgetMs`, `<= maxBatchPerSlice`),
-   * yielding cleanly back to the browser main thread if more work remains.
+   * Execute a single strictly time-boxed work slice (`<= sliceBudgetMs`,
+   * `<= maxBatchPerSlice`), covering both incremental DFS walking and style
+   * harmonization so first paint never overruns the 4ms budget.
    */
   private runBudgetedSlice(budgetMs: number): void {
     if (!this.active || !this.config || !this.palette) {
@@ -1264,20 +1344,54 @@ export class AdaptiveHarmonizer {
     }
 
     const startMs = performance.now();
+    // Reserve a safety margin inside the slice so getComputedStyle never
+    // carries a batch past the hard 4ms frame budget.
+    const effectiveBudget = Math.max(0.5, budgetMs - 0.6);
     let processed = 0;
 
     while (
-      this.queue.length > 0 &&
+      this.getPendingCount() > 0 &&
       processed < this.maxBatchPerSlice &&
-      performance.now() - startMs < budgetMs
+      performance.now() - startMs < effectiveBudget
     ) {
       const remainingBatch = this.maxBatchPerSlice - processed;
       const chunkSize = Math.min(READ_WRITE_CHUNK_SIZE, remainingBatch);
-      processed += this.processChunk(chunkSize);
+
+      if (this.getQueueLength() < chunkSize && this.walkEls.length > 0) {
+        this.pumpWalkStack(
+          chunkSize - this.getQueueLength(),
+          startMs,
+          effectiveBudget,
+        );
+      }
+
+      if (this.getQueueLength() === 0) {
+        break;
+      }
+
+      processed += this.processChunk(chunkSize, startMs, effectiveBudget);
     }
 
-    if (this.queue.length > 0 && this.active) {
+    if (this.getPendingCount() > 0 && this.active) {
       this.scheduleNextSlice();
+    }
+  }
+
+  /**
+   * Compact the O(1) cursor queue periodically to release references without O(n^2) shift().
+   */
+  private maybeCompactQueue(): void {
+    if (this.queueHead === 0) {
+      return;
+    }
+    if (this.queueHead >= this.queue.length) {
+      this.queue.length = 0;
+      this.queueInCode.length = 0;
+      this.queueHead = 0;
+    } else if (this.queueHead > 256 && this.queueHead * 2 >= this.queue.length) {
+      this.queue = this.queue.slice(this.queueHead);
+      this.queueInCode = this.queueInCode.slice(this.queueHead);
+      this.queueHead = 0;
     }
   }
 
@@ -1285,7 +1399,11 @@ export class AdaptiveHarmonizer {
    * Batched read-then-write chunk: reads `getComputedStyle` for all elements in the
    * chunk BEFORE mutating any DOM attributes to prevent style/layout thrashing.
    */
-  private processChunk(chunkLimit: number): number {
+  private processChunk(
+    chunkLimit: number,
+    startMs?: number,
+    budgetMs?: number,
+  ): number {
     const config = this.config;
     const palette = this.palette;
     if (!config || !palette) {
@@ -1297,9 +1415,21 @@ export class AdaptiveHarmonizer {
     const writes: PendingWrite[] = [];
     let count = 0;
 
-    // --- READ PHASE (no DOM mutations) ---
-    while (count < chunkLimit && this.queue.length > 0) {
-      const el = this.queue.shift()!;
+    // --- READ PHASE (no DOM mutations; O(1) cursor dequeue) ---
+    while (count < chunkLimit && this.queueHead < this.queue.length) {
+      if (
+        startMs !== undefined &&
+        budgetMs !== undefined &&
+        count > 0 &&
+        performance.now() - startMs >= budgetMs
+      ) {
+        break;
+      }
+
+      const idx = this.queueHead++;
+      const el = this.queue[idx]!;
+      const insideCodeBlock = this.queueInCode[idx]!;
+
       if (this.visited.has(el)) {
         continue;
       }
@@ -1354,7 +1484,7 @@ export class AdaptiveHarmonizer {
         palette,
         contrastBoost,
         surfaceRole,
-        isSyntaxToken: this.isSyntaxCodeToken(el),
+        isSyntaxToken: this.isSyntaxCodeToken(tag, insideCodeBlock),
         hasBgImageUrl,
         isLargeText,
       });
@@ -1371,6 +1501,8 @@ export class AdaptiveHarmonizer {
         });
       }
     }
+
+    this.maybeCompactQueue();
 
     // --- WRITE PHASE (batched attribute updates) ---
     for (let i = 0; i < writes.length; i++) {

@@ -21,15 +21,14 @@ export interface BaseCssOptions {
   readonly includeCustomCss?: boolean;
 }
 
-const CUSTOM_SCROLLBARS_CSS = [
-  'html,body{scrollbar-color:var(--ctp-surface-1) var(--ctp-bg-mantle);}',
-  '::-webkit-scrollbar{width:10px;height:10px;}',
-  '::-webkit-scrollbar-track{background:var(--ctp-bg-mantle);}',
-  '::-webkit-scrollbar-thumb{background:var(--ctp-surface-1);border-radius:6px;border:2px solid var(--ctp-bg-mantle);}',
-  '::-webkit-scrollbar-thumb:hover{background:var(--ctp-surface-2);}',
-  '::-webkit-scrollbar-thumb:active{background:var(--ctp-overlay0);}',
-  '::-webkit-scrollbar-corner{background:var(--ctp-bg-mantle);}',
-].join('');
+const CUSTOM_SCROLLBARS_CSS =
+  'html,body{scrollbar-color:var(--ctp-surface-1) var(--ctp-bg-mantle);}' +
+  '::-webkit-scrollbar{width:10px;height:10px;}' +
+  '::-webkit-scrollbar-track{background:var(--ctp-bg-mantle);}' +
+  '::-webkit-scrollbar-thumb{background:var(--ctp-surface-1);border-radius:6px;border:2px solid var(--ctp-bg-mantle);}' +
+  '::-webkit-scrollbar-thumb:hover{background:var(--ctp-surface-2);}' +
+  '::-webkit-scrollbar-thumb:active{background:var(--ctp-overlay0);}' +
+  '::-webkit-scrollbar-corner{background:var(--ctp-bg-mantle);}';
 
 const CUSTOM_SELECTION_CSS =
   '::selection{background-color:var(--ctp-selection-bg);color:var(--ctp-selection-fg);}' +
@@ -189,7 +188,13 @@ export function composeUpstreamThemeCss(
   upstreamCss: string,
   customCss?: string,
 ): string {
-  const trimmedUpstream = upstreamCss.trim();
+  const len = upstreamCss.length;
+  const trimmedUpstream =
+    len === 0
+      ? ''
+      : upstreamCss.charCodeAt(0) > 32 && upstreamCss.charCodeAt(len - 1) > 32
+        ? upstreamCss
+        : upstreamCss.trim();
   const userCss = buildUserCustomCss(customCss);
 
   if (!trimmedUpstream) {

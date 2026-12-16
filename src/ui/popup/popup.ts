@@ -1,12 +1,11 @@
 /**
  * Catppuccin Web Theme — Popup Controller
  *
- * Calm, compact popover matching the redesigned Settings UI:
- * clean site controls, 3-way mode switch, single-row 4-flavor selector,
- * 14-accent grid, and quiet footer actions.
+ * Ultra-lean, instant-reacting popover matching the calm Settings UI.
+ * Consumes enriched PageDiagnostics from background.js with ZERO static
+ * adapter catalog imports.
  */
 
-import { ADAPTER_METADATA } from '../../adapters/metadata';
 import {
   isExtensionContext,
   runtimeApi,
@@ -15,7 +14,6 @@ import {
 import { createDefaultSettings, createDefaultSiteRule } from '../../shared/defaults';
 import { matchFileExplorerProvider } from '../../shared/file-icons';
 import {
-  requestAdapters,
   requestReapplyTheme,
   requestSettings,
   requestTabDiagnostics,
@@ -37,7 +35,6 @@ import {
   resolveEffectiveConfig,
   subscribeSettings,
 } from '../../shared/storage';
-import { matchesSectionRules } from '../../shared/style-template';
 import type {
   AccentId,
   ActiveEngine,
@@ -45,7 +42,6 @@ import type {
   ExtensionSettings,
   FlavorId,
   PageDiagnostics,
-  SiteAdapterMetadata,
 } from '../../shared/types';
 import {
   applySettingsTheme,
@@ -60,19 +56,57 @@ interface PopupState {
   settings: ExtensionSettings;
   prefersDark: boolean;
   activeTabId: number | undefined;
-  activeUrl: string;
   hostname: string;
   diagnostics: PageDiagnostics | null;
-  adapters: readonly SiteAdapterMetadata[];
-  adaptersById: ReadonlyMap<string, SiteAdapterMetadata>;
   standaloneQuery: PreviewQueryOverrides;
 }
 
-interface MatchedMetadataGroup {
-  readonly primary: SiteAdapterMetadata | null;
-  readonly overlays: readonly SiteAdapterMetadata[];
-  readonly all: readonly SiteAdapterMetadata[];
+interface StandaloneSiteFixture {
+  readonly id: string;
+  readonly name: string;
+  readonly matchedNames?: readonly string[];
+  readonly upstreamRef?: string;
+  readonly caveat?: string;
 }
+
+const STANDALONE_PREVIEW_SITES: Readonly<Record<string, StandaloneSiteFixture>> = {
+  'github.com': { id: 'github', name: 'GitHub' },
+  'gist.github.com': { id: 'github', name: 'GitHub' },
+  'youtube.com': {
+    id: 'youtube',
+    name: 'YouTube',
+    upstreamRef: 'PR #2341 + 2026 v2_0 Fix',
+  },
+  'm.youtube.com': {
+    id: 'youtube',
+    name: 'YouTube',
+    upstreamRef: 'PR #2341 + 2026 v2_0 Fix',
+  },
+  'twitch.tv': {
+    id: 'twitch',
+    name: 'Twitch',
+    matchedNames: ['Twitch', '7TV (Twitch Overlay)'],
+  },
+  'open.spotify.com': {
+    id: 'spotify-web',
+    name: 'Spotify Web',
+    caveat:
+      'Core Encore tokens themed cleanly; upstream tracks top/bottom bar polish on Latte (#2169 / PR #2315).',
+  },
+  'mail.google.com': {
+    id: 'gmail',
+    name: 'Gmail',
+    caveat: 'Works best with Gmail set to its default light or dark theme.',
+  },
+  'reddit.com': { id: 'reddit', name: 'Reddit' },
+  'google.com': { id: 'google', name: 'Google Search' },
+  'discord.com': { id: 'discord', name: 'Discord' },
+  'gitlab.com': { id: 'gitlab', name: 'GitLab' },
+  'chatgpt.com': { id: 'chatgpt', name: 'ChatGPT' },
+  'x.com': { id: 'twitter', name: 'X / Twitter' },
+  'twitter.com': { id: 'twitter', name: 'X / Twitter' },
+  'wikipedia.org': { id: 'wikipedia', name: 'Wikipedia' },
+};
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -84,98 +118,35 @@ function byId<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-function buildAdapterLookup(
-  adapters: readonly SiteAdapterMetadata[],
-): ReadonlyMap<string, SiteAdapterMetadata> {
-  return new Map(adapters.map((entry) => [entry.id, entry]));
-}
-
 function shortOverlayLabel(name: string): string {
   return name.replace(/\s*\([^)]*Overlay[^)]*\)\s*$/i, '').trim() || name;
 }
 
-function adapterMatchesTarget(
-  adapter: SiteAdapterMetadata,
-  url: string,
-  hostname: string,
-): boolean {
-  if (adapter.matchRules && adapter.matchRules.length > 0 && url) {
-    return matchesSectionRules(adapter.matchRules, url, hostname);
-  }
-  const host = normalizeHostname(hostname).replace(/^www\./, '');
-  if (!host) return false;
-  for (const pattern of adapter.hosts) {
-    const normalizedPattern = pattern.toLowerCase().replace(/^www\./, '');
-    if (host === normalizedPattern || host.endsWith(`.${normalizedPattern}`)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function findMatchingAdaptersMetadata(
-  adapters: readonly SiteAdapterMetadata[],
-  url: string,
-  hostname: string,
-  disabledAdapters: readonly string[],
-): MatchedMetadataGroup {
-  const host = normalizeHostname(hostname);
-  if (!host) {
-    return { primary: null, overlays: [], all: [] };
-  }
-  const effectiveUrl = url || `https://${host}/`;
-  const disabled = new Set(disabledAdapters.map((id) => id.toLowerCase()));
-
-  let primary: SiteAdapterMetadata | null = null;
-  const overlays: SiteAdapterMetadata[] = [];
-
-  for (const adapter of adapters) {
-    if (disabled.has(adapter.id.toLowerCase())) continue;
-    if (!adapterMatchesTarget(adapter, effectiveUrl, host)) continue;
-
-    if (adapter.overlayOnly) {
-      overlays.push(adapter);
-    } else if (!primary) {
-      primary = adapter;
-    }
-  }
-
-  const all: SiteAdapterMetadata[] = [];
-  if (primary) all.push(primary);
-  all.push(...overlays);
-  return { primary, overlays, all };
-}
-
-function resolveActiveSiteAdapters(
-  state: PopupState,
-  diagnostics: PageDiagnostics | null,
-): readonly SiteAdapterMetadata[] {
-  if (!diagnostics || diagnostics.activeEngine !== 'curated' || !diagnostics.enabled) {
-    return [];
-  }
-  const ids =
-    diagnostics.matchedStyleIds && diagnostics.matchedStyleIds.length > 0
-      ? diagnostics.matchedStyleIds
-      : diagnostics.adapterId
-        ? [diagnostics.adapterId]
-        : [];
-
-  const resolved: SiteAdapterMetadata[] = [];
-  for (const id of ids) {
-    const meta = state.adaptersById.get(id);
-    if (meta) resolved.push(meta);
-  }
-  return resolved;
-}
-
-function formatBuiltInStatus(matchedMetas: readonly SiteAdapterMetadata[]): string {
-  if (matchedMetas.length > 1) {
-    const labels = matchedMetas.map((meta, idx) =>
-      idx === 0 && !meta.overlayOnly ? meta.name : shortOverlayLabel(meta.name),
+function formatBuiltInStatus(diagnostics: PageDiagnostics): string {
+  const names = diagnostics.matchedStyleNames;
+  if (names && names.length > 1) {
+    const labels = names.map((name, idx) =>
+      idx === 0 ? name : shortOverlayLabel(name),
     );
     return `Built-in · ${labels.join(' + ')}`;
   }
   return 'Built-in theme';
+}
+
+function lookupStandaloneSite(hostname: string): StandaloneSiteFixture | null {
+  const host = normalizeHostname(hostname).replace(/^www\./, '');
+  if (!host) return null;
+  if (Object.prototype.hasOwnProperty.call(STANDALONE_PREVIEW_SITES, host)) {
+    return STANDALONE_PREVIEW_SITES[host] ?? null;
+  }
+  const parts = host.split('.');
+  for (let i = 1; i <= parts.length - 2; i++) {
+    const parent = parts.slice(i).join('.');
+    if (Object.prototype.hasOwnProperty.call(STANDALONE_PREVIEW_SITES, parent)) {
+      return STANDALONE_PREVIEW_SITES[parent] ?? null;
+    }
+  }
+  return null;
 }
 
 function createCheckmarkSvg(): SVGSVGElement {
@@ -203,17 +174,17 @@ function computeMockDiagnostics(state: PopupState): PageDiagnostics | null {
     state.hostname,
     state.prefersDark,
   );
-  const matched = findMatchingAdaptersMetadata(
-    state.adapters,
-    state.activeUrl,
-    state.hostname,
-    effective.disabledAdapters,
-  );
+  const fixture = lookupStandaloneSite(state.hostname);
+  const disabled = new Set(effective.disabledAdapters.map((id) => id.toLowerCase()));
+  const matched = fixture && !disabled.has(fixture.id) ? fixture : null;
 
   let activeEngine: ActiveEngine = 'off';
   let adapterId: string | null = null;
   let adapterName: string | null = null;
   let matchedStyleIds: string[] = [];
+  let matchedStyleNames: string[] | undefined;
+  let adapterUpstreamRef: string | undefined;
+  let adapterCaveat: string | undefined;
 
   if (effective.enabled) {
     const forced =
@@ -225,14 +196,19 @@ function computeMockDiagnostics(state: PopupState): PageDiagnostics | null {
       activeEngine = 'off';
     } else if (
       (forced === 'curated' || effective.mode === 'curated' || effective.mode === 'auto') &&
-      matched.all.length > 0 &&
+      matched &&
       forced !== 'adaptive'
     ) {
-      const lead = matched.primary ?? matched.all[0]!;
       activeEngine = 'curated';
-      adapterId = lead.id;
-      adapterName = lead.name;
-      matchedStyleIds = matched.all.map((m) => m.id);
+      adapterId = matched.id;
+      adapterName = matched.name;
+      matchedStyleIds =
+        matched.id === 'twitch' ? ['twitch', 'seventv-twitch'] : [matched.id];
+      matchedStyleNames = matched.matchedNames
+        ? [...matched.matchedNames]
+        : [matched.name];
+      adapterUpstreamRef = matched.upstreamRef;
+      adapterCaveat = matched.caveat;
     } else if (
       forced === 'adaptive' ||
       effective.mode === 'adaptive' ||
@@ -253,6 +229,9 @@ function computeMockDiagnostics(state: PopupState): PageDiagnostics | null {
     adapterId,
     adapterName,
     matchedStyleIds,
+    matchedStyleNames,
+    adapterUpstreamRef,
+    adapterCaveat,
     fileIconsProvider: matchedIconProvider,
     fileIconsCount: matchedIconProvider ? 42 : 0,
     flavor: effective.flavor,
@@ -263,48 +242,29 @@ function computeMockDiagnostics(state: PopupState): PageDiagnostics | null {
   };
 }
 
-function deriveFallbackDiagnostics(state: PopupState): PageDiagnostics | null {
+function deriveExtensionFallbackDiagnostics(state: PopupState): PageDiagnostics | null {
   if (!state.hostname) return null;
-
   const effective = resolveEffectiveConfig(
     state.settings,
     state.hostname,
     state.prefersDark,
   );
-  const matched = findMatchingAdaptersMetadata(
-    state.adapters,
-    state.activeUrl,
-    state.hostname,
-    effective.disabledAdapters,
-  );
-
-  let activeEngine: ActiveEngine = 'off';
-  let adapterId: string | null = null;
-  let adapterName: string | null = null;
-  let matchedStyleIds: string[] = [];
-
-  if (effective.enabled) {
-    if ((effective.mode === 'auto' || effective.mode === 'curated') && matched.all.length > 0) {
-      const lead = matched.primary ?? matched.all[0]!;
-      activeEngine = 'curated';
-      adapterId = lead.id;
-      adapterName = lead.name;
-      matchedStyleIds = matched.all.map((m) => m.id);
-    } else if (
-      effective.mode === 'adaptive' ||
-      (effective.mode === 'auto' && effective.adaptiveFallback)
-    ) {
-      activeEngine = 'adaptive';
-    }
-  }
+  const activeEngine: ActiveEngine = !effective.enabled
+    ? 'off'
+    : effective.mode === 'adaptive'
+      ? 'adaptive'
+      : effective.mode === 'curated'
+        ? 'curated'
+        : effective.adaptiveFallback
+          ? 'adaptive'
+          : 'off';
 
   return {
     hostname: state.hostname,
     enabled: effective.enabled && activeEngine !== 'off',
     activeEngine,
-    adapterId,
-    adapterName,
-    matchedStyleIds,
+    adapterId: null,
+    adapterName: null,
     flavor: effective.flavor,
     accent: effective.accent,
     injectionMs: 0,
@@ -320,11 +280,8 @@ async function initPopup(): Promise<void> {
     settings: createDefaultSettings(),
     prefersDark: detectSystemPrefersDark(),
     activeTabId: undefined,
-    activeUrl: '',
     hostname: '',
     diagnostics: null,
-    adapters: ADAPTER_METADATA,
-    adaptersById: buildAdapterLookup(ADAPTER_METADATA),
     standaloneQuery: {},
   };
 
@@ -394,6 +351,9 @@ async function initPopup(): Promise<void> {
     accentButtons.set(accentId, btn);
   }
 
+  let lastAccentPaletteFlavor: FlavorId | null = null;
+  let lastRenderedSettingsJson = '';
+
   function render(): void {
     const themeState = applySettingsTheme(state.settings, state.prefersDark);
     const activePalette = themeState.palette;
@@ -410,7 +370,9 @@ async function initPopup(): Promise<void> {
       : null;
     const diagnostics =
       state.diagnostics ??
-      (inExtension ? deriveFallbackDiagnostics(state) : computeMockDiagnostics(state));
+      (inExtension
+        ? deriveExtensionFallbackDiagnostics(state)
+        : computeMockDiagnostics(state));
 
     const siteRuleEnabled = ruleMatch
       ? ruleMatch.rule.enabled && ruleMatch.rule.mode !== 'off'
@@ -443,20 +405,30 @@ async function initPopup(): Promise<void> {
         ? `Disable on ${state.hostname}`
         : `Enable on ${state.hostname}`;
 
-      // Quiet single status line
-      const activeMetas = resolveActiveSiteAdapters(state, diagnostics);
-      const activeCaveat = activeMetas.find((m) => m.caveat)?.caveat ?? null;
+      // Quiet single status line from enriched PageDiagnostics
+      const activeCaveat = diagnostics?.adapterCaveat ?? null;
       const iconProvider = siteActive ? diagnostics?.fileIconsProvider ?? null : null;
       const iconCount = diagnostics?.fileIconsCount ?? 0;
 
       if (!state.settings.globalEnabled) {
         siteStatusText.textContent = 'Paused globally';
-      } else if (!siteRuleEnabled || !diagnostics || !diagnostics.enabled || diagnostics.activeEngine === 'off') {
+        siteStatusText.title = '';
+      } else if (
+        !siteRuleEnabled ||
+        !diagnostics ||
+        !diagnostics.enabled ||
+        diagnostics.activeEngine === 'off'
+      ) {
         siteStatusText.textContent = 'Disabled';
+        siteStatusText.title = '';
       } else if (diagnostics.activeEngine === 'curated') {
-        siteStatusText.textContent = formatBuiltInStatus(activeMetas);
+        siteStatusText.textContent = formatBuiltInStatus(diagnostics);
+        siteStatusText.title = diagnostics.adapterUpstreamRef
+          ? `${diagnostics.adapterName ?? 'Built-in'} (${diagnostics.adapterUpstreamRef})`
+          : diagnostics.adapterName ?? '';
       } else {
         siteStatusText.textContent = 'Auto-theme';
+        siteStatusText.title = '';
       }
 
       if (iconProvider) {
@@ -471,7 +443,7 @@ async function initPopup(): Promise<void> {
         siteIconsLink.hidden = true;
       }
 
-      if (siteActive && activeCaveat) {
+      if (siteActive && diagnostics?.activeEngine === 'curated' && activeCaveat) {
         siteCaveatNote.textContent = activeCaveat;
         siteCaveatNote.title = activeCaveat;
         siteCaveatNote.hidden = false;
@@ -502,24 +474,26 @@ async function initPopup(): Promise<void> {
       const isSelected = flavorId === resolvedFlavor;
       entry.button.classList.toggle('is-active', isSelected);
       entry.button.setAttribute('aria-pressed', String(isSelected));
-      entry.dot.style.backgroundColor = PALETTES[flavorId].colors.base.hex;
     }
 
-    // Accent 7x2 dots + plain accent name
+    // Accent 7x2 dots + plain accent name (only repaint swatch colors when flavor changed)
     accentNameEl.textContent = activeAccentDef.name;
+    const flavorChanged = lastAccentPaletteFlavor !== resolvedFlavor;
+    lastAccentPaletteFlavor = resolvedFlavor;
     for (const accentId of ACCENT_IDS) {
       const btn = accentButtons.get(accentId);
       if (!btn) continue;
-      const colorDef = activePalette.colors[accentId];
-      const fgDef = getAccentForeground(activePalette, accentId);
       const isSelected = accentId === state.settings.accent;
-
-      btn.style.setProperty('--swatch-color', colorDef.hex);
-      btn.style.color = fgDef.hex;
+      if (flavorChanged) {
+        const colorDef = activePalette.colors[accentId];
+        const fgDef = getAccentForeground(activePalette, accentId);
+        btn.style.setProperty('--swatch-color', colorDef.hex);
+        btn.style.color = fgDef.hex;
+        btn.setAttribute('aria-label', colorDef.name);
+        btn.title = colorDef.name;
+      }
       btn.classList.toggle('is-active', isSelected);
       btn.setAttribute('aria-pressed', String(isSelected));
-      btn.setAttribute('aria-label', colorDef.name);
-      btn.title = colorDef.name;
     }
   }
 
@@ -548,6 +522,7 @@ async function initPopup(): Promise<void> {
       siteRules: patch.siteRules ?? state.settings.siteRules,
       disabledAdapters: patch.disabledAdapters ?? state.settings.disabledAdapters,
     };
+    lastRenderedSettingsJson = JSON.stringify(state.settings);
     if (!inExtension) {
       state.diagnostics = computeMockDiagnostics(state);
     }
@@ -558,6 +533,7 @@ async function initPopup(): Promise<void> {
     const res = await requestUpdateSettings(patch);
     if (res.ok) {
       state.settings = res.settings;
+      lastRenderedSettingsJson = JSON.stringify(res.settings);
       await refreshDiagnostics();
     }
   }
@@ -592,6 +568,7 @@ async function initPopup(): Promise<void> {
       });
       if (res.ok) {
         state.settings = res.settings;
+        lastRenderedSettingsJson = JSON.stringify(res.settings);
         await refreshDiagnostics();
       }
     })();
@@ -695,27 +672,19 @@ async function initPopup(): Promise<void> {
     render();
   });
 
-  // Initial Load
+  // Initial Load (zero adapter-catalog IPC overhead)
   if (inExtension) {
-    const [settingsRes, activeTab, adaptersRes] = await Promise.all([
+    const [settingsRes, activeTab] = await Promise.all([
       requestSettings(),
       tabsApi.getActiveTab(),
-      requestAdapters(),
     ]);
 
-    if (settingsRes.ok) {
-      state.settings = settingsRes.settings;
-    } else {
-      state.settings = await loadSettings();
-    }
-
-    if (adaptersRes.ok && adaptersRes.adapters.length > 0) {
-      state.adapters = adaptersRes.adapters;
-      state.adaptersById = buildAdapterLookup(state.adapters);
-    }
+    state.settings = settingsRes.ok
+      ? settingsRes.settings
+      : await loadSettings();
+    lastRenderedSettingsJson = JSON.stringify(state.settings);
 
     state.activeTabId = activeTab?.id;
-    state.activeUrl = activeTab?.url ?? '';
     state.hostname = extractHostnameFromUrl(activeTab?.url);
 
     render();
@@ -725,6 +694,9 @@ async function initPopup(): Promise<void> {
     }
 
     subscribeSettings((nextSettings) => {
+      const nextJson = JSON.stringify(nextSettings);
+      if (nextJson === lastRenderedSettingsJson) return;
+      lastRenderedSettingsJson = nextJson;
       state.settings = cloneSettings(nextSettings);
       render();
     });
@@ -738,7 +710,6 @@ async function initPopup(): Promise<void> {
       query.host === 'none' || query.host === 'browser'
         ? ''
         : normalizeHostname(query.host ?? 'github.com');
-    state.activeUrl = state.hostname ? `https://${state.hostname}/` : '';
     state.diagnostics = computeMockDiagnostics(state);
     render();
   }

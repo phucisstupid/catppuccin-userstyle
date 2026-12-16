@@ -1,10 +1,14 @@
 /**
  * Synchronous 0.1ms Full-CSS Cache (`sessionStorage` primary + `localStorage` fallback).
  *
- * Eliminates link-navigation and reload FOUC at `run_at: "document_start"`:
- * - On repeat/same-origin navigations, `ContentThemeController` synchronously mounts
- *   the full compiled CSS (or `data-ctp-disabled="1"`) at T = 0.1ms BEFORE `<body>`
- *   parses and BEFORE any async `storage.local` or `GET_STYLE_CSS` IPC completes.
+ * Optimizations:
+ * - Short-circuits `getCssByteSize` when `css.length * 3 <= FAST_CACHE_MAX_BYTES`
+ *   (skipping `TextEncoder` allocation for all `< 150 KB` stylesheets).
+ * - Deduplicates writes via per-window `lastWrittenSignature` so unchanged entries
+ *   never trigger redundant `JSON.stringify` or `Storage.setItem` calls.
+ * - Supports deferred idle writes (`scheduleFastThemeCacheWrite` via `requestIdleCallback`
+ *   with `pagehide` / `beforeunload` synchronous flush) so `localStorage.setItem` of
+ *   large CSS payloads never blocks first paint in Chromium/Firefox.
  * - Strictly wrapped in `try/catch`, capped at `450_000` bytes, 7-day TTL, and
  *   keyed by hostname + `urlBucket` so multi-section styles never mismatch.
  */
@@ -18,6 +22,10 @@ export const FAST_CACHE_KEY = '__ctp_fast_cache_v1';
 export const FAST_CACHE_VERSION = 1;
 export const FAST_CACHE_MAX_BYTES = 450_000;
 export const FAST_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+// Worst-case UTF-8 expansion is 3 bytes/UTF-16 code unit (BMP). Below this char
+// count, CSS is mathematically guaranteed to fit under FAST_CACHE_MAX_BYTES.
+const SAFE_ASCII_CHAR_LIMIT = Math.floor(FAST_CACHE_MAX_BYTES / 3);
 
 export interface FastThemeCacheEntry {
   readonly v: 1;
@@ -248,6 +256,16 @@ function getStorageSafe(
   }
 }
 
+function exceedsMaxCacheBytes(css: string): boolean {
+  if (css.length <= SAFE_ASCII_CHAR_LIMIT) {
+    return false;
+  }
+  if (css.length > FAST_CACHE_MAX_BYTES) {
+    return true;
+  }
+  return getCssByteSize(css) > FAST_CACHE_MAX_BYTES;
+}
+
 /**
  * Synchronously read a valid fast-cache entry for `(win, url)`.
  * Checks `sessionStorage` first (per-tab), then falls back to `localStorage`
@@ -301,16 +319,14 @@ export function readFastThemeCache(
 
 /**
  * Persist a fast-cache entry to both `sessionStorage` and `localStorage` safely.
- * Skips entries whose CSS exceeds `FAST_CACHE_MAX_BYTES` (`450_000` bytes) without throwing.
+ * Skips entries whose CSS exceeds `FAST_CACHE_MAX_BYTES` (`450_000` bytes) without throwing,
+ * and avoids `TextEncoder` completely whenever `css.length * 3 <= FAST_CACHE_MAX_BYTES`.
  */
 export function writeFastThemeCache(
   win: Window,
   entry: FastThemeCacheEntry,
 ): boolean {
-  if (
-    entry.css.length > FAST_CACHE_MAX_BYTES ||
-    getCssByteSize(entry.css) > FAST_CACHE_MAX_BYTES
-  ) {
+  if (exceedsMaxCacheBytes(entry.css)) {
     clearFastThemeCache(win);
     return false;
   }

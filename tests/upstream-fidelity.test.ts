@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { foldDuplicateDarkLightRootBlocks } from '../scripts/compile-userstyles';
 import { getAdapterMetadataById } from '../src/adapters/metadata';
 import { ACCENT_IDS, FLAVOR_IDS, PALETTES, getFlavorPalette } from '../src/shared/palette';
 import {
@@ -307,7 +308,7 @@ function unwrapAndNormalizeLessCss(
       pos = next + 6;
     }
     const folded = lastEmit === 0 ? inlined : chunks.concat(inlined.slice(lastEmit)).join('');
-    return { rules: sec.rules, css: folded };
+    return { rules: sec.rules, css: foldDuplicateDarkLightRootBlocks(folded) };
   });
 }
 
@@ -408,14 +409,16 @@ describe('Upstream style-template rule matching', () => {
   });
 });
 
-describe('Upstream compiled bundles structural audit (all 128 bundles)', () => {
-  it('parses all 128 bundles cleanly with 0 leaked @-moz-document, 0 remote @import, and complete 4x14 slot coverage', () => {
+describe('Compiled style bundles structural audit (all 130 bundles: 128 upstream + discord/gitlab)', () => {
+  it('parses all 130 bundles cleanly with 0 leaked @-moz-document, 0 remote @import, and complete 4x14 slot coverage', () => {
     const files = fs
       .readdirSync(GENERATED_STYLES_DIR)
       .filter((f) => f.endsWith('.json'))
       .sort();
 
-    expect(files).toHaveLength(128);
+    expect(files).toHaveLength(130);
+    expect(files).toContain('discord.json');
+    expect(files).toContain('gitlab.json');
 
     // Excluded broken/dangerous upstream styles must NEVER be compiled
     for (const excluded of [
@@ -437,7 +440,7 @@ describe('Upstream compiled bundles structural audit (all 128 bundles)', () => {
         fs.readFileSync(path.join(GENERATED_STYLES_DIR, file), 'utf8'),
       ) as CompiledStyleBundle;
 
-      expect(bundle.version, file).toBe(1);
+      expect([1, 2]).toContain(bundle.version);
       expect(bundle.id, file).toBe(file.slice(0, -5));
       expect(bundle.groups.length, file).toBeGreaterThan(0);
 
@@ -449,10 +452,12 @@ describe('Upstream compiled bundles structural audit (all 128 bundles)', () => {
         expect(group.flavorSlots[flavor]?.length, `${file}: flavorSlots[${flavor}]`).toBe(
           group.flavorSlotCount,
         );
-        const accentMap = group.accentSlots[flavor];
-        expect(accentMap, `${file}: accentSlots[${flavor}]`).toBeDefined();
-        for (const accent of ACCENT_IDS) {
-          expect(Array.isArray(accentMap?.[accent]), `${file}: ${flavor}/${accent}`).toBe(true);
+        if (group.accentSlots) {
+          const accentMap = group.accentSlots[flavor];
+          expect(accentMap, `${file}: accentSlots[${flavor}]`).toBeDefined();
+          for (const accent of ACCENT_IDS) {
+            expect(Array.isArray(accentMap?.[accent]), `${file}: ${flavor}/${accent}`).toBe(true);
+          }
         }
       }
 
@@ -493,12 +498,12 @@ describe('Upstream compiled bundles structural audit (all 128 bundles)', () => {
       'www.youtube.com',
     );
 
-    expect(mochaCss.length).toBeGreaterThan(150_000);
-    expect(latteCss.length).toBeGreaterThan(150_000);
+    expect(mochaCss.length).toBeGreaterThan(120_000);
+    expect(latteCss.length).toBeGreaterThan(120_000);
 
-    // 2026 YouTube color-version="v2_0" baseline & decoded --t[16-hex] tokens (both :root[dark] & :root:not([dark]))
-    expect(mochaCss).toContain(':root[dark]');
-    expect(mochaCss).toContain(':root:not([dark])');
+    // 2026 YouTube color-version="v2_0" baseline & decoded --t[16-hex] tokens (folded or paired :root[dark] / :root:not([dark]))
+    expect(mochaCss).toMatch(/:root(?:\[dark\]|:is\(\[dark\],:not\(\[dark\]\)\))/);
+    expect(mochaCss).toContain(':not([dark])');
     expect(mochaCss).toContain('[color-version]');
     expect(mochaCss).toContain('--yt-sys-color-baseline--base-background:#1e1e2e !important');
     expect(mochaCss).toContain('--yt-sys-color-baseline--text-primary:#cdd6f4 !important');
@@ -612,6 +617,53 @@ describe('Upstream compiled bundles structural audit (all 128 bundles)', () => {
     expect(deepened).toBe(
       'a{color:#cba6f7;background:#000000;border:#09090f80;box-shadow:0 0 0 rgb(5, 5, 8)}',
     );
+  });
+
+  it('verifies lazy compiled discord.json and gitlab.json Schema v2 bundles across all 4 flavors + OLED', () => {
+    for (const [id, url, host] of [
+      ['discord', 'https://discord.com/channels/@me', 'discord.com'],
+      ['gitlab', 'https://gitlab.com/catppuccin/userstyle', 'gitlab.com'],
+    ] as const) {
+      const bundle = readBundle(id);
+      expect(bundle.version).toBe(2);
+      expect(bundle.groups).toHaveLength(1);
+
+      for (const flavor of FLAVOR_IDS) {
+        const css = instantiateStyleBundle(bundle, flavor, 'mauve', url, host, false);
+        expect(css.length, `${id} ${flavor}`).toBeGreaterThan(2_000);
+        expect(css, `${id} ${flavor} self-contained palette tokens`).toContain('--ctp-base');
+        expect(css, `${id} ${flavor} active base hex`).toContain(PALETTES[flavor].colors.base.hex);
+      }
+
+      const mochaStd = instantiateStyleBundle(bundle, 'mocha', 'mauve', url, host, false);
+      const mochaOled = instantiateStyleBundle(bundle, 'mocha', 'mauve', url, host, true);
+      expect(mochaOled).not.toBe(mochaStd);
+      expect(mochaOled).toContain(getFlavorPalette('mocha', true).colors.base.hex);
+    }
+  });
+
+  it('verifies Round 3 shared string/rule-body pool (`s<idx>`) expansion & slot-level OLED equivalence across pooled bundles', () => {
+    for (const [id, url, host] of [
+      ['wikipedia', 'https://en.wikipedia.org/wiki/Catppuccin', 'en.wikipedia.org'],
+      ['stack-overflow', 'https://stackoverflow.com/questions/1', 'stackoverflow.com'],
+      ['google-photos', 'https://photos.google.com/', 'photos.google.com'],
+      ['github', 'https://github.com/catppuccin/userstyles', 'github.com'],
+      ['youtube', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'www.youtube.com'],
+    ] as const) {
+      const bundle = readBundle(id);
+      expect(bundle.shared?.length ?? 0, `${id} should use shared pool`).toBeGreaterThan(0);
+
+      for (const flavor of ['frappe', 'macchiato', 'mocha'] as const) {
+        const stdCss = instantiateStyleBundle(bundle, flavor, 'mauve', url, host, false);
+        const fastOledCss = instantiateStyleBundle(bundle, flavor, 'mauve', url, host, true);
+        const fullRegexOledCss = applyOledDeepening(stdCss, flavor);
+
+        expect(stdCss, `${id} (${flavor}) no unexpanded \`s<idx>\` tokens`).not.toMatch(/`s\d+`/);
+        expect(fastOledCss, `${id} (${flavor}) fast slot OLED === full applyOledDeepening()`).toBe(
+          fullRegexOledCss,
+        );
+      }
+    }
   });
 });
 

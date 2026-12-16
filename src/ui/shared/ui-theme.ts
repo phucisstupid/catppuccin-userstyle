@@ -73,8 +73,13 @@ export function resolveUiFlavor(
   return settings.flavor;
 }
 
+let lastAppliedThemeKey = '';
+let lastAppliedThemeState: UiThemeState | null = null;
+
 /**
  * Apply a specific Catppuccin flavor & accent immediately to `document.documentElement`.
+ * Memoizes the last applied `(flavor, accent, oledCrust)` tuple so repeated renders
+ * skip redundant CSS custom property writes.
  */
 export function applyUiTheme(options: {
   readonly flavor: FlavorId;
@@ -82,9 +87,21 @@ export function applyUiTheme(options: {
   readonly oledCrust?: boolean;
 }): UiThemeState {
   const oledCrust = Boolean(options.oledCrust);
+  const root = document.documentElement;
+  const effectiveOled = oledCrust && options.flavor !== 'latte';
+  const key = `${options.flavor}|${options.accent}|${effectiveOled ? 1 : 0}`;
+  if (
+    key === lastAppliedThemeKey &&
+    lastAppliedThemeState &&
+    root.dataset.ctpFlavor === options.flavor &&
+    root.dataset.ctpAccent === options.accent &&
+    root.dataset.ctpOled === (effectiveOled ? 'true' : 'false')
+  ) {
+    return lastAppliedThemeState;
+  }
+
   const palette = getFlavorPalette(options.flavor, oledCrust);
   const vars = getPaletteCssVariables(options.flavor, options.accent, oledCrust);
-  const root = document.documentElement;
 
   for (const [prop, value] of Object.entries(vars)) {
     root.style.setProperty(prop, value);
@@ -110,14 +127,17 @@ export function applyUiTheme(options: {
   root.dataset.ctpFlavor = options.flavor;
   root.dataset.ctpAccent = options.accent;
   root.dataset.ctpDark = isDark ? 'true' : 'false';
-  root.dataset.ctpOled = oledCrust && isDark ? 'true' : 'false';
+  root.dataset.ctpOled = effectiveOled ? 'true' : 'false';
 
-  return {
+  const state: UiThemeState = {
     flavor: options.flavor,
     accent: options.accent,
-    oledCrust: oledCrust && isDark,
+    oledCrust: effectiveOled,
     palette,
   };
+  lastAppliedThemeKey = key;
+  lastAppliedThemeState = state;
+  return state;
 }
 
 /**
@@ -241,43 +261,4 @@ export function applyStandaloneQueryOverrides(
   };
 
   return { settings: next, query };
-}
-
-/**
- * Format byte count cleanly for compact telemetry readouts (e.g. `9.2 KB`).
- */
-export function formatTelemetryKb(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return '0.0 KB';
-  }
-  const kb = bytes / 1024;
-  return `${Math.max(0.1, kb).toFixed(1)} KB`;
-}
-
-/**
- * Format millisecond timing cleanly for telemetry readouts (e.g. `1.4 ms`).
- */
-export function formatTelemetryMs(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) {
-    return '0.0 ms';
-  }
-  return `${ms.toFixed(1)} ms`;
-}
-
-/**
- * Build an accessible miniature Catppuccin palette dot strip (base, surface1, text, accent)
- * for a given flavor so flavor pills preview their real colors.
- */
-export function getFlavorPreviewColors(
-  flavor: FlavorId,
-  accent: AccentId,
-  oledCrust = false,
-): readonly [string, string, string, string] {
-  const palette = getFlavorPalette(flavor, oledCrust);
-  return [
-    palette.colors.base.hex,
-    palette.colors.surface1.hex,
-    palette.colors.text.hex,
-    palette.colors[accent].hex,
-  ];
 }

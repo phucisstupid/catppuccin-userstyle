@@ -3,7 +3,9 @@ import { ADAPTER_METADATA, PRIMARY_SITE_COUNT } from '../src/adapters/metadata';
 import {
   clearFallbackCssCache,
   clearStyleBundleCache,
+  clearTabTitleCache,
   computeTabBadge,
+  enrichPageDiagnostics,
   ensureSettingsInitialized,
   handleRuntimeMessage,
   registerBackgroundAdapters,
@@ -343,6 +345,7 @@ describe('background runtime message routing', () => {
     resetSettingsCache();
     clearFallbackCssCache();
     clearStyleBundleCache();
+    clearTabTitleCache();
     setStyleBundleLoader(null);
     registerBackgroundAdapters(ADAPTER_METADATA);
     env = installMockChromeEnv([
@@ -357,12 +360,13 @@ describe('background runtime message routing', () => {
     resetSettingsCache();
     clearFallbackCssCache();
     clearStyleBundleCache();
+    clearTabTitleCache();
     setStyleBundleLoader(null);
     registerBackgroundAdapters(ADAPTER_METADATA);
     env.cleanup();
   });
 
-  it('handles GET_SETTINGS and UPDATE_SETTINGS with broadcast to themeable tabs', async () => {
+  it('handles GET_SETTINGS and UPDATE_SETTINGS without redundant REAPPLY_THEME IPC or setBadgeText calls', async () => {
     const getRes = await handleRuntimeMessage({ type: 'GET_SETTINGS' }, {});
     expect(getRes.ok).toBe(true);
     if (getRes.ok && 'settings' in getRes) {
@@ -379,14 +383,25 @@ describe('background runtime message routing', () => {
       expect(updRes.settings.accent).toBe('teal');
     }
 
-    // Should notify all 3 themeable tabs (ids 1, 2, 3) and skip chrome:// (id 4)
-    const notifiedTabIds = env.tabMessages.map((m) => m.tabId).sort((a, b) => a - b);
-    expect(notifiedTabIds).toEqual([1, 2, 3]);
-    expect(env.badgeCalls.text.length).toBeGreaterThanOrEqual(4);
-    expect(env.badgeCalls.text.every((c) => c.text === '')).toBe(true);
+    // Tabs receive new settings directly via chrome.storage.onChanged — ZERO duplicate REAPPLY_THEME IPC
+    expect(env.tabMessages).toHaveLength(0);
+    // Badge text is cleared globally on install/startup — ZERO per-tab setBadgeText IPC
+    expect(env.badgeCalls.text).toHaveLength(0);
+    // Titles updated once per tab (ids 1..4)
+    expect(env.badgeCalls.title.map((c) => c.tabId).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([
+      1, 2, 3, 4,
+    ]);
+
+    // Repeating an identical update must deduplicate unchanged tab titles (0 additional setTitle calls)
+    const titlesBefore = env.badgeCalls.title.length;
+    await handleRuntimeMessage(
+      { type: 'UPDATE_SETTINGS', patch: { flavor: 'frappe', accent: 'teal' } },
+      {},
+    );
+    expect(env.badgeCalls.title.length).toBe(titlesBefore);
   });
 
-  it('handles TOGGLE_SITE by hostname and active tab, broadcasting only to matching domain & subdomains', async () => {
+  it('handles TOGGLE_SITE by hostname and active tab, updating titles only for matching domain & subdomains', async () => {
     const res = await handleRuntimeMessage(
       { type: 'TOGGLE_SITE', hostname: 'github.com' },
       {},
@@ -397,13 +412,37 @@ describe('background runtime message routing', () => {
       expect(res.enabled).toBe(false);
     }
 
-    // Only github.com (tab 1) and gist.github.com (tab 2) receive REAPPLY_THEME, not example.com (tab 3)
-    const notifiedTabIds = env.tabMessages.map((m) => m.tabId).sort((a, b) => a - b);
-    expect(notifiedTabIds).toEqual([1, 2]);
+    // Tabs react via chrome.storage.onChanged (no duplicate REAPPLY_THEME IPC)
+    expect(env.tabMessages).toHaveLength(0);
+    // Only github.com (tab 1) and gist.github.com (tab 2) have tooltip titles updated, not example.com (tab 3)
+    const updatedTitleTabIds = env.badgeCalls.title
+      .map((c) => c.tabId)
+      .sort((a, b) => (a ?? 0) - (b ?? 0));
+    expect(updatedTitleTabIds).toEqual([1, 2]);
 
     // Toggling non-themeable tab returns an error cleanly
     const errRes = await handleRuntimeMessage({ type: 'TOGGLE_SITE', tabId: 4 }, {});
     expect(errRes.ok).toBe(false);
+  });
+
+  it('enriches PageDiagnostics with adapter metadata (adapterName, adapterUpstreamRef, adapterCaveat, matchedStyleNames)', () => {
+    const raw: PageDiagnostics = {
+      hostname: 'www.youtube.com',
+      enabled: true,
+      activeEngine: 'curated',
+      adapterId: 'youtube',
+      adapterName: null,
+      matchedStyleIds: ['youtube'],
+      flavor: 'mocha',
+      accent: 'mauve',
+      injectionMs: 1.5,
+      styleBytes: 120_000,
+      adaptiveNodesStyled: 0,
+    };
+    const enriched = enrichPageDiagnostics(raw);
+    expect(enriched?.adapterName).toBe('YouTube');
+    expect(enriched?.adapterUpstreamRef).toBe('PR #2341 + 2026 v2_0 Fix');
+    expect(enriched?.matchedStyleNames).toEqual(['YouTube']);
   });
 
   it('handles EXPORT_SETTINGS and IMPORT_SETTINGS (both valid and invalid JSON)', async () => {
@@ -560,6 +599,26 @@ describe('background runtime message routing', () => {
       expect(secondRes.css).toBe(
         '.twitch{background:#eff1f5;color:#1e66f5}\n.seventv-twitch{background:#e6e9ef;color:#1e66f5}',
       );
+    }
+    expect(loader).toHaveBeenCalledTimes(2);
+
+    // 2.5. Cross-URL Rendered-CSS LRU cache hit on identical section match (e.g. different path on same domain)
+    const cachedSameRes = await handleRuntimeMessage(
+      {
+        type: 'GET_STYLE_CSS',
+        styleIds: ['twitch', 'seventv-twitch'],
+        url: 'https://www.twitch.tv/another-channel',
+        flavor: 'latte',
+        accent: 'blue',
+      },
+      {},
+    );
+    expect(cachedSameRes.ok).toBe(true);
+    if (cachedSameRes.ok && 'css' in cachedSameRes) {
+      expect(cachedSameRes.css).toBe(
+        '.twitch{background:#eff1f5;color:#1e66f5}\n.seventv-twitch{background:#e6e9ef;color:#1e66f5}',
+      );
+      expect(cachedSameRes.renderMs).toBeLessThanOrEqual(1);
     }
     expect(loader).toHaveBeenCalledTimes(2);
 

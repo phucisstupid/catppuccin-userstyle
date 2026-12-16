@@ -1,17 +1,22 @@
 /**
- * Offline Catppuccin Web File Explorer Icons Compiler.
+ * Offline Catppuccin Web File Explorer Icons Compiler (Schema v2).
  *
  * Reads vendored CSS-variable SVGs (656 official `catppuccin/vscode-icons` v1.26.0
  * icons) and default associations (2,372 mappings) from
- * `vendor/catppuccin-file-explorer-icons/`, safely minifies SVG whitespace while
- * preserving all path geometry and `var(--vscode-ctp-<color>)` tokens, verifies
- * 100% asset/association/token integrity, and emits the compact single lazy pack:
- *
- *   generated/icons/file-explorer-icons.json
+ * `vendor/catppuccin-file-explorer-icons/`, safely encodes them into compact
+ * lossless Schema v2 (`generated/icons/file-explorer-icons.json`):
+ *   - Strips standard `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">...</svg>`
+ *     wrapper (recording custom `viewBoxes` only for non-`0 0 16 16` icons)
+ *   - Hoists common `<g fill="none" stroke-linecap="round" stroke-linejoin="round">...</g>`
+ *     wrapper into a single leading `!` marker
+ *   - Replaces verbose `var(--vscode-ctp-<color>)` with 2-char `~0`..`~f` tokens
+ *     indexed by `FILE_ICON_COLOR_TABLE` (16 Catppuccin palette colors)
+ *   - Inverts association maps (`icon -> key | key[]`) for compact JSON & fast
+ *     lazy expansion via `expandFileIconsAssociations()`
  *
  * Usage:
  *   npx tsx scripts/compile-file-icons.ts           # Compile pack
- *   npx tsx scripts/compile-file-icons.ts --verify  # Compile + strict audit
+ *   npx tsx scripts/compile-file-icons.ts --verify  # Compile + strict 656x4 round-trip audit
  *   npx tsx scripts/compile-file-icons.ts --verify-only
  */
 
@@ -19,6 +24,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+
+import {
+  expandFileIconsAssociations,
+  FILE_ICON_COLOR_TABLE,
+  renderFileIconSvg,
+  renderPackFileIconSvg,
+  resolveFileIconName,
+  svgToDataUri,
+} from '../src/shared/file-icons';
+import { FLAVOR_IDS } from '../src/shared/palette';
+import type {
+  FileIconsAssociationsDirect,
+  FileIconsAssociationsInverted,
+  FileIconsPack,
+  InvertedAssociationMap,
+} from '../src/shared/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,20 +56,6 @@ const VENDOR_METADATA_PATH = path.join(VENDOR_DIR, 'metadata.json');
 const OUTPUT_DIR = path.join(ROOT_DIR, 'generated', 'icons');
 const OUTPUT_PACK_PATH = path.join(OUTPUT_DIR, 'file-explorer-icons.json');
 
-export interface FileIconsAssociations {
-  readonly fileNames: Readonly<Record<string, string>>;
-  readonly fileExtensions: Readonly<Record<string, string>>;
-  readonly folderNames: Readonly<Record<string, string>>;
-  readonly languageIds: Readonly<Record<string, string>>;
-}
-
-export interface FileIconsPack {
-  readonly version: 1;
-  readonly iconCount: number;
-  readonly icons: Readonly<Record<string, string>>;
-  readonly associations: FileIconsAssociations;
-}
-
 interface VendorMetadata {
   readonly schemaVersion: number;
   readonly counts: {
@@ -62,34 +69,9 @@ interface VendorMetadata {
   };
 }
 
-const VALID_CATPPUCCIN_COLORS: ReadonlySet<string> = new Set([
-  'rosewater',
-  'flamingo',
-  'pink',
-  'mauve',
-  'red',
-  'maroon',
-  'peach',
-  'yellow',
-  'green',
-  'teal',
-  'sky',
-  'sapphire',
-  'blue',
-  'lavender',
-  'text',
-  'subtext1',
-  'subtext0',
-  'overlay2',
-  'overlay1',
-  'overlay0',
-  'surface2',
-  'surface1',
-  'surface0',
-  'base',
-  'mantle',
-  'crust',
-]);
+const COLOR_TO_HEX_INDEX: ReadonlyMap<string, string> = new Map(
+  FILE_ICON_COLOR_TABLE.map((colorId, idx) => [colorId, idx.toString(16)]),
+);
 
 const REQUIRED_CORE_ICONS = [
   '_file',
@@ -119,6 +101,13 @@ const ALLOWED_NON_RENDERED_HEXES: Readonly<
   wally: new Set(['#3700ff', '#df8e1d', '#fff']),
 };
 
+const SVG_OPEN_REGEX =
+  /^<svg\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"(?:\s+width="[^"]+")?(?:\s+height="[^"]+")?\s+viewBox="([^"]+)">/;
+const SVG_CLOSE = '</svg>';
+const HOISTED_GROUP_OPEN =
+  '<g fill="none" stroke-linecap="round" stroke-linejoin="round">';
+const HOISTED_GROUP_CLOSE = '</g>';
+
 /**
  * Safely minify an SVG string without altering paths, viewBox, attributes,
  * or `var(--vscode-ctp-<color>)` CSS custom properties.
@@ -132,6 +121,83 @@ export function minifySvg(raw: string): string {
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+\/>/g, '/>')
     .trim();
+}
+
+function encodeSvgV2(
+  iconName: string,
+  minifiedSvg: string,
+): { readonly encoded: string; readonly customViewBox?: string } {
+  if (!minifiedSvg.startsWith('<svg') || !minifiedSvg.endsWith(SVG_CLOSE)) {
+    throw new Error(
+      `[compile-file-icons] Malformed SVG after minification for "${iconName}"`,
+    );
+  }
+  if (minifiedSvg.includes('~')) {
+    throw new Error(
+      `[compile-file-icons] Unexpected "~" character in vendored SVG "${iconName}"`,
+    );
+  }
+
+  // Validate all CSS var() references and compact to ~0..~f tokens
+  const tokenized = minifiedSvg.replace(/var\(([^)]+)\)/g, (_m, expr: string) => {
+    const tokenMatch = /^--vscode-ctp-([a-z0-9]+)$/.exec(expr.trim());
+    if (!tokenMatch) {
+      throw new Error(
+        `[compile-file-icons] Unexpected CSS var "${expr}" in "${iconName}" (expected --vscode-ctp-<color>)`,
+      );
+    }
+    const colorName = tokenMatch[1]!;
+    const hexDigit = COLOR_TO_HEX_INDEX.get(colorName);
+    if (hexDigit === undefined) {
+      throw new Error(
+        `[compile-file-icons] Color "${colorName}" in "${iconName}" is not in FILE_ICON_COLOR_TABLE`,
+      );
+    }
+    return `~${hexDigit}`;
+  });
+
+  // Validate no unexpected hardcoded hex colors outside non-rendered masks/clipPaths
+  const allowedHexes = ALLOWED_NON_RENDERED_HEXES[iconName];
+  for (const hexMatch of tokenized.matchAll(
+    /(?:fill|stroke)="(#[0-9a-fA-F]{3,8})"/g,
+  )) {
+    const hex = (hexMatch[1] ?? '').toLowerCase();
+    if (!allowedHexes || !allowedHexes.has(hex)) {
+      throw new Error(
+        `[compile-file-icons] Unexpected hardcoded hex "${hex}" in "${iconName}"`,
+      );
+    }
+  }
+
+  // Strip outer <svg xmlns="..." ... viewBox="...">...</svg> wrapper
+  const openMatch = SVG_OPEN_REGEX.exec(tokenized);
+  if (!openMatch) {
+    // Unusual SVG root attributes: keep full <svg> safely
+    return { encoded: tokenized };
+  }
+
+  const viewBox = openMatch[1]!;
+  let inner = tokenized.slice(openMatch[0].length, -SVG_CLOSE.length);
+
+  // Hoist common `<g fill="none" stroke-linecap="round" stroke-linejoin="round">...</g>`
+  if (
+    !inner.startsWith('!') &&
+    inner.startsWith(HOISTED_GROUP_OPEN) &&
+    inner.endsWith(HOISTED_GROUP_CLOSE)
+  ) {
+    const insideGroup = inner.slice(
+      HOISTED_GROUP_OPEN.length,
+      -HOISTED_GROUP_CLOSE.length,
+    );
+    if (!insideGroup.includes('<g') && !insideGroup.includes('</g>')) {
+      inner = `!${insideGroup}`;
+    }
+  }
+
+  if (viewBox !== '0 0 16 16') {
+    return { encoded: inner, customViewBox: viewBox };
+  }
+  return { encoded: inner };
 }
 
 function normalizeAssociationMap(
@@ -154,6 +220,26 @@ function normalizeAssociationMap(
   return out;
 }
 
+function invertAssociationMap(
+  direct: Readonly<Record<string, string>>,
+): InvertedAssociationMap {
+  const grouped = new Map<string, string[]>();
+  for (const [key, iconId] of Object.entries(direct)) {
+    const list = grouped.get(iconId);
+    if (list) list.push(key);
+    else grouped.set(iconId, [key]);
+  }
+  const out: Record<string, string | readonly string[]> = {};
+  const sortedIcons = [...grouped.keys()].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  for (const iconId of sortedIcons) {
+    const keys = grouped.get(iconId)!;
+    out[iconId] = keys.length === 1 ? keys[0]! : keys;
+  }
+  return out;
+}
+
 function loadVendorMetadata(): VendorMetadata {
   if (!fs.existsSync(VENDOR_METADATA_PATH)) {
     throw new Error(
@@ -165,7 +251,7 @@ function loadVendorMetadata(): VendorMetadata {
   ) as VendorMetadata;
 }
 
-function loadVendorAssociations(): FileIconsAssociations {
+function loadVendorAssociationsDirect(): FileIconsAssociationsDirect {
   if (!fs.existsSync(VENDOR_ASSOCIATIONS_PATH)) {
     throw new Error(
       `[compile-file-icons] Missing vendor associations: ${VENDOR_ASSOCIATIONS_PATH}`,
@@ -205,24 +291,32 @@ export function buildFileIconsPack(): FileIconsPack {
   }
 
   const icons: Record<string, string> = {};
+  const viewBoxes: Record<string, string> = {};
+
   for (const file of svgFiles) {
     const iconName = file.slice(0, -'.svg'.length);
     const rawSvg = fs.readFileSync(path.join(VENDOR_ICONS_DIR, file), 'utf8');
     const minified = minifySvg(rawSvg);
-    if (!minified.startsWith('<svg') || !minified.endsWith('</svg>')) {
-      throw new Error(
-        `[compile-file-icons] Malformed SVG after minification for "${iconName}"`,
-      );
+    const { encoded, customViewBox } = encodeSvgV2(iconName, minified);
+    icons[iconName] = encoded;
+    if (customViewBox) {
+      viewBoxes[iconName] = customViewBox;
     }
-    icons[iconName] = minified;
   }
 
-  const associations = loadVendorAssociations();
+  const directAssociations = loadVendorAssociationsDirect();
+  const associations: FileIconsAssociationsInverted = {
+    fileNames: invertAssociationMap(directAssociations.fileNames),
+    fileExtensions: invertAssociationMap(directAssociations.fileExtensions),
+    folderNames: invertAssociationMap(directAssociations.folderNames),
+    languageIds: invertAssociationMap(directAssociations.languageIds),
+  };
 
   return {
-    version: 1,
+    version: 2,
     iconCount: svgFiles.length,
     icons,
+    ...(Object.keys(viewBoxes).length > 0 ? { viewBoxes } : {}),
     associations,
   };
 }
@@ -230,6 +324,8 @@ export function buildFileIconsPack(): FileIconsPack {
 export function verifyFileIconsPack(packPath = OUTPUT_PACK_PATH): {
   readonly iconCount: number;
   readonly openFolderCount: number;
+  readonly customViewBoxCount: number;
+  readonly hoistedGroupCount: number;
   readonly associationCount: number;
   readonly paletteTokensUsed: readonly string[];
   readonly rawBytes: number;
@@ -253,9 +349,9 @@ export function verifyFileIconsPack(packPath = OUTPUT_PACK_PATH): {
   const pack = JSON.parse(rawJson) as FileIconsPack;
   const meta = loadVendorMetadata();
 
-  if (pack.version !== 1) {
+  if (pack.version !== 2) {
     throw new Error(
-      `[verify-file-icons] Unexpected pack version: ${String(pack.version)}`,
+      `[verify-file-icons] Expected Schema v2 pack, got version=${String(pack.version)}`,
     );
   }
 
@@ -271,21 +367,77 @@ export function verifyFileIconsPack(packPath = OUTPUT_PACK_PATH): {
     );
   }
 
-  // Verify every vendored SVG exists in compiled pack
+  // Verify every vendored SVG exists and round-trips 100.000% identically across all 4 flavors + monochrome!
   const vendoredSvgs = fs
     .readdirSync(VENDOR_ICONS_DIR)
     .filter((f) => f.endsWith('.svg'))
-    .map((f) => f.slice(0, -'.svg'.length));
+    .sort();
 
-  for (const expectedName of vendoredSvgs) {
-    if (!(expectedName in pack.icons)) {
+  const paletteTokensUsed = new Set<string>();
+  let openFolderCount = 0;
+  let hoistedGroupCount = 0;
+
+  for (const file of vendoredSvgs) {
+    const iconName = file.slice(0, -'.svg'.length);
+    const encoded = pack.icons[iconName];
+    if (typeof encoded !== 'string' || encoded.length === 0) {
       throw new Error(
-        `[verify-file-icons] Vendored SVG "${expectedName}" missing from compiled pack`,
+        `[verify-file-icons] Vendored SVG "${iconName}" missing from compiled pack`,
+      );
+    }
+    if (iconName.endsWith('_open')) openFolderCount++;
+    if (encoded.startsWith('!')) hoistedGroupCount++;
+
+    for (const m of encoded.matchAll(/~([0-9a-f])/g)) {
+      const idx = parseInt(m[1]!, 16);
+      const colorName = FILE_ICON_COLOR_TABLE[idx];
+      if (!colorName) {
+        throw new Error(
+          `[verify-file-icons] Out-of-range v2 token "~${m[1]}" in "${iconName}"`,
+        );
+      }
+      paletteTokensUsed.add(colorName);
+    }
+
+    // Exact round-trip check against raw vendored SVG rendered via v1 path
+    const rawMinified = minifySvg(
+      fs.readFileSync(path.join(VENDOR_ICONS_DIR, file), 'utf8'),
+    );
+    const normalizedExpectedTemplate = rawMinified.replace(
+      SVG_OPEN_REGEX,
+      (_m, vb: string) =>
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}">`,
+    );
+
+    for (const flavor of FLAVOR_IDS) {
+      for (const mono of [false, true]) {
+        const expected = renderFileIconSvg(
+          normalizedExpectedTemplate,
+          flavor,
+          mono,
+        );
+        const actual = renderPackFileIconSvg(pack, iconName, flavor, mono);
+        if (actual !== expected) {
+          throw new Error(
+            `[verify-file-icons] Round-trip mismatch for "${iconName}" (${flavor}, mono=${mono}):\n  expected: ${expected.slice(0, 140)}\n  actual:   ${actual.slice(0, 140)}`,
+          );
+        }
+        if (actual.includes('var(--vscode-ctp-') || /~[0-9a-f]/.test(actual)) {
+          throw new Error(
+            `[verify-file-icons] Unresolved token leaked in rendered "${iconName}" (${flavor})`,
+          );
+        }
+      }
+    }
+
+    const uri = svgToDataUri(renderPackFileIconSvg(pack, iconName, 'mocha'));
+    if (!uri.startsWith('data:image/svg+xml,%3Csvg')) {
+      throw new Error(
+        `[verify-file-icons] Invalid data URI generated for "${iconName}"`,
       );
     }
   }
 
-  // Verify required core/special icons
   for (const coreIcon of REQUIRED_CORE_ICONS) {
     if (!(coreIcon in pack.icons)) {
       throw new Error(
@@ -294,77 +446,47 @@ export function verifyFileIconsPack(packPath = OUTPUT_PACK_PATH): {
     }
   }
 
-  // Verify SVG structure, CSS variable palette tokens, and literal hex allowlist
-  const paletteTokensUsed = new Set<string>();
-  let openFolderCount = 0;
+  // Verify v2 inverted associations expand 100% identically to vendor associations.json
+  const expectedDirect = loadVendorAssociationsDirect();
+  const expanded = expandFileIconsAssociations(pack);
 
-  for (const [iconName, svg] of iconEntries) {
-    if (iconName.endsWith('_open')) {
-      openFolderCount++;
-    }
-    if (!svg.startsWith('<svg') || !svg.endsWith('</svg>')) {
-      throw new Error(
-        `[verify-file-icons] Invalid SVG markup in "${iconName}"`,
-      );
-    }
-
-    // Confirm all CSS variable references use valid Catppuccin palette colors
-    for (const match of svg.matchAll(/var\(([^)]+)\)/g)) {
-      const varExpr = match[1] ?? '';
-      const tokenMatch = /^--vscode-ctp-([a-z0-9]+)$/.exec(varExpr);
-      if (!tokenMatch) {
-        throw new Error(
-          `[verify-file-icons] Unexpected CSS var "${varExpr}" in "${iconName}" (expected --vscode-ctp-<color>)`,
-        );
-      }
-      const colorName = tokenMatch[1] ?? '';
-      if (!VALID_CATPPUCCIN_COLORS.has(colorName)) {
-        throw new Error(
-          `[verify-file-icons] Unknown Catppuccin color "${colorName}" in "${iconName}"`,
-        );
-      }
-      paletteTokensUsed.add(colorName);
-    }
-
-    // Confirm no unexpected hardcoded hex colors outside non-rendered masks/clipPaths
-    const allowedHexes = ALLOWED_NON_RENDERED_HEXES[iconName];
-    for (const hexMatch of svg.matchAll(
-      /(?:fill|stroke)="(#[0-9a-fA-F]{3,8})"/g,
-    )) {
-      const hex = (hexMatch[1] ?? '').toLowerCase();
-      if (!allowedHexes || !allowedHexes.has(hex)) {
-        throw new Error(
-          `[verify-file-icons] Unexpected hardcoded hex "${hex}" in "${iconName}"`,
-        );
-      }
-    }
-  }
-
-  // Verify all 4 association maps: lowercase keys + valid targets + open folder variants
   const groups = [
-    ['fileNames', pack.associations.fileNames],
-    ['fileExtensions', pack.associations.fileExtensions],
-    ['folderNames', pack.associations.folderNames],
-    ['languageIds', pack.associations.languageIds],
+    ['fileNames', expanded.fileNames, expectedDirect.fileNames],
+    ['fileExtensions', expanded.fileExtensions, expectedDirect.fileExtensions],
+    ['folderNames', expanded.folderNames, expectedDirect.folderNames],
+    ['languageIds', expanded.languageIds, expectedDirect.languageIds],
   ] as const;
 
   let associationCount = 0;
-  for (const [groupName, record] of groups) {
-    for (const [key, iconTarget] of Object.entries(record)) {
+  for (const [groupName, actualMap, expectedMap] of groups) {
+    const actualKeys = Object.keys(actualMap);
+    const expectedKeys = Object.keys(expectedMap);
+    if (actualKeys.length !== expectedKeys.length) {
+      throw new Error(
+        `[verify-file-icons] Expanded ${groupName} count mismatch: ${actualKeys.length} vs ${expectedKeys.length}`,
+      );
+    }
+    for (const key of expectedKeys) {
       associationCount++;
       if (key !== key.toLowerCase()) {
         throw new Error(
-          `[verify-file-icons] Non-lowercase association key "${key}" in ${groupName}`,
+          `[verify-file-icons] Non-lowercase key "${key}" in ${groupName}`,
         );
       }
-      if (!(iconTarget in pack.icons)) {
+      const target = actualMap[key];
+      if (target !== expectedMap[key]) {
         throw new Error(
-          `[verify-file-icons] Broken association ${groupName}["${key}"] -> "${iconTarget}" (icon not found)`,
+          `[verify-file-icons] Association mismatch in ${groupName}["${key}"]: "${target}" vs "${expectedMap[key]}"`,
         );
       }
-      if (groupName === 'folderNames' && !(`${iconTarget}_open` in pack.icons)) {
+      if (!target || !(target in pack.icons)) {
         throw new Error(
-          `[verify-file-icons] Folder association folderNames["${key}"] -> "${iconTarget}" missing open variant "${iconTarget}_open"`,
+          `[verify-file-icons] Broken association ${groupName}["${key}"] -> "${target}"`,
+        );
+      }
+      if (groupName === 'folderNames' && !(`${target}_open` in pack.icons)) {
+        throw new Error(
+          `[verify-file-icons] Folder "${target}" missing open variant "${target}_open"`,
         );
       }
     }
@@ -372,8 +494,29 @@ export function verifyFileIconsPack(packPath = OUTPUT_PACK_PATH): {
 
   if (associationCount !== meta.counts.totalAssociations) {
     throw new Error(
-      `[verify-file-icons] Expected ${meta.counts.totalAssociations} associations from metadata.json, found ${associationCount}`,
+      `[verify-file-icons] Expected ${meta.counts.totalAssociations} associations, got ${associationCount}`,
     );
+  }
+
+  // Sanity-check resolver against expanded v2 pack
+  const resolverChecks: ReadonlyArray<[string, 'file' | 'folder' | 'submodule' | 'symlink', boolean, string]> = [
+    ['index.ts', 'file', false, 'typescript'],
+    ['Cargo.toml', 'file', false, 'cargo'],
+    ['src', 'folder', true, 'folder_src_open'],
+    ['.github', 'folder', false, 'folder_github'],
+    ['submod', 'submodule', false, 'folder_git'],
+    ['link.sh', 'symlink', false, 'symlink'],
+  ];
+  for (const [name, kind, isOpen, expectedIcon] of resolverChecks) {
+    const resolved = resolveFileIconName(pack, name, kind, {
+      isOpen,
+      specificFolders: true,
+    });
+    if (resolved !== expectedIcon) {
+      throw new Error(
+        `[verify-file-icons] resolveFileIconName("${name}", "${kind}", open=${isOpen}) = "${resolved}" (expected "${expectedIcon}")`,
+      );
+    }
   }
 
   const rawBuffer = Buffer.from(rawJson, 'utf8');
@@ -383,6 +526,8 @@ export function verifyFileIconsPack(packPath = OUTPUT_PACK_PATH): {
   return {
     iconCount: pack.iconCount,
     openFolderCount,
+    customViewBoxCount: Object.keys(pack.viewBoxes ?? {}).length,
+    hoistedGroupCount,
     associationCount,
     paletteTokensUsed: [...paletteTokensUsed].sort(),
     rawBytes: rawBuffer.byteLength,
@@ -411,8 +556,8 @@ function main(): void {
     const elapsedMs = (performance.now() - t0).toFixed(1);
 
     console.log(
-      `[compile-file-icons] Built ${pack.iconCount} icons + ` +
-        `${Object.keys(pack.associations.fileNames).length + Object.keys(pack.associations.fileExtensions).length + Object.keys(pack.associations.folderNames).length + Object.keys(pack.associations.languageIds).length} associations ` +
+      `[compile-file-icons] Built Schema v2 pack (${pack.iconCount} icons, ` +
+        `${Object.keys(pack.viewBoxes ?? {}).length} custom viewBoxes) ` +
         `-> generated/icons/file-explorer-icons.json in ${elapsedMs}ms`,
     );
     console.log(
@@ -423,13 +568,10 @@ function main(): void {
   if (verify || verifyOnly) {
     const report = verifyFileIconsPack(OUTPUT_PACK_PATH);
     console.log(
-      `[verify-file-icons] PASSED: ${report.iconCount}/${report.iconCount} SVGs ` +
-        `(${report.openFolderCount} open-folder variants), ` +
-        `${report.associationCount} associations (0 broken, 0 non-lowercase), ` +
-        `${report.paletteTokensUsed.length} Catppuccin tokens, ` +
-        `raw=${(report.rawBytes / 1024).toFixed(1)} KiB, ` +
-        `gzip=${(report.gzipBytes / 1024).toFixed(1)} KiB, ` +
-        `zipped=${(report.deflateBytes / 1024).toFixed(1)} KiB`,
+      `[verify-file-icons] PASSED: ${report.iconCount}/${report.iconCount} SVGs x 4 flavors x mono round-trip ` +
+        `(${report.openFolderCount} open-folder, ${report.hoistedGroupCount} hoisted-<g>, ${report.customViewBoxCount} custom-viewBox), ` +
+        `${report.associationCount} associations, ${report.paletteTokensUsed.length} tokens, ` +
+        `raw=${(report.rawBytes / 1024).toFixed(1)} KiB, gzip=${(report.gzipBytes / 1024).toFixed(1)} KiB, zipped=${(report.deflateBytes / 1024).toFixed(1)} KiB`,
     );
   }
 }

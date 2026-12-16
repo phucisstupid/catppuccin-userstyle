@@ -157,12 +157,12 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
     }
   });
 
-  it('verifies ALL built content, popup, options, shared UI artifacts, all 128 styles/*.json bundles, and MV3 CSP', () => {
+  it('verifies ALL built content, popup, options, shared UI artifacts, all 130 styles/*.json bundles, and MV3 CSP', () => {
     const expectedBundles = fs
       .readdirSync(GENERATED_STYLES_DIR)
       .filter((f) => f.endsWith('.json'))
       .sort();
-    expect(expectedBundles).toHaveLength(128);
+    expect(expectedBundles).toHaveLength(130);
 
     for (const [browser, distDir] of [
       ['chrome', CHROME_DIST],
@@ -173,6 +173,10 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       const contentJs = path.join(distDir, m.content_scripts![0]!.js![0]!);
       expect(fs.existsSync(contentJs), `[${browser}] Missing ${contentJs}`).toBe(true);
       expect(fs.statSync(contentJs).size).toBeGreaterThan(100);
+
+      const fileIconsJs = path.join(distDir, 'file-icons.js');
+      expect(fs.existsSync(fileIconsJs), `[${browser}] Missing ${fileIconsJs}`).toBe(true);
+      expect(fs.statSync(fileIconsJs).size).toBeGreaterThan(100);
 
       const popupHtml = path.join(distDir, m.action.default_popup!);
       expect(fs.existsSync(popupHtml), `[${browser}] Missing ${popupHtml}`).toBe(true);
@@ -187,7 +191,7 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       const sharedThemeCss = path.join(distDir, 'ui', 'shared', 'theme.css');
       expect(fs.existsSync(sharedThemeCss), `[${browser}] Missing ${sharedThemeCss}`).toBe(true);
 
-      // All 128 compiled upstream bundles present inside dist/<browser>/styles/
+      // All 130 compiled style bundles (128 upstream + lazy discord & gitlab) present inside dist/<browser>/styles/
       const distStylesDir = path.join(distDir, 'styles');
       expect(fs.existsSync(distStylesDir), `[${browser}] Missing styles/`).toBe(true);
       const distBundles = fs
@@ -198,8 +202,10 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       expect(distBundles).toContain('youtube.json');
       expect(distBundles).toContain('github.json');
       expect(distBundles).toContain('seventv-twitch.json');
+      expect(distBundles).toContain('discord.json');
+      expect(distBundles).toContain('gitlab.json');
 
-      // Compiled 656-icon File Explorer Icons pack present inside dist/<browser>/icons-pack/
+      // Compiled 656-icon File Explorer Icons pack (Schema v2) present inside dist/<browser>/icons-pack/
       const distIconsPack = path.join(distDir, 'icons-pack', 'file-explorer-icons.json');
       expect(fs.existsSync(distIconsPack), `[${browser}] Missing icons-pack/file-explorer-icons.json`).toBe(
         true,
@@ -207,19 +213,38 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       const parsedPack = readJson<{ version: number; iconCount: number; icons: Record<string, string> }>(
         distIconsPack,
       );
-      expect(parsedPack.version, `[${browser}] icons-pack version`).toBe(1);
+      expect([1, 2]).toContain(parsedPack.version);
       expect(parsedPack.iconCount, `[${browser}] icons-pack iconCount`).toBe(656);
       expect(Object.keys(parsedPack.icons), `[${browser}] icons-pack icons length`).toHaveLength(
         656,
       );
 
-      // Zero SVG icon bloat inside content.js (656 icons stay lazily loaded via GET_FILE_ICONS_PACK)
+      // Zero SVG icon bloat, zero catalog descriptions, and zero inline site CSS inside content.js & popup.js
       const contentJsText = fs.readFileSync(contentJs, 'utf8');
       expect(contentJsText, `[${browser}] content.js must not inline vscode-icons SVGs`).not.toContain(
         '--vscode-ctp-blue',
       );
       expect(contentJsText, `[${browser}] content.js must not inline vscode-icons SVGs`).not.toContain(
         '--vscode-ctp-mauve',
+      );
+      expect(contentJsText, `[${browser}] content.js must not inline UI catalog descriptions`).not.toContain(
+        'Soothing pastel theme for',
+      );
+      expect(contentJsText, `[${browser}] content.js must not inline GitLab/Discord site CSS`).not.toContain(
+        '--gl-background-color',
+      );
+      expect(
+        contentJsText,
+        `[${browser}] content.js must not inline FileExplorerIconsEngine (split to file-icons.js)`,
+      ).not.toContain('PRIVATE_TreeView-item-content');
+      expect(
+        contentJsText,
+        `[${browser}] content.js must not inline FileExplorerIconsEngine style id`,
+      ).not.toContain('ctp-file-icons-style');
+
+      const popupJsText = fs.readFileSync(path.join(path.dirname(popupHtml), 'popup.js'), 'utf8');
+      expect(popupJsText, `[${browser}] popup.js must not inline UI catalog descriptions`).not.toContain(
+        'Soothing pastel theme for',
       );
 
       // All 38 native MV3 pre-paint CSS assets emitted in dist/<browser>/prepaint/

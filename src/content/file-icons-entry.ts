@@ -1,0 +1,442 @@
+/**
+ * Standalone Dynamic MV3 Content Script Entrypoint (`file-icons.js`) for
+ * Catppuccin Web File Explorer Icons (656 vscode-icons across 7 git platforms +
+ * self-hosted custom domains).
+ *
+ * Registered dynamically by `background.js` via `scripting.registerContentScripts`
+ * (`id: "ctp-file-icons"`, `allFrames: false`, `runAt: "document_end"`) ONLY on
+ * enabled git provider hosts and configured `customDomains` — keeping `content.js`
+ * ~30 KiB leaner across the rest of the web.
+ *
+ * Idempotency & Isolated-World Bridge:
+ * - Exposes a lightweight `FileIconsRuntimeBridge` on `window.__ctpFileIconsRuntime`
+ *   so `content.js` can read diagnostics (`fileIconsCount`, `fileIconsProvider`),
+ *   forward live settings/SPA integrity checks, and route strict-CSP supplementary
+ *   CSS through `StyleInjector` (`window.__ctpFileIconsCspFallback`).
+ * - Re-running this script via `scripting.executeScript` on already-open tabs when
+ *   the user enables File Explorer Icons live simply triggers a fresh sync on the
+ *   existing bridge — never double-mounting observers or `<style>` elements.
+ */
+
+import { isExtensionContext } from '../shared/browser-api';
+import { createDefaultSettings } from '../shared/defaults';
+import { matchFileExplorerProvider } from '../shared/file-icons';
+import {
+  requestInsertCssFallback,
+  requestRemoveCssFallback,
+} from '../shared/messaging';
+import {
+  findMatchingSiteRule,
+  loadSettings,
+  migrateSettings,
+  normalizeHostname,
+  resolveEffectiveConfig,
+  subscribeSettings,
+} from '../shared/storage';
+import type {
+  ExtensionSettings,
+  FileExplorerProviderId,
+} from '../shared/types';
+import {
+  FileExplorerIconsEngine,
+  type FileIconsPackFetcher,
+} from './file-explorer-icons';
+
+export const FILE_ICONS_RUNTIME_KEY = '__ctpFileIconsRuntime';
+export const FILE_ICONS_CSP_FALLBACK_KEY = '__ctpFileIconsCspFallback';
+
+export interface FileIconsRuntimeBridge {
+  getStyledCount(): number;
+  getActiveProvider(): FileExplorerProviderId | 'custom' | null;
+  hasPending(): boolean;
+  flushPending(): Promise<void>;
+  rescanSync(): number;
+  ensureIntact?(): void;
+  syncFromSettings(settings: ExtensionSettings, prefersDark: boolean): void;
+  teardown(): void;
+}
+
+export interface FileIconsRuntimeOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly hostname?: string;
+  readonly loadSettingsFn?: (forceRefresh?: boolean) => Promise<ExtensionSettings>;
+  readonly subscribeSettingsFn?: (
+    listener: (settings: ExtensionSettings) => void,
+  ) => () => void;
+  readonly fetchFileIconsPackFn?: FileIconsPackFetcher;
+  readonly disableObserver?: boolean;
+  readonly disableMediaWatcher?: boolean;
+}
+
+function isTopWindow(win?: Window): boolean {
+  const target = win ?? (typeof window !== 'undefined' ? window : undefined);
+  if (!target) {
+    return true;
+  }
+  try {
+    return target === target.top;
+  } catch {
+    return false;
+  }
+}
+
+function getPrefersDark(win: Window): boolean {
+  try {
+    if (typeof win.matchMedia === 'function') {
+      return win.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+  } catch {
+    // Ignore environments without matchMedia support.
+  }
+  return true;
+}
+
+export function getFileIconsRuntimeBridge(
+  win?: Window,
+): FileIconsRuntimeBridge | null {
+  const target = win ?? (typeof window !== 'undefined' ? window : undefined);
+  if (!target) {
+    return null;
+  }
+  const bridge = (target as unknown as Record<string, unknown>)[
+    FILE_ICONS_RUNTIME_KEY
+  ];
+  return bridge && typeof bridge === 'object'
+    ? (bridge as FileIconsRuntimeBridge)
+    : null;
+}
+
+export class FileIconsRuntimeController implements FileIconsRuntimeBridge {
+  private readonly doc: Document;
+  private readonly win: Window;
+  private readonly explicitHostname: string | undefined;
+  private readonly loadSettingsFn: (
+    forceRefresh?: boolean,
+  ) => Promise<ExtensionSettings>;
+  private readonly subscribeSettingsFn: (
+    listener: (settings: ExtensionSettings) => void,
+  ) => () => void;
+  private readonly disableMediaWatcher: boolean;
+  private readonly engine: FileExplorerIconsEngine;
+
+  private started = false;
+  private destroyed = false;
+  private prefersDark: boolean;
+  private currentSettings: ExtensionSettings | null = null;
+
+  private unsubSettings: (() => void) | null = null;
+  private mediaQuery: MediaQueryList | null = null;
+  private mediaListener: ((event: MediaQueryListEvent) => void) | null = null;
+
+  private lastStandaloneFallbackCss: string | null = null;
+  private standaloneFallbackQueue: Promise<void> = Promise.resolve();
+
+  constructor(options: FileIconsRuntimeOptions = {}) {
+    this.doc = options.doc ?? document;
+    this.win = options.win ?? window;
+    this.explicitHostname = options.hostname
+      ? normalizeHostname(options.hostname)
+      : undefined;
+    this.loadSettingsFn = options.loadSettingsFn ?? loadSettings;
+    this.subscribeSettingsFn = options.subscribeSettingsFn ?? subscribeSettings;
+    this.disableMediaWatcher = Boolean(options.disableMediaWatcher);
+    this.prefersDark = getPrefersDark(this.win);
+
+    this.engine = new FileExplorerIconsEngine({
+      doc: this.doc,
+      win: this.win,
+      fetchPackFn: options.fetchFileIconsPackFn,
+      disableObserver: options.disableObserver,
+      onCspFallbackCss: (css) => {
+        this.handleCspFallbackCss(css);
+      },
+    });
+  }
+
+  public async start(
+    initialSettingsPromise?: Promise<ExtensionSettings>,
+  ): Promise<void> {
+    if (this.destroyed || !isTopWindow(this.win)) {
+      return;
+    }
+
+    if (!this.started) {
+      this.started = true;
+      this.unsubSettings = this.subscribeSettingsFn((nextSettings) => {
+        if (!this.destroyed) {
+          this.syncFromSettings(nextSettings, this.prefersDark);
+        }
+      });
+      if (!this.disableMediaWatcher) {
+        this.attachMediaWatcher();
+      }
+    }
+
+    let settings: ExtensionSettings;
+    try {
+      settings = await (initialSettingsPromise ?? this.loadSettingsFn());
+    } catch {
+      settings = createDefaultSettings();
+    }
+
+    if (this.destroyed) {
+      return;
+    }
+
+    this.syncFromSettings(settings, this.prefersDark);
+    await this.engine.flushPending();
+  }
+
+  public syncFromSettings(
+    rawSettings: ExtensionSettings,
+    prefersDark?: boolean,
+  ): void {
+    if (this.destroyed || !isTopWindow(this.win)) {
+      return;
+    }
+
+    const settings = migrateSettings(rawSettings);
+    this.currentSettings = settings;
+    if (typeof prefersDark === 'boolean') {
+      this.prefersDark = prefersDark;
+    }
+
+    const hostname = this.getCurrentHostname();
+    if (!hostname) {
+      this.engine.sync({
+        provider: null,
+        flavor: settings.flavor,
+        specificFolders: settings.fileExplorerIcons.specificFolders,
+        monochrome: settings.fileExplorerIcons.monochrome,
+      });
+      return;
+    }
+
+    const effectiveConfig = resolveEffectiveConfig(
+      settings,
+      hostname,
+      this.prefersDark,
+    );
+    const matchedSiteRule = findMatchingSiteRule(settings.siteRules, hostname);
+    const siteToggleEnabled = matchedSiteRule
+      ? matchedSiteRule.rule.enabled
+      : true;
+    const provider =
+      settings.globalEnabled && siteToggleEnabled
+        ? matchFileExplorerProvider(hostname, effectiveConfig.fileExplorerIcons)
+        : null;
+
+    this.engine.sync({
+      provider,
+      flavor: effectiveConfig.flavor,
+      specificFolders: effectiveConfig.fileExplorerIcons.specificFolders,
+      monochrome: effectiveConfig.fileExplorerIcons.monochrome,
+    });
+  }
+
+  public getStyledCount(): number {
+    return this.engine.getStyledCount();
+  }
+
+  public getActiveProvider(): FileExplorerProviderId | 'custom' | null {
+    return this.engine.getActiveProvider();
+  }
+
+  public hasPending(): boolean {
+    return this.engine.hasPending();
+  }
+
+  public flushPending(): Promise<void> {
+    return this.engine.flushPending();
+  }
+
+  public rescanSync(): number {
+    return this.engine.rescanSync();
+  }
+
+  public ensureIntact(): void {
+    this.engine.ensureIntact();
+  }
+
+  public isUsingCspFallback(): boolean {
+    return this.engine.isUsingCspFallback();
+  }
+
+  public getEngine(): FileExplorerIconsEngine {
+    return this.engine;
+  }
+
+  public teardown(): void {
+    this.engine.teardown();
+  }
+
+  public destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.started = false;
+    this.teardown();
+    this.detachMediaWatcher();
+    if (this.unsubSettings) {
+      this.unsubSettings();
+      this.unsubSettings = null;
+    }
+    const bag = this.win as unknown as Record<string, unknown>;
+    if (bag[FILE_ICONS_RUNTIME_KEY] === this) {
+      delete bag[FILE_ICONS_RUNTIME_KEY];
+    }
+  }
+
+  private getCurrentHostname(): string {
+    if (this.explicitHostname) {
+      return this.explicitHostname;
+    }
+    const rawHost =
+      typeof this.win.location?.hostname === 'string' &&
+      this.win.location.hostname
+        ? this.win.location.hostname
+        : typeof this.win.location?.href === 'string'
+          ? this.win.location.href
+          : '';
+    return normalizeHostname(rawHost);
+  }
+
+  private handleCspFallbackCss(css: string): void {
+    const bag = this.win as unknown as Record<string, unknown>;
+    const sharedHandler = bag[FILE_ICONS_CSP_FALLBACK_KEY];
+    if (typeof sharedHandler === 'function') {
+      (sharedHandler as (payload: string) => void)(css);
+      return;
+    }
+
+    if (!isExtensionContext()) {
+      return;
+    }
+
+    const normalized = css.trim();
+    this.standaloneFallbackQueue = this.standaloneFallbackQueue.then(async () => {
+      const prev = this.lastStandaloneFallbackCss ?? undefined;
+      if (!normalized) {
+        if (prev) {
+          this.lastStandaloneFallbackCss = null;
+          await requestRemoveCssFallback({ previousCss: prev, origin: 'AUTHOR' });
+        }
+        return;
+      }
+      if (normalized === this.lastStandaloneFallbackCss) {
+        return;
+      }
+      const res = await requestInsertCssFallback(normalized, {
+        previousCss: prev,
+        origin: 'AUTHOR',
+      });
+      if (res.ok) {
+        this.lastStandaloneFallbackCss = normalized;
+      }
+    });
+  }
+
+  private attachMediaWatcher(): void {
+    try {
+      if (typeof this.win.matchMedia !== 'function') {
+        return;
+      }
+      const mql = this.win.matchMedia('(prefers-color-scheme: dark)');
+      this.mediaQuery = mql;
+      this.prefersDark = mql.matches;
+      const listener = (event: MediaQueryListEvent): void => {
+        if (this.destroyed || this.prefersDark === event.matches) {
+          return;
+        }
+        this.prefersDark = event.matches;
+        if (this.currentSettings?.autoSystemTheme) {
+          this.syncFromSettings(this.currentSettings, this.prefersDark);
+        }
+      };
+      this.mediaListener = listener;
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', listener);
+      }
+    } catch {
+      // Ignore matchMedia limitations in synthetic environments.
+    }
+  }
+
+  private detachMediaWatcher(): void {
+    if (this.mediaQuery && this.mediaListener) {
+      try {
+        if (typeof this.mediaQuery.removeEventListener === 'function') {
+          this.mediaQuery.removeEventListener('change', this.mediaListener);
+        }
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    this.mediaQuery = null;
+    this.mediaListener = null;
+  }
+}
+
+/**
+ * Mount (or reuse) the isolated-world `FileIconsRuntimeBridge` on `win.__ctpFileIconsRuntime`.
+ * Returns `null` when invoked inside a subframe (`window !== window.top`).
+ */
+export function mountFileIconsRuntime(
+  options: FileIconsRuntimeOptions = {},
+): FileIconsRuntimeController | null {
+  const win = options.win ?? (typeof window !== 'undefined' ? window : undefined);
+  if (!win || !isTopWindow(win)) {
+    return null;
+  }
+
+  const existing = getFileIconsRuntimeBridge(win);
+  if (existing instanceof FileIconsRuntimeController) {
+    return existing;
+  }
+
+  const controller = new FileIconsRuntimeController({ ...options, win });
+  (win as unknown as Record<string, unknown>)[FILE_ICONS_RUNTIME_KEY] =
+    controller;
+  return controller;
+}
+
+// ---------------------------------------------------------------------------
+// Idempotent Dynamic Script Bootstrap (Guarded for Non-Browser / Test Imports)
+// ---------------------------------------------------------------------------
+
+function isThemeableTopDocument(): boolean {
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof location === 'undefined'
+  ) {
+    return false;
+  }
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+    return false;
+  }
+  return isTopWindow(window);
+}
+
+if (isThemeableTopDocument() && isExtensionContext()) {
+  const existing = getFileIconsRuntimeBridge(window);
+  if (existing) {
+    // Idempotent re-injection (e.g. via scripting.executeScript on open tab):
+    // trigger a fresh sync without duplicating observers or <style> elements.
+    void loadSettings()
+      .then((settings) => {
+        existing.syncFromSettings(settings, getPrefersDark(window));
+      })
+      .catch(() => {
+        // Never surface unhandled promise rejections inside host page contexts.
+      });
+  } else {
+    const initialSettingsPromise = loadSettings();
+    const runtime = mountFileIconsRuntime();
+    if (runtime) {
+      void runtime.start(initialSettingsPromise);
+    }
+  }
+}
