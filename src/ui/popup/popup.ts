@@ -24,6 +24,7 @@ import {
   findMatchingSiteRule,
   loadContentSettings,
   normalizeHostname,
+  resolveEffectiveConfig,
   subscribeContentSettings,
 } from '../../shared/storage-light';
 import type {
@@ -39,13 +40,28 @@ import {
   resolveUiFlavor,
   watchSystemColorScheme,
 } from '../shared/ui-theme';
-import {
-  computeMockDiagnostics,
-  deriveExtensionFallbackDiagnostics,
-} from './preview-mock';
+import { computeMockDiagnostics } from './preview-mock';
 import { createPopupStore } from './state';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * Browser-restricted web store / account hosts where Chrome & Firefox block
+ * content script injection by policy regardless of granted host permissions.
+ */
+const RESTRICTED_WEB_HOSTS = new Set<string>([
+  'chromewebstore.google.com',
+  'chrome.google.com',
+  'addons.mozilla.org',
+  'accounts.firefox.com',
+  'microsoftedge.microsoft.com',
+  'addons.opera.com',
+]);
+
+function isRestrictedWebHost(hostname: string): boolean {
+  const normalized = normalizeHostname(hostname);
+  return normalized.length > 0 && RESTRICTED_WEB_HOSTS.has(normalized);
+}
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -190,11 +206,9 @@ async function initPopup(): Promise<void> {
     const ruleMatch = hasSite
       ? findMatchingSiteRule(state.settings.siteRules, state.hostname)
       : null;
-    const diagnostics =
-      state.diagnostics ??
-      (inExtension
-        ? deriveExtensionFallbackDiagnostics(state)
-        : computeMockDiagnostics(state));
+    const diagnostics = inExtension
+      ? state.diagnostics
+      : (state.diagnostics ?? computeMockDiagnostics(state));
 
     const siteRuleEnabled = ruleMatch
       ? ruleMatch.rule.enabled && ruleMatch.rule.mode !== 'off'
@@ -244,7 +258,10 @@ async function initPopup(): Promise<void> {
       } else if (!siteRuleEnabled) {
         siteStatusText.textContent = 'Disabled';
         siteStatusText.title = '';
-      } else if (state.diagnosticsPending && !state.diagnostics) {
+      } else if (inExtension && !state.hostPermissionsGranted) {
+        siteStatusText.textContent = 'Site access needed';
+        siteStatusText.title = 'Grant site access to theme pages automatically';
+      } else if (state.diagnosticsPending && !diagnostics) {
         siteStatusText.textContent =
           rawMode === 'curated'
             ? 'Built-in theme'
@@ -252,6 +269,24 @@ async function initPopup(): Promise<void> {
               ? 'Auto-theme'
               : 'Checking…';
         siteStatusText.title = '';
+      } else if (inExtension && !diagnostics) {
+        const effective = resolveEffectiveConfig(
+          state.settings,
+          state.hostname,
+          state.prefersDark,
+        );
+        if (!effective.enabled) {
+          siteStatusText.textContent = 'Disabled';
+          siteStatusText.title = '';
+        } else if (isRestrictedWebHost(state.hostname)) {
+          siteStatusText.textContent = 'Not active on this page';
+          siteStatusText.title =
+            'Browser policy prevents extensions from theming this page';
+        } else {
+          siteStatusText.textContent = 'Reload tab to activate';
+          siteStatusText.title =
+            'Click Reapply or reload the tab to apply Catppuccin';
+        }
       } else if (
         !diagnostics ||
         !diagnostics.enabled ||
@@ -545,9 +580,14 @@ async function initPopup(): Promise<void> {
       grantPermissionBtn.disabled = true;
       void requestPromise
         .then(async (granted) => {
+          state.hostPermissionsGranted = granted;
           permissionBanner.hidden = granted;
           if (granted && state.hostname && state.activeTabId !== undefined) {
+            state.diagnosticsPending = true;
+            render();
             await store.reapplyActiveTab(true);
+          } else {
+            render();
           }
         })
         .finally(() => {
@@ -608,6 +648,7 @@ async function initPopup(): Promise<void> {
         : await loadContentSettings();
       store.initializeSettings(initialSettings);
 
+      state.hostPermissionsGranted = permissionsGranted;
       if (permissionBanner) {
         permissionBanner.hidden = permissionsGranted;
       }

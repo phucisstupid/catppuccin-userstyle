@@ -6,6 +6,7 @@ import { foldDuplicateDarkLightRootBlocks } from '../scripts/compile-userstyles'
 import {
   ALLOWED_FIRST_PARTY_URL_HOSTS_BY_BUNDLE,
   auditBundleExternalUrls,
+  extractExternalCssUrls,
 } from '../scripts/compiler/verify';
 import { getAdapterMetadataById } from '../src/adapters/metadata';
 import { ACCENT_IDS, FLAVOR_IDS, PALETTES, getFlavorPalette } from '../src/shared/palette';
@@ -829,5 +830,27 @@ describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () 
     expect(Array.from(bundlesWithAllowedUrls).sort()).toEqual(
       Object.keys(ALLOWED_FIRST_PARTY_URL_HOSTS_BY_BUNDLE).sort(),
     );
+  }, 30_000);
+
+  it('detects and rejects quoted & unquoted WHATWG tab/LF/CR CSS hex-escaped URLs in extractExternalCssUrls() and auditBundleExternalUrls() (Round 14 #2)', () => {
+    const vectors = [
+      String.raw`a{background:url("ht\09 tps://evil.test/x.png");}`,
+      String.raw`a{background:url(ht\09 tps://evil.test/x.png);}`,
+      String.raw`a{background:url("ht\0a tps://evil.test/x.png");}`,
+      String.raw`a{background:url(ht\0a tps://evil.test/x.png);}`,
+      String.raw`a{background:url("ht\0d tps://evil.test/x.png");}`,
+      String.raw`a{background:url(ht\0d tps://evil.test/x.png);}`,
+      String.raw`a{background:image-set("ht\09 tps://evil.test/x.png" 1x);}`,
+      String.raw`@font-face{src:src("ht\0a tps://evil.test/x.png");}`,
+    ];
+    for (const css of vectors) {
+      const extracted = extractExternalCssUrls(css);
+      expect(extracted.map((e) => e.url), `extract from ${css}`).toEqual([
+        'https://evil.test/x.png',
+      ]);
+      expect(() => auditBundleExternalUrls('github', 'mocha', css)).toThrow(
+        /Disallowed third-party external URL/,
+      );
+    }
   });
 });

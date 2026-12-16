@@ -13,6 +13,7 @@ import {
   FILE_ICONS_STYLE_ID,
   FileExplorerIconsEngine,
   ICON_CSS_VAR,
+  MAX_DIRTY_TARGETS,
   OPEN_ICON_CSS_VAR,
   resetFileIconsPackCache,
 } from '../src/content/file-explorer-icons';
@@ -1736,6 +1737,78 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
         rafSpy.mockRestore();
         engine.teardown();
       }
+    }
+  });
+
+  it('bounds dirtyRows/dirtyRoots at MAX_DIRTY_TARGETS (256) on paused-rAF backgrounded tabs, promotes to needsFullScan, and stamps all rows on resume (Round 14 #3)', async () => {
+    expect(MAX_DIRTY_TARGETS).toBe(256);
+    resetDom();
+    document.body.innerHTML = '<ul aria-label="Files" id="bg-files-tree"></ul>';
+
+    const queuedRafs: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      queuedRafs.push(cb);
+      return queuedRafs.length;
+    });
+
+    const engine = new FileExplorerIconsEngine({
+      doc: document,
+      win: window,
+      fetchPackFn: async () => ({ ok: true, pack }),
+    });
+
+    try {
+      engine.sync({
+        provider: 'github',
+        flavor: 'mocha',
+        specificFolders: true,
+        monochrome: false,
+      });
+      await engine.flushPending();
+      expect(engine.getStyledCount()).toBe(0);
+
+      // Simulate a backgrounded tab (rAF paused — never invoked during the stream)
+      // appending 320 file rows (> MAX_DIRTY_TARGETS = 256) across multiple batches.
+      const tree = document.getElementById('bg-files-tree')!;
+      const totalRows = 320;
+      for (let i = 0; i < totalRows; i++) {
+        const li = document.createElement('li');
+        li.className = 'PRIVATE_TreeView-item-content';
+        li.innerHTML = `<div class="PRIVATE_TreeView-item-visual"><svg viewBox="0 0 16 16"></svg></div><span class="PRIVATE_TreeView-item-content-text"><span>file-${i}.ts</span></span>`;
+        tree.appendChild(li);
+      }
+
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 25));
+
+      // Verify dirtyRows + dirtyRoots were cleared on promotion to needsFullScan (0 retained DOM nodes!)
+      const internal = engine as unknown as {
+        dirtyRows: Set<Element>;
+        dirtyRoots: Set<Element>;
+        needsFullScan: boolean;
+      };
+      expect(internal.needsFullScan).toBe(true);
+      expect(internal.dirtyRows.size + internal.dirtyRoots.size).toBe(0);
+
+      // Additional mutations while needsFullScan=true must NOT re-populate dirtyRows/dirtyRoots
+      const extra = document.createElement('li');
+      extra.className = 'PRIVATE_TreeView-item-content';
+      extra.innerHTML = `<div class="PRIVATE_TreeView-item-visual"><svg viewBox="0 0 16 16"></svg></div><span class="PRIVATE_TreeView-item-content-text"><span>extra.rs</span></span>`;
+      tree.appendChild(extra);
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(internal.dirtyRows.size + internal.dirtyRoots.size).toBe(0);
+
+      // Resume rAF (user returns to foreground tab) -> ALL 321 rows receive file icons!
+      expect(queuedRafs.length).toBeGreaterThan(0);
+      while (queuedRafs.length > 0) {
+        queuedRafs.shift()?.(performance.now());
+      }
+      expect(engine.getStyledCount()).toBe(totalRows + 1);
+      expect(extra.getAttribute(FILE_ICONS_ATTR)).toBeTruthy();
+    } finally {
+      rafSpy.mockRestore();
+      engine.teardown();
     }
   });
 });

@@ -39,6 +39,18 @@ function encodeCompactMatchRule(rule: StyleMatchRule): string {
   }
 }
 
+function writeFileIfChanged(filePath: string, content: string): boolean {
+  try {
+    if (fs.readFileSync(filePath, 'utf8') === content) {
+      return false;
+    }
+  } catch {
+    // Target does not exist yet — create below
+  }
+  fs.writeFileSync(filePath, content, 'utf8');
+  return true;
+}
+
 export function writeUpstreamMatcherAndCatalog(
   outcomes: readonly CompiledStyleOutcome[],
 ): void {
@@ -206,6 +218,6 @@ export function writeUpstreamMatcherAndCatalog(
   ];
 
   fs.mkdirSync(GENERATED_ADAPTERS_DIR, { recursive: true });
-  fs.writeFileSync(MATCHER_OUT_PATH, matcherLines.join('\n'), 'utf8');
-  fs.writeFileSync(CATALOG_OUT_PATH, catalogLines.join('\n'), 'utf8');
+  writeFileIfChanged(MATCHER_OUT_PATH, matcherLines.join('\n'));
+  writeFileIfChanged(CATALOG_OUT_PATH, catalogLines.join('\n'));
 }

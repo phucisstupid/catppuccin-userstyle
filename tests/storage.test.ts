@@ -1290,4 +1290,43 @@ describe('async storage operations and subscriptions', () => {
       new TextEncoder().encode(JSON.stringify(subToggle.settings)).byteLength,
     ).toBeLessThanOrEqual(MAX_SETTINGS_STORAGE_BYTES);
   });
+
+  it('neutralizes @import token-splicing bypasses in BOTH sanitizeCustomCss() and standalone stripRemoteCssImports() via fixed-point comment separation (Round 14 P1 #1)', () => {
+    const payloads = [
+      '@imp@import "https://a.test";ort "https://evil.test/spliced.css";',
+      String.raw`@\69@import "https://a.test";mport "https://evil.test/esc-spliced.css";`,
+      'u@import "https://a.test";rl("https://evil.test/x.png")',
+      '@im@im@import "https://a.test";po@import "https://b.test";rt "https://evil.test/deep.css";',
+      '@@import "https://a.test";import "https://evil.test/double-at.css";',
+    ];
+
+    for (const raw of payloads) {
+      const strippedImports = stripRemoteCssImports(raw);
+      // Fixed-point idempotency, inner @import removed, and non-ident-merging /**/ prevents token splicing
+      expect(stripRemoteCssImports(strippedImports), `idempotent: ${raw}`).toBe(strippedImports);
+      expect(strippedImports, `inserts non-merging comment separator: ${raw}`).toContain('/**/');
+      expect(strippedImports.toLowerCase(), `no spliced @import token: ${raw}`).not.toMatch(
+        /@(?:\\69\s*|i)mport\b/i,
+      );
+      expect(strippedImports, `no spliced url( function token: ${raw}`).not.toMatch(/\burl\s*\(/i);
+      expect(strippedImports, `strips inner a.test @import: ${raw}`).not.toContain('a.test');
+
+      // sanitizeCustomCss() keeps the same non-executable separation (zero spliced @import / url())
+      const sanitized = sanitizeCustomCss(raw) ?? '';
+      expect(sanitized, `sanitizeCustomCss strips a.test: ${raw}`).not.toContain('a.test');
+      expect(sanitized.toLowerCase(), `sanitizeCustomCss no spliced @import: ${raw}`).not.toMatch(
+        /@(?:\\69\s*|i)mport\b/i,
+      );
+      expect(sanitized, `sanitizeCustomCss no spliced url(: ${raw}`).not.toMatch(/\burl\s*\(/i);
+    }
+
+    // Standalone remote @import stripped cleanly returns undefined from sanitizeCustomCss()
+    expect(sanitizeCustomCss('@import "https://evil.test/only.css";')).toBeUndefined();
+    // Genuine chained @import after a spliced prefix is still stripped completely
+    const chained = sanitizeCustomCss(
+      '@imp@import "https://a.test";ort "x"; @import "https://evil.test/chained.css";',
+    ) ?? '';
+    expect(chained).not.toContain('a.test');
+    expect(chained).not.toContain('evil.test');
+  });
 });

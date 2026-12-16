@@ -63,7 +63,7 @@ function decodeCssEscapes(raw: string): string {
   );
 }
 
-function advanceCssEscape(input: string, backslashIdx: number): number {
+export function advanceCssEscape(input: string, backslashIdx: number): number {
   const len = input.length;
   let i = backslashIdx + 1;
   if (i < len && input[i] === '\r' && input[i + 1] === '\n') {
@@ -112,7 +112,7 @@ function readQuotedString(
   return { value: input.slice(startIdx + 1), endIdx: input.length };
 }
 
-function normalizeDecodedCssUrl(raw: string): string {
+export function normalizeDecodedCssUrl(raw: string): string {
   // Per WHATWG URL §4.3: strip all ASCII tab/LF/CR anywhere in the URL and
   // trim leading/trailing C0 controls + ASCII space (`\x00-\x20`).
   return decodeCssEscapes(raw)
@@ -194,14 +194,9 @@ function isRemoteImportBody(rawBody: string): boolean {
   return REMOTE_IMPORT_SCHEME_REGEX.test(decodedUrl);
 }
 
-/**
- * Strip remote `@import` rules (`http:`, `https:`, protocol-relative `//`),
- * including CSS backslash-escaped keywords/schemes (e.g. `@\69mport`),
- * escaped-newline continuations, WHATWG control characters, comment-obfuscated
- * forms, and zero-whitespace quoted `@import"https://..."` while preserving
- * normal CSS declarations and escapes (e.g. `content: "\2022"`).
- */
-export function stripRemoteCssImports(css: string): string {
+const MAX_IMPORT_STRIP_PASSES = 16;
+
+function stripRemoteCssImportsOnce(css: string): string {
   if (!css.includes('@')) {
     return css;
   }
@@ -224,6 +219,13 @@ export function stripRemoteCssImports(css: string): string {
     // Skip quoted strings safely (including escaped-newline line continuations)
     if (ch === '"' || ch === "'") {
       i = readQuotedString(css, i).endIdx;
+      continue;
+    }
+
+    // Advance full CSS escapes outside strings (`\@import` is an ident token,
+    // while `\\@import` and `\69 @import` still land on `@`).
+    if (ch === '\\') {
+      i = advanceCssEscape(css, i);
       continue;
     }
 
@@ -320,6 +322,9 @@ export function stripRemoteCssImports(css: string): string {
           if (atStart > lastCopied) {
             parts.push(css.slice(lastCopied, atStart));
           }
+          // Replace with a non-ident-merging, hex-escape-terminating CSS comment
+          // separator so adjacent fragments can never splice into `@import` or `url(`.
+          parts.push('/**/');
           lastCopied = i;
         }
       }
@@ -336,6 +341,27 @@ export function stripRemoteCssImports(css: string): string {
     parts.push(css.slice(lastCopied));
   }
   return parts.join('');
+}
+
+/**
+ * Strip remote `@import` rules (`http:`, `https:`, protocol-relative `//`),
+ * including CSS backslash-escaped keywords/schemes (e.g. `@\69mport`),
+ * escaped-newline continuations, WHATWG control characters, comment-obfuscated
+ * forms, block-terminated `@import {}` rules, zero-whitespace quoted
+ * `@import"https://..."`, and multi-layer token-splicing payloads — replacing
+ * each stripped rule with an empty CSS comment separator in a bounded fixed-point loop while
+ * preserving normal CSS declarations and escapes (e.g. `content: "\2022"`).
+ */
+export function stripRemoteCssImports(css: string): string {
+  let current = css;
+  for (let pass = 0; pass < MAX_IMPORT_STRIP_PASSES; pass++) {
+    const next = stripRemoteCssImportsOnce(current);
+    if (next === current) {
+      return current;
+    }
+    current = next;
+  }
+  return current;
 }
 
 // CSS Images 4 / Fonts 4 functions whose direct `<string>` arguments are fetched as URLs.
@@ -567,7 +593,10 @@ export function sanitizeCustomCss(raw: unknown): string | undefined {
   }
   const stripped = stripRemoteCssUrls(stripRemoteCssImports(raw));
   const cleaned = stripped !== raw ? stripped.trim() : stripped;
-  if (cleaned.length === 0) {
+  if (
+    cleaned.length === 0 ||
+    (stripped !== raw && cleaned.replace(/\/\*\*\//g, '').trim().length === 0)
+  ) {
     return undefined;
   }
   return truncateUtf8Bytes(cleaned, MAX_CUSTOM_CSS_BYTES);

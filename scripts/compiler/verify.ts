@@ -80,12 +80,29 @@ export interface ExtractedExternalUrl {
   readonly url: string;
 }
 
-const CSS_HEX_ESCAPE_RE = /^\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/;
+const CSS_HEX_ESCAPE_RE = /^\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?/;
 const EXTERNAL_URL_SCHEME_RE = /^(?:https?:|[/\\]{2})/i;
 const REMOTE_IMPORT_SCHEME_RE = /^(?:https?:|[/\\]{2}|data:|blob:)/i;
 
 function isCssIdentChar(ch: string | undefined): boolean {
   return ch !== undefined && /[a-zA-Z0-9_-]/.test(ch);
+}
+
+/**
+ * Advances past a single CSS escape sequence starting at `css[start] === '\\'`
+ * per CSS Syntax Level 3 §4.3.7 (1–6 hex digits + optional single whitespace / CRLF,
+ * escaped newline continuation, or single escaped character).
+ */
+function advanceCssEscape(css: string, start: number): number {
+  if (css[start] !== '\\') return start + 1;
+  if (css[start + 1] === '\r' && css[start + 2] === '\n') {
+    return start + 3;
+  }
+  const hexMatch = CSS_HEX_ESCAPE_RE.exec(css.slice(start, start + 10));
+  if (hexMatch) {
+    return start + hexMatch[0].length;
+  }
+  return Math.min(css.length, start + 2);
 }
 
 function decodeCssEscapedText(raw: string): string {
@@ -154,7 +171,7 @@ function readCssQuotedString(
   while (i < css.length) {
     const ch = css[i]!;
     if (ch === '\\') {
-      i += ch === '\\' && css[i + 1] === '\r' && css[i + 2] === '\n' ? 3 : 2;
+      i = advanceCssEscape(css, i);
       continue;
     }
     if (ch === quote) {
@@ -177,12 +194,7 @@ function readCssIdent(
   while (i < css.length) {
     const ch = css[i]!;
     if (ch === '\\') {
-      const hexMatch = CSS_HEX_ESCAPE_RE.exec(css.slice(i));
-      if (hexMatch) {
-        i += hexMatch[0].length;
-      } else {
-        i += 2;
-      }
+      i = advanceCssEscape(css, i);
       continue;
     }
     if (isCssIdentChar(ch)) {
@@ -198,8 +210,10 @@ function readCssIdent(
 }
 
 function normalizeUrlCandidate(raw: string): string {
-  // Strip WHATWG leading/trailing C0 control characters + ASCII whitespace
-  return raw.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
+  // Strip WHATWG URL §4.3 leading/trailing C0 controls + spaces and embedded ASCII tab/LF/CR
+  return raw
+    .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '')
+    .replace(/[\t\n\r]/g, '');
 }
 
 /**
@@ -238,7 +252,7 @@ export function extractExternalCssUrls(css: string): ExtractedExternalUrl[] {
       while (i < len) {
         const ch = css[i]!;
         if (ch === '\\') {
-          i += 2;
+          i = advanceCssEscape(css, i);
           continue;
         }
         if (ch === ')' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f') {
@@ -265,7 +279,7 @@ export function extractExternalCssUrls(css: string): ExtractedExternalUrl[] {
         continue;
       }
       if (ch === '\\') {
-        i += 2;
+        i = advanceCssEscape(css, i);
         continue;
       }
       if (ch === '(') depth++;

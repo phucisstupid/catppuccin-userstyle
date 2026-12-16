@@ -48,6 +48,9 @@ export class AdaptiveRuntimeSlot {
 
   private harmonizer: AdaptiveHarmonizerHandle | null = null;
   private readyHandler: ((runtime: AdaptiveRuntimeBridge) => void) | null = null;
+  private inflightLoad: Promise<AdaptiveRuntimeBridge | null> | null = null;
+  private inflightLoadFallback = false;
+  private loadEpoch = 0;
 
   constructor(options: {
     readonly doc: Document;
@@ -132,6 +135,9 @@ export class AdaptiveRuntimeSlot {
   }
 
   public clearReadyCallback(): void {
+    this.loadEpoch++;
+    this.inflightLoad = null;
+    this.inflightLoadFallback = false;
     if (this.readyHandler !== null) {
       if (this.win[ADAPTIVE_READY_CALLBACK_KEY] === this.readyHandler) {
         delete this.win[ADAPTIVE_READY_CALLBACK_KEY];
@@ -155,23 +161,65 @@ export class AdaptiveRuntimeSlot {
       return null;
     }
 
+    const wantFallback = Boolean(options?.fallback);
+    const startEpoch = this.loadEpoch;
+
+    while (this.inflightLoad !== null) {
+      const active = this.inflightLoad;
+      const activeHasFallback = this.inflightLoadFallback;
+      const loaded = await active;
+      if (loaded) {
+        return loaded;
+      }
+      const nowMounted = this.resolveRuntime();
+      if (nowMounted) {
+        return nowMounted;
+      }
+      // If the awaited call already covered our permissions (or slot was reset
+      // while waiting), return cleanly instead of issuing a duplicate IPC.
+      if (!wantFallback || activeHasFallback || startEpoch !== this.loadEpoch) {
+        return null;
+      }
+    }
+
     let resolveReady!: (runtime: AdaptiveRuntimeBridge | null) => void;
     const readyPromise = new Promise<AdaptiveRuntimeBridge | null>((resolve) => {
       resolveReady = resolve;
     });
     const onReady = (runtime: AdaptiveRuntimeBridge) => resolveReady(runtime);
-    this.clearReadyCallback();
+    if (
+      this.readyHandler !== null &&
+      this.win[ADAPTIVE_READY_CALLBACK_KEY] === this.readyHandler
+    ) {
+      delete this.win[ADAPTIVE_READY_CALLBACK_KEY];
+    }
     this.readyHandler = onReady;
     this.win[ADAPTIVE_READY_CALLBACK_KEY] = onReady;
 
-    try {
-      const injectTask = (options ? ensureFn(options) : ensureFn())
-        .then(() => this.resolveRuntime())
-        .catch(() => this.resolveRuntime());
-      return await Promise.race([readyPromise, injectTask]);
-    } finally {
-      this.clearReadyCallback();
-    }
+    let loadPromise: Promise<AdaptiveRuntimeBridge | null> | null = null;
+    loadPromise = (async (): Promise<AdaptiveRuntimeBridge | null> => {
+      try {
+        const injectTask = (options ? ensureFn(options) : ensureFn())
+          .then(() => this.resolveRuntime())
+          .catch(() => this.resolveRuntime());
+        return await Promise.race([readyPromise, injectTask]);
+      } finally {
+        if (this.readyHandler === onReady) {
+          if (this.win[ADAPTIVE_READY_CALLBACK_KEY] === onReady) {
+            delete this.win[ADAPTIVE_READY_CALLBACK_KEY];
+          }
+          this.readyHandler = null;
+        }
+        if (this.inflightLoad === loadPromise) {
+          this.inflightLoad = null;
+          this.inflightLoadFallback = false;
+        }
+      }
+    })();
+
+    this.inflightLoad = loadPromise;
+    this.inflightLoadFallback = wantFallback;
+    return loadPromise;
   }
 
   private createHarmonizer(

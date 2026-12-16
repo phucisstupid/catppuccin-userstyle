@@ -66,6 +66,13 @@ export {
   OPEN_ICON_CSS_VAR,
 } from './file-icons/styles';
 
+/**
+ * Hard cap on queued incremental mutation targets (`dirtyRows.size + dirtyRoots.size`)
+ * before promoting to `needsFullScan` and clearing both Sets so backgrounded
+ * tabs with paused `requestAnimationFrame` cannot retain unbounded DOM nodes.
+ */
+export const MAX_DIRTY_TARGETS = 256;
+
 const OBSERVED_ATTRIBUTES = [
   'class',
   'aria-expanded',
@@ -810,6 +817,20 @@ export class FileExplorerIconsEngine {
       : undefined;
   }
 
+  private markDirtyTarget(targetSet: Set<Element>, el: Element): boolean {
+    if (this.needsFullScan) {
+      return true;
+    }
+    targetSet.add(el);
+    if (this.dirtyRows.size + this.dirtyRoots.size >= MAX_DIRTY_TARGETS) {
+      this.needsFullScan = true;
+      this.dirtyRows.clear();
+      this.dirtyRoots.clear();
+      return true;
+    }
+    return false;
+  }
+
   private attachObserver(): void {
     const ObserverCtor = this.getMutationObserverCtor();
     if (this.disableObserver || !ObserverCtor) {
@@ -839,6 +860,12 @@ export class FileExplorerIconsEngine {
       if (!this.activeProvider || !hints) {
         return;
       }
+      // Once promoted to a full scan (e.g. backgrounded tab with paused rAF or
+      // Turbo body swap), skip record traversal and avoid pinning more DOM nodes.
+      if (this.needsFullScan) {
+        this.scheduleScan();
+        return;
+      }
 
       let foundDirty = false;
       for (let i = 0; i < records.length; i++) {
@@ -848,7 +875,10 @@ export class FileExplorerIconsEngine {
           const parent = rec.target.parentElement;
           const taggedRow = parent?.closest(`[${FILE_ICONS_ATTR}]`);
           if (taggedRow) {
-            this.dirtyRows.add(taggedRow);
+            if (this.markDirtyTarget(this.dirtyRows, taggedRow)) {
+              this.scheduleScan();
+              return;
+            }
             foundDirty = true;
           }
           continue;
@@ -865,11 +895,17 @@ export class FileExplorerIconsEngine {
           }
           const taggedRow = el.closest(`[${FILE_ICONS_ATTR}]`);
           if (taggedRow) {
-            this.dirtyRows.add(taggedRow);
+            if (this.markDirtyTarget(this.dirtyRows, taggedRow)) {
+              this.scheduleScan();
+              return;
+            }
             foundDirty = true;
           } else if (elementMatchesProviderHintShallow(el, hints)) {
             // Defer exact selector matching to rAF (zero QSA / :has() in microtask!)
-            this.dirtyRows.add(el);
+            if (this.markDirtyTarget(this.dirtyRows, el)) {
+              this.scheduleScan();
+              return;
+            }
             foundDirty = true;
           }
           continue;
@@ -888,7 +924,10 @@ export class FileExplorerIconsEngine {
         if (rec.removedNodes.length > 0 && targetEl.nodeType === 1) {
           const taggedRow = targetEl.closest(`[${FILE_ICONS_ATTR}]`);
           if (taggedRow) {
-            this.dirtyRows.add(taggedRow);
+            if (this.markDirtyTarget(this.dirtyRows, taggedRow)) {
+              this.scheduleScan();
+              return;
+            }
             foundDirty = true;
           }
         }
@@ -911,10 +950,16 @@ export class FileExplorerIconsEngine {
           }
           const taggedRow = el.closest(`[${FILE_ICONS_ATTR}]`);
           if (taggedRow) {
-            this.dirtyRows.add(taggedRow);
+            if (this.markDirtyTarget(this.dirtyRows, taggedRow)) {
+              this.scheduleScan();
+              return;
+            }
             foundDirty = true;
           } else if (subtreeMatchesProviderHintFast(el, hints)) {
-            this.dirtyRoots.add(el);
+            if (this.markDirtyTarget(this.dirtyRoots, el)) {
+              this.scheduleScan();
+              return;
+            }
             foundDirty = true;
           }
         }
@@ -955,6 +1000,8 @@ export class FileExplorerIconsEngine {
       if (liveBody && liveBody !== this.observedBody) {
         this.attachObserver();
         this.needsFullScan = true;
+        this.dirtyRows.clear();
+        this.dirtyRoots.clear();
         this.scheduleScan();
       }
     });

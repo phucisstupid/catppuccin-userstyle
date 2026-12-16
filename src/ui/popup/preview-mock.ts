@@ -159,36 +159,3 @@ export function computeMockDiagnostics(state: PopupState): PageDiagnostics | nul
     adaptiveNodesStyled: 0,
   };
 }
-
-export function deriveExtensionFallbackDiagnostics(
-  state: PopupState,
-): PageDiagnostics | null {
-  if (!state.hostname) return null;
-  const effective = resolveEffectiveConfig(
-    state.settings,
-    state.hostname,
-    state.prefersDark,
-  );
-  const activeEngine: ActiveEngine = !effective.enabled
-    ? 'off'
-    : effective.mode === 'adaptive'
-      ? 'adaptive'
-      : effective.mode === 'curated'
-        ? 'curated'
-        : effective.adaptiveFallback
-          ? 'adaptive'
-          : 'off';
-
-  return {
-    hostname: state.hostname,
-    enabled: effective.enabled && activeEngine !== 'off',
-    activeEngine,
-    adapterId: null,
-    adapterName: null,
-    flavor: effective.flavor,
-    accent: effective.accent,
-    injectionMs: 0,
-    styleBytes: 0,
-    adaptiveNodesStyled: 0,
-  };
-}

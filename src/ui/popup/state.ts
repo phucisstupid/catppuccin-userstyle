@@ -35,6 +35,7 @@ export interface PopupState {
   prefersDark: boolean;
   activeTabId: number | undefined;
   hostname: string;
+  hostPermissionsGranted: boolean;
   diagnostics: PageDiagnostics | null;
   diagnosticsPending: boolean;
   standaloneQuery: PreviewQueryOverrides;
@@ -69,6 +70,7 @@ export function createPopupStore(
     prefersDark: detectSystemPrefersDark(),
     activeTabId: undefined,
     hostname: '',
+    hostPermissionsGranted: true,
     diagnostics: null,
     diagnosticsPending: inExtension,
     standaloneQuery: {},

@@ -2107,5 +2107,57 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
         );
       }
     });
+
+    it('renders truthful Popup status when GET_TAB_DIAGNOSTICS returns null (Site access needed, Not active on restricted stores, Reload tab to activate — never fabricating Auto-theme, Round 14 #5)', async () => {
+      const mountPopupCase = async (opts: {
+        url: string;
+        hasHostPermissions: boolean;
+      }): Promise<string> => {
+        vi.resetModules();
+        while (docCleanups.length > 0) docCleanups.pop()?.();
+        while (winCleanups.length > 0) winCleanups.pop()?.();
+        mountHtmlDocument(POPUP_HTML);
+        installMockChrome({
+          settings: createDefaultSettings(),
+          activeTab: { id: 1, url: opts.url },
+          diagnostics: null,
+          hasHostPermissions: opts.hasHostPermissions,
+        });
+        await import('../src/ui/popup/popup');
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushUi();
+        return document.getElementById('site-status-text')?.textContent?.trim() ?? '';
+      };
+
+      // 1. Firefox MV3 before granting host permissions -> "Site access needed" (NEVER "Auto-theme")
+      const ungrantedStatus = await mountPopupCase({
+        url: 'https://github.com/catppuccin/userstyle',
+        hasHostPermissions: false,
+      });
+      expect(ungrantedStatus).toBe('Site access needed');
+      expect(ungrantedStatus).not.toContain('Auto-theme');
+
+      // 2. Browser-restricted extension stores -> "Not active on this page"
+      expect(
+        await mountPopupCase({
+          url: 'https://chromewebstore.google.com/detail/catppuccin',
+          hasHostPermissions: true,
+        }),
+      ).toBe('Not active on this page');
+      expect(
+        await mountPopupCase({
+          url: 'https://addons.mozilla.org/en-US/firefox/',
+          hasHostPermissions: true,
+        }),
+      ).toBe('Not active on this page');
+
+      // 3. Normal uninjected web tab with permissions granted -> "Reload tab to activate"
+      const uninjectedStatus = await mountPopupCase({
+        url: 'https://github.com/catppuccin/userstyle',
+        hasHostPermissions: true,
+      });
+      expect(uninjectedStatus).toBe('Reload tab to activate');
+      expect(uninjectedStatus).not.toContain('Auto-theme');
+    });
   });
 });

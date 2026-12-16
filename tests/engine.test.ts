@@ -23,6 +23,7 @@ import {
 } from '../src/content/curated-loader';
 import { WarmCacheWriter } from '../src/content/fast-cache';
 import {
+  ADAPTIVE_READY_CALLBACK_KEY,
   ADAPTIVE_RUNTIME_KEY,
   ContentThemeController,
   MAX_REPOSITIONS_PER_WINDOW,
@@ -47,6 +48,7 @@ import {
   type WarmCacheTransport,
 } from '../src/content/testing';
 import { PageEnvironmentObserver } from '../src/content/observer';
+import { AdaptiveRuntimeSlot } from '../src/content/runtime-slots';
 import {
   createDefaultSettings,
   createDefaultSiteRule,
@@ -2438,5 +2440,129 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     expect(document.getElementById('fallback-card')!.getAttribute(ATTR_BG)).toBeTruthy();
 
     ctrl.destroy();
+  });
+
+  it('deduplicates concurrent AdaptiveRuntimeSlot.ensureLoaded() calls, upgrades unflagged -> { fallback: true } cleanly, and never clobbers a newer ready callback (Round 14 #4)', async () => {
+    resetDom();
+    const winBag = window as unknown as Record<string, unknown>;
+    delete winBag[ADAPTIVE_RUNTIME_KEY];
+    delete winBag[ADAPTIVE_READY_CALLBACK_KEY];
+
+    // 1. Concurrent identical calls share ONE in-flight IPC and both resolve when runtime mounts
+    let resolveFirst!: (res: { ok: true; injected: boolean }) => void;
+    const ensureSpy = vi.fn(
+      () =>
+        new Promise<{ ok: true; injected: boolean }>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const slot = new AdaptiveRuntimeSlot({
+      doc: document,
+      win: window,
+      isRuntimeAlive: () => true,
+      explicitEnsureFn: ensureSpy,
+    });
+
+    const p1 = slot.ensureLoaded();
+    const p2 = slot.ensureLoaded();
+    expect(ensureSpy).toHaveBeenCalledTimes(1);
+
+    mountAdaptiveRuntime(window);
+    resolveFirst({ ok: true, injected: true });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).not.toBeNull();
+    expect(r2).toBe(r1);
+    expect(winBag[ADAPTIVE_READY_CALLBACK_KEY]).toBeUndefined();
+
+    // 2. Unflagged call returns injected:false while concurrent { fallback: true } call waits ->
+    //    slot upgrades cleanly to a second { fallback: true } IPC without clobbering callbacks!
+    delete winBag[ADAPTIVE_RUNTIME_KEY];
+    delete winBag[ADAPTIVE_READY_CALLBACK_KEY];
+    let resolveUnflagged!: (res: { ok: true; injected: boolean }) => void;
+    let resolveFallback!: (res: { ok: true; injected: boolean }) => void;
+    const ensureUpgradeSpy = vi.fn((opts?: { readonly fallback?: boolean }) => {
+      if (opts?.fallback) {
+        return new Promise<{ ok: true; injected: boolean }>((resolve) => {
+          resolveFallback = resolve;
+        });
+      }
+      return new Promise<{ ok: true; injected: boolean }>((resolve) => {
+        resolveUnflagged = resolve;
+      });
+    });
+
+    const slot2 = new AdaptiveRuntimeSlot({
+      doc: document,
+      win: window,
+      isRuntimeAlive: () => true,
+      explicitEnsureFn: ensureUpgradeSpy,
+    });
+
+    const unflaggedP = slot2.ensureLoaded();
+    const fallbackP = slot2.ensureLoaded({ fallback: true });
+    expect(ensureUpgradeSpy).toHaveBeenCalledTimes(1);
+
+    // First (unflagged) rejects/returns without mounting -> unflagged resolves null, fallback retries!
+    resolveUnflagged({ ok: true, injected: false });
+    expect(await unflaggedP).toBeNull();
+
+    // Wait microtask for fallback retry to start and register its ready callback
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ensureUpgradeSpy).toHaveBeenCalledTimes(2);
+    expect(ensureUpgradeSpy).toHaveBeenLastCalledWith({ fallback: true });
+    expect(typeof winBag[ADAPTIVE_READY_CALLBACK_KEY]).toBe('function');
+
+    // Mounting adaptive runtime notifies the active ready callback immediately
+    mountAdaptiveRuntime(window);
+    resolveFallback({ ok: true, injected: true });
+    const fallbackRes = await fallbackP;
+    expect(fallbackRes).not.toBeNull();
+    expect(winBag[ADAPTIVE_READY_CALLBACK_KEY]).toBeUndefined();
+
+    // 3. Overlapping Call #1 settling AFTER clearReadyCallback() + Call #2 MUST NOT clobber Call #2's callback!
+    delete winBag[ADAPTIVE_RUNTIME_KEY];
+    delete winBag[ADAPTIVE_READY_CALLBACK_KEY];
+    const deferreds: Array<() => void> = [];
+    const ensureOverlapSpy = vi.fn(
+      () =>
+        new Promise<{ ok: true; injected: boolean }>((resolve) => {
+          deferreds.push(() => resolve({ ok: true, injected: false }));
+        }),
+    );
+
+    const slot3 = new AdaptiveRuntimeSlot({
+      doc: document,
+      win: window,
+      isRuntimeAlive: () => true,
+      explicitEnsureFn: ensureOverlapSpy,
+    });
+
+    const staleCall = slot3.ensureLoaded();
+    const cb1 = winBag[ADAPTIVE_READY_CALLBACK_KEY];
+    expect(typeof cb1).toBe('function');
+
+    // Reset slot and start Call #2 with a fresh ready callback
+    slot3.clearReadyCallback();
+    const freshCall = slot3.ensureLoaded();
+    const cb2 = winBag[ADAPTIVE_READY_CALLBACK_KEY];
+    expect(typeof cb2).toBe('function');
+    expect(cb2).not.toBe(cb1);
+
+    // Call #1 finishes first -> its `finally` MUST NOT delete Call #2's ready callback!
+    deferreds[0]!();
+    await staleCall;
+    expect(winBag[ADAPTIVE_READY_CALLBACK_KEY]).toBe(cb2);
+
+    // Mounting runtime wakes Call #2 via cb2 cleanly
+    mountAdaptiveRuntime(window);
+    deferreds[1]!();
+    expect(await freshCall).not.toBeNull();
+    expect(winBag[ADAPTIVE_READY_CALLBACK_KEY]).toBeUndefined();
+
+    slot.teardown();
+    slot2.teardown();
+    slot3.teardown();
   });
 });
