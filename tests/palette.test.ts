@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildCuratedSelectionCss } from '../src/content/curated-loader';
 import {
   ACCENT_IDS,
   BASE_COLOR_IDS,
@@ -384,5 +385,58 @@ describe('CSS custom property output', () => {
     expect(first).toContain('--ctp-crust:#000000;');
     expect(first).toContain('--ctp-bg-crust:#000000;');
     expect(first).toContain('--ctp-crust-rgb:0, 0, 0;');
+  });
+
+  it('enforces WCAG 2.1 AA (>= 4.5:1) text selection contrast across all 112 normal/OLED pairs for both --ctp-selection-bg and buildCuratedSelectionCss() (Round 20 #2/#4)', () => {
+    const parseRgba = (raw: string): readonly [number, number, number, number] => {
+      const m = raw.match(/rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)/i);
+      if (!m) {
+        throw new Error(`Unexpected rgba() value: ${raw}`);
+      }
+      return [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    };
+    const compositeOver = (
+      rgba: readonly [number, number, number, number],
+      bg: readonly [number, number, number],
+    ): readonly [number, number, number] => [
+      rgba[0] * rgba[3] + bg[0] * (1 - rgba[3]),
+      rgba[1] * rgba[3] + bg[1] * (1 - rgba[3]),
+      rgba[2] * rgba[3] + bg[2] * (1 - rgba[3]),
+    ];
+
+    for (const oledCrust of [false, true] as const) {
+      for (const flavor of FLAVOR_IDS) {
+        const palette = getFlavorPalette(flavor, oledCrust);
+        const baseRgb = palette.colors.base.rgb;
+        const textRgb = palette.colors.text.rgb;
+
+        for (const accent of ACCENT_IDS) {
+          // 1. Palette --ctp-selection-bg (used by adaptive ::selection and UI)
+          const vars = getPaletteCssVariables(flavor, accent, oledCrust);
+          const palRgba = parseRgba(vars['--ctp-selection-bg'] ?? '');
+          expect(palRgba[3]).toBeCloseTo(0.22, 5);
+          const palComposited = compositeOver(palRgba, baseRgb);
+          const palRatio = contrastRatio(textRgb, palComposited);
+          expect(
+            palRatio,
+            `palette --ctp-selection-bg ${flavor}/${accent}${oledCrust ? ' (oled)' : ''} (${palRatio.toFixed(2)}:1)`,
+          ).toBeGreaterThanOrEqual(4.5);
+
+          // 2. Curated ::selection CSS from buildCuratedSelectionCss()
+          const curatedCss = buildCuratedSelectionCss({ flavor, accent, oledCrust });
+          const bgMatch = curatedCss.match(/::selection\{background-color:(rgba\([^)]+\));color:(#[0-9a-f]{6});\}/i);
+          expect(bgMatch, `curated selection rule for ${flavor}/${accent}`).not.toBeNull();
+          const curRgba = parseRgba(bgMatch![1]!);
+          expect(curRgba[3]).toBeCloseTo(0.22, 5);
+          const curFgRgb = hexToRgb(bgMatch![2]!);
+          const curComposited = compositeOver(curRgba, baseRgb);
+          const curRatio = contrastRatio(curFgRgb, curComposited);
+          expect(
+            curRatio,
+            `curated ::selection ${flavor}/${accent}${oledCrust ? ' (oled)' : ''} (${curRatio.toFixed(2)}:1)`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
   });
 });

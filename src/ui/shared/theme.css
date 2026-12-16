@@ -75,7 +75,7 @@
   --ctp-border: var(--ctp-surface1);
   --ctp-border-strong: var(--ctp-surface2);
   --ctp-link: var(--ctp-accent);
-  --ctp-selection-bg: rgba(203, 166, 247, 0.28);
+  --ctp-selection-bg: rgba(203, 166, 247, 0.22);
   --ctp-selection-fg: var(--ctp-text);
   --ctp-code-bg: var(--ctp-mantle);
 

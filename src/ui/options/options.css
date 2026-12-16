@@ -731,7 +731,7 @@ label.row-label {
 }
 
 :root[data-ctp-dark="false"] .preview-code {
-  background: var(--ctp-bg-mantle);
+  background: #ffffff;
 }
 
 .tok-kw { color: var(--ctp-mauve); }
@@ -741,6 +741,14 @@ label.row-label {
 .tok-prop { color: var(--ctp-lavender); }
 .tok-str { color: var(--ctp-green); }
 .tok-num { color: var(--ctp-peach); }
+
+:root[data-ctp-dark="false"] .tok-kw { color: var(--ctp-mauve); }
+:root[data-ctp-dark="false"] .tok-id { color: var(--ctp-text); }
+:root[data-ctp-dark="false"] .tok-op { color: #0875a4; }
+:root[data-ctp-dark="false"] .tok-pn { color: var(--ctp-subtext1); }
+:root[data-ctp-dark="false"] .tok-prop { color: #5867c0; }
+:root[data-ctp-dark="false"] .tok-str { color: #357d27; }
+:root[data-ctp-dark="false"] .tok-num { color: #b94c10; }
 
 /* 4-Option Flavor Segmented Control */
 .flavor-segmented {

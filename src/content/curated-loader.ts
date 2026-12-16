@@ -86,7 +86,7 @@ export function buildCuratedSelectionCss(
 ): string {
   const palette = getFlavorPalette(config.flavor, config.oledCrust);
   const accentRgb = palette.colors[config.accent].rgb;
-  const bg = `rgba(${accentRgb[0]},${accentRgb[1]},${accentRgb[2]},${palette.dark ? 0.34 : 0.3})`;
+  const bg = `rgba(${accentRgb[0]},${accentRgb[1]},${accentRgb[2]},0.22)`;
   const fg = palette.colors.text.hex;
   return (
     `::selection{background-color:${bg};color:${fg};}` +

@@ -15,6 +15,7 @@ import {
   contrastRatio,
   FLAVOR_IDS,
   getFlavorPalette,
+  getPaletteCssVariables,
   hexToRgb,
   PALETTES,
 } from '../src/shared/palette';
@@ -2406,6 +2407,126 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       ungrantedBtn.click();
       await flushUi();
       expect(ungrantedMock.sentMessages.filter((m) => m.type === 'REAPPLY_THEME')).toHaveLength(0);
+    });
+
+    it('enforces WCAG 2.1 AA (>= 4.5:1) contrast on theme.css fallback selection, Options .preview-selection (112 pairs), and all 7 .preview-code .tok-* classes across all 4 flavors normal/OLED (Round 20 #2/#3/#4)', () => {
+      const blend = (
+        fg: readonly [number, number, number],
+        bg: readonly [number, number, number],
+        alpha: number,
+      ): readonly [number, number, number] => [
+        fg[0] * alpha + bg[0] * (1 - alpha),
+        fg[1] * alpha + bg[1] * (1 - alpha),
+        fg[2] * alpha + bg[2] * (1 - alpha),
+      ];
+
+      // 1. theme.css fallback --ctp-selection-bg alpha must be 0.22
+      const fallbackMatch = THEME_CSS.match(
+        /--ctp-selection-bg:\s*rgba\(\s*203\s*,\s*166\s*,\s*247\s*,\s*([0-9.]+)\s*\)/,
+      );
+      expect(fallbackMatch).not.toBeNull();
+      expect(Number(fallbackMatch![1])).toBeCloseTo(0.22, 5);
+
+      // 2. Options .preview-selection over .theme-preview across all 112 normal/OLED pairs >= 4.5:1
+      for (const oledCrust of [false, true] as const) {
+        for (const flavor of FLAVOR_IDS) {
+          const palette = getFlavorPalette(flavor, oledCrust);
+          const previewCardBg: readonly [number, number, number] = !palette.dark
+            ? blend([255, 255, 255], palette.colors.base.rgb, 0.66)
+            : oledCrust
+              ? palette.colors.mantle.rgb
+              : blend(palette.colors.mantle.rgb, palette.colors.base.rgb, 0.65);
+
+          for (const accent of ACCENT_IDS) {
+            const vars = getPaletteCssVariables(flavor, accent, oledCrust);
+            const selMatch = (vars['--ctp-selection-bg'] ?? '').match(
+              /rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)/i,
+            );
+            expect(selMatch).not.toBeNull();
+            const selRgb: readonly [number, number, number] = [
+              Number(selMatch![1]),
+              Number(selMatch![2]),
+              Number(selMatch![3]),
+            ];
+            const selAlpha = Number(selMatch![4]);
+            const composited = blend(selRgb, previewCardBg, selAlpha);
+            const ratio = contrastRatio(palette.colors.text.rgb, composited);
+            expect(
+              ratio,
+              `.preview-selection ${flavor}/${accent}${oledCrust ? ' (oled)' : ''} (${ratio.toFixed(2)}:1)`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+
+      // 3. Options .preview-code background + all 7 .tok-* syntax classes >= 4.5:1 across all 4 flavors (normal + OLED)
+      const TOKENS = ['tok-kw', 'tok-id', 'tok-op', 'tok-pn', 'tok-prop', 'tok-str', 'tok-num'] as const;
+
+      const extractCssDecl = (pattern: RegExp, label: string): string => {
+        const m = OPTIONS_CSS.match(pattern);
+        expect(m, `Missing CSS rule for ${label}`).not.toBeNull();
+        return m![1]!.trim();
+      };
+
+      const resolveTokenRgb = (
+        expr: string,
+        palette: ReturnType<typeof getFlavorPalette>,
+      ): readonly [number, number, number] => {
+        if (expr.startsWith('#')) {
+          return hexToRgb(expr);
+        }
+        const varMatch = expr.match(/^var\(--ctp-([a-z0-9-]+)\)$/);
+        if (!varMatch) {
+          throw new Error(`Unsupported token color expression: ${expr}`);
+        }
+        const tokenName = varMatch[1]!;
+        if (tokenName === 'bg-crust') return palette.colors.crust.rgb;
+        if (tokenName === 'bg-mantle') return palette.colors.mantle.rgb;
+        if (tokenName === 'bg') return palette.colors.base.rgb;
+        const color = palette.colors[tokenName as keyof typeof palette.colors];
+        if (!color) {
+          throw new Error(`Unknown Catppuccin palette token: --ctp-${tokenName}`);
+        }
+        return color.rgb;
+      };
+
+      const darkCodeBgExpr = extractCssDecl(/\.preview-code\s*\{[^}]*background:\s*([^;]+);/, '.preview-code');
+      const lightCodeBgExpr = extractCssDecl(
+        /:root\[data-ctp-dark="false"\]\s+\.preview-code\s*\{[^}]*background:\s*([^;]+);/,
+        'light .preview-code',
+      );
+      expect(lightCodeBgExpr.toLowerCase()).toBe('#ffffff');
+
+      const darkTokenExprs = new Map<string, string>();
+      const lightTokenExprs = new Map<string, string>();
+      for (const tok of TOKENS) {
+        const darkM = OPTIONS_CSS.match(new RegExp(`(?:^|\\n)\\.${tok}\\s*\\{\\s*color:\\s*([^;]+);`));
+        expect(darkM, `dark .${tok}`).not.toBeNull();
+        darkTokenExprs.set(tok, darkM![1]!.trim());
+
+        const lightM = OPTIONS_CSS.match(
+          new RegExp(`:root\\[data-ctp-dark="false"\\]\\s+\\.${tok}\\s*\\{\\s*color:\\s*([^;]+);`),
+        );
+        expect(lightM, `light .${tok}`).not.toBeNull();
+        lightTokenExprs.set(tok, lightM![1]!.trim());
+      }
+
+      for (const oledCrust of [false, true] as const) {
+        for (const flavor of FLAVOR_IDS) {
+          const palette = getFlavorPalette(flavor, oledCrust);
+          const bgRgb = resolveTokenRgb(palette.dark ? darkCodeBgExpr : lightCodeBgExpr, palette);
+          const tokenMap = palette.dark ? darkTokenExprs : lightTokenExprs;
+
+          for (const tok of TOKENS) {
+            const fgRgb = resolveTokenRgb(tokenMap.get(tok)!, palette);
+            const ratio = contrastRatio(fgRgb, bgRgb);
+            expect(
+              ratio,
+              `.preview-code .${tok} in ${flavor}${oledCrust ? ' (oled)' : ''} (${ratio.toFixed(2)}:1)`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
     });
   });
 });

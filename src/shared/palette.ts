@@ -495,7 +495,7 @@ export function generatePaletteCss(options: PaletteCssOptions): string {
       `--ctp-border:${c.surface1.hex};` +
       `--ctp-border-strong:${c.surface2.hex};` +
       `--ctp-link:${accentColor.hex};` +
-      `--ctp-selection-bg:rgba(${accentRgbCsv},0.28);` +
+      `--ctp-selection-bg:rgba(${accentRgbCsv},0.22);` +
       `--ctp-selection-fg:${c.text.hex};` +
       `--ctp-code-bg:${c.mantle.hex};`,
   );
@@ -543,7 +543,7 @@ export function getPaletteCssVariables(
   vars['--ctp-border'] = c.surface1.hex;
   vars['--ctp-border-strong'] = c.surface2.hex;
   vars['--ctp-link'] = accentColor.hex;
-  vars['--ctp-selection-bg'] = `rgba(${accentRgbCsv}, 0.28)`;
+  vars['--ctp-selection-bg'] = `rgba(${accentRgbCsv}, 0.22)`;
   vars['--ctp-selection-fg'] = c.text.hex;
   vars['--ctp-code-bg'] = c.mantle.hex;
 

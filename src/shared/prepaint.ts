@@ -447,7 +447,8 @@ function collectAdapterScopedHosts(
  * - Returns `[]` when global theming is disabled.
  * - Returns `['http://*\/*', 'https://*\/*']` when `adaptiveFallback` is enabled.
  * - When `adaptiveFallback` is disabled, scopes pre-paint strictly to enabled
- *   curated adapters and enabled per-site rules so unadapted sites never flash.
+ *   curated adapters and enabled `mode: 'adaptive'` per-site rules so unadapted
+ *   sites never flash.
  */
 export function computePrepaintMatchPatterns(
   settings: ExtensionSettings,
@@ -481,7 +482,7 @@ export function computePrepaintMatchPatterns(
   }
 
   for (const rule of Object.values(settings.siteRules)) {
-    if (!rule.enabled || rule.mode === 'off') {
+    if (!rule.enabled || rule.mode !== 'adaptive') {
       continue;
     }
     addHostMatchPatterns(rule.hostname, patterns);

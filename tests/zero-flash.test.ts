@@ -2015,4 +2015,43 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     );
     expect(disabledLocalhostExcludes).toContain('*://localhost/*');
   });
+
+  it('does not over-register ctp-prepaint for mode: auto/curated siteRules when adaptiveFallback is false (Round 20 P1 #1 & #4)', () => {
+    const patterns = computePrepaintMatchPatterns(
+      {
+        ...createDefaultSettings(),
+        adaptiveFallback: false,
+        disabledAdapters: ['youtube'],
+        siteRules: {
+          'example.com': createDefaultSiteRule('example.com', { enabled: true, mode: 'auto' }),
+          'unadapted.example': createDefaultSiteRule('unadapted.example', {
+            enabled: true,
+            mode: 'curated',
+          }),
+          'google.com': createDefaultSiteRule('google.com', { enabled: true, mode: 'auto' }),
+          'youtube.com': createDefaultSiteRule('youtube.com', { enabled: true, mode: 'auto' }),
+          'blog.example.org': createDefaultSiteRule('blog.example.org', {
+            enabled: true,
+            mode: 'adaptive',
+          }),
+        },
+      },
+      ADAPTER_METADATA,
+    );
+
+    // Unadapted auto/curated rules, disabled curated adapters, and blanket google.com wildcards MUST be excluded
+    expect(patterns).not.toContain('*://example.com/*');
+    expect(patterns).not.toContain('*://*.example.com/*');
+    expect(patterns).not.toContain('*://unadapted.example/*');
+    expect(patterns).not.toContain('*://*.unadapted.example/*');
+    expect(patterns).not.toContain('*://youtube.com/*');
+    expect(patterns).not.toContain('*://*.youtube.com/*');
+    expect(patterns).not.toContain('*://*.google.com/*');
+
+    // Scoped enabled Google adapters and explicit mode: 'adaptive' siteRules MUST still be included
+    expect(patterns).toContain('*://www.google.com/*');
+    expect(patterns).toContain('*://mail.google.com/*');
+    expect(patterns).toContain('*://blog.example.org/*');
+    expect(patterns).toContain('*://*.blog.example.org/*');
+  });
 });
