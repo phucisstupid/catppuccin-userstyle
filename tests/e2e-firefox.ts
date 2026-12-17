@@ -380,15 +380,59 @@ async function main(): Promise<void> {
     const extOrigin = `moz-extension://${FIXED_EXTENSION_UUID}`;
 
     // -----------------------------------------------------------------------
-    // Check 1: Real Firefox MV3 Optional Host-Permissions Flow (`permissions.request` -> `onAdded`)
+    // Check 1: Real Firefox MV3 Optional Host-Permissions Flow (`permissions.remove` -> `onRemoved` -> `permissions.request` -> `onAdded`)
     // -----------------------------------------------------------------------
-    // 1a. Open local fixture tab FIRST while host permissions are NOT granted -> must remain unthemed
-    const httpCreated = await bidi.send('browsingContext.create', { type: 'tab' });
-    const httpCtx = String(httpCreated.context ?? '');
+    // Note: Firefox `webExtension.install` (temporary add-on) auto-grants manifest
+    // `host_permissions` by default, unlike signed AMO MV3 installs. Open Options
+    // first and revoke `['http://*/*', 'https://*/*']` live so we exercise the real
+    // ungranted -> banner visible -> `permissions.request()` -> `onAdded` -> open-tab
+    // auto-injection path end-to-end.
     const optCreated = await bidi.send('browsingContext.create', { type: 'tab' });
     const optCtx = String(optCreated.context ?? '');
+    const httpCreated = await bidi.send('browsingContext.create', { type: 'tab' });
+    const httpCtx = String(httpCreated.context ?? '');
 
     try {
+      // 1a. Open Options tab and revoke temporary-addon auto-granted host permissions
+      await bidi.send('browsingContext.navigate', {
+        context: optCtx,
+        url: `${extOrigin}/ui/options/options.html`,
+        wait: 'complete',
+      });
+      await waitUntil(
+        () =>
+          bidi.evaluateJson<boolean>(
+            optCtx,
+            `Boolean(document.getElementById('host-permission-banner') && document.getElementById('grant-host-permission-btn'))`,
+          ),
+        10_000,
+        'Firefox Options UI mounted',
+      );
+      await bidi.evaluateJson<boolean>(
+        optCtx,
+        `(async () => {
+          await browser.permissions.remove({ origins: ['http://*/*', 'https://*/*'] });
+          return !(await browser.permissions.contains({ origins: ['http://*/*', 'https://*/*'] }));
+        })()`,
+      );
+
+      // 1b. Confirm `#host-permission-banner` becomes visible via live `permissions.onRemoved` sync
+      await waitUntil(
+        () =>
+          bidi.evaluateJson<boolean>(
+            optCtx,
+            `(async () => {
+              const banner = document.getElementById('host-permission-banner');
+              const btn = document.getElementById('grant-host-permission-btn');
+              const granted = await browser.permissions.contains({ origins: ['http://*/*', 'https://*/*'] });
+              return Boolean(banner && !banner.hidden && btn && !granted);
+            })()`,
+          ),
+        10_000,
+        'Firefox Options #host-permission-banner visible after host-permissions revoke',
+      );
+
+      // 1c. Open local fixture tab while host permissions are revoked -> must remain unthemed
       await bidi.send('browsingContext.navigate', {
         context: httpCtx,
         url: `${baseUrl}/page-a`,
@@ -412,27 +456,7 @@ async function main(): Promise<void> {
         );
       }
 
-      // 1b. Open Options tab and confirm `#host-permission-banner` is visible while ungranted
-      await bidi.send('browsingContext.navigate', {
-        context: optCtx,
-        url: `${extOrigin}/ui/options/options.html`,
-        wait: 'complete',
-      });
-      await waitUntil(
-        () =>
-          bidi.evaluateJson<boolean>(
-            optCtx,
-            `(() => {
-              const banner = document.getElementById('host-permission-banner');
-              const btn = document.getElementById('grant-host-permission-btn');
-              return Boolean(banner && !banner.hidden && btn);
-            })()`,
-          ),
-        10_000,
-        'Firefox Options #host-permission-banner visible before host-permissions grant',
-      );
-
-      // 1c. Trigger `#grant-host-permission-btn` click with real BiDi `userActivation: true`
+      // 1d. Trigger `#grant-host-permission-btn` click with real BiDi `userActivation: true`
       await bidi.evaluateUserActivatedSync(
         optCtx,
         `(() => {

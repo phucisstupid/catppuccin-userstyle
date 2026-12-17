@@ -1866,8 +1866,8 @@ async function runLinkNavigationZeroFlashCheck(
     if (pageACheck.prepaintRootBg !== 'rgb(30, 30, 46)') {
       throw new Error(`Page A cold prepaint failed: expected rgb(30, 30, 46), got ${pageACheck.prepaintRootBg}`);
     }
-    if (!pageACheck.sessionKeys.some((k) => k.startsWith('ctp_warm_v2:'))) {
-      throw new Error(`Page A did not populate extension-private storage.session: ${JSON.stringify(pageACheck.sessionKeys)}`);
+    if (pageACheck.sessionKeys.some((k) => k.startsWith('ctp_warm_v2:'))) {
+      throw new Error(`Non-curated 127.0.0.1 unexpectedly wrote warm-cache entries: ${JSON.stringify(pageACheck.sessionKeys)}`);
     }
     if (pageACheck.hostLocalLen !== 0 || pageACheck.hostSessionLen !== 0) {
       throw new Error(`Zero host storage invariant violated on Page A: localStorage=${pageACheck.hostLocalLen}, sessionStorage=${pageACheck.hostSessionLen}`);
