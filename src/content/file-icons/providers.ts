@@ -961,8 +961,7 @@ const TANGLED_REPLACEMENTS: readonly ReplacementSelectorSet[] = [
         'tree-directory',
         '.diff-file-tree .tree-directory',
       ),
-    styles:
-      '.diff-file-tree .tree-directory .tree-name::before{width:14px;height:14px;margin-right:8px;vertical-align:-2px;}',
+    styles: `.diff-file-tree .tree-directory[${FILE_ICONS_ATTR}] .tree-name::before{width:14px;height:14px;margin-right:8px;vertical-align:-2px;}`,
   },
 ];
 

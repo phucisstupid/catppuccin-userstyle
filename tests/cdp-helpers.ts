@@ -1,7 +1,7 @@
 /**
  * Shared Chrome DevTools Protocol (CDP) client & local Chromium discovery helpers
- * used across `tests/e2e-extension.ts`, `tests/visual-verify.ts`,
- * `tests/youtube-live-audit.ts`, and `tests/options-screenshots.ts`.
+ * used across `tests/e2e-extension.ts`, `tests/e2e-firefox.ts`, and
+ * `tests/visual-verify.ts`.
  *
  * Zero external dependencies — uses Node's built-in `WebSocket`, `node:fs`, `node:net`.
  */

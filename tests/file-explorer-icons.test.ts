@@ -17,6 +17,7 @@ import {
   OPEN_ICON_CSS_VAR,
   resetFileIconsPackCache,
 } from '../src/content/file-explorer-icons';
+import { getReplacementsForProvider } from '../src/content/file-icons/providers';
 import { FileIconsStyleSheetManager } from '../src/content/file-icons/styles';
 import {
   CONTENT_OBSERVERS_ACTIVE_KEY,
@@ -2026,5 +2027,56 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     // Built-in providers still strip `www.` cleanly (e.g. www.github.com -> 'github')
     expect(matchFileExplorerProvider('www.github.com', cfgWww)).toBe('github');
     expect(matchFileExplorerProvider('github.com', cfgWww)).toBe('github');
+  });
+
+  it('scopes every custom provider styles rule across all 7 built-in providers and custom with [data-catppuccin-file-explorer-icons] (Round 34 #1)', () => {
+    const providers: ReadonlyArray<FileExplorerProviderId | 'custom'> = [
+      ...FILE_EXPLORER_PROVIDER_IDS,
+      'custom',
+    ];
+    let checkedRules = 0;
+
+    for (const provider of providers) {
+      const sets = getReplacementsForProvider(provider);
+      expect(sets.length, `provider ${provider} replacements`).toBeGreaterThan(0);
+
+      for (const set of sets) {
+        if (!set.styles) continue;
+        // Split each CSS rule block (`selectorList { declarations }`) and verify every comma-separated
+        // top-level selector strictly includes `[data-catppuccin-file-explorer-icons]`!
+        const ruleBlocks = set.styles.match(/[^{}]+\{[^{}]*\}/g) ?? [];
+        expect(ruleBlocks.length, `${provider} (${set.row}) styles should parse into rules`).toBeGreaterThan(0);
+        for (const block of ruleBlocks) {
+          const selectorList = block.slice(0, block.indexOf('{')).trim();
+          // Split selector list on top-level commas (outside parentheses/brackets)
+          const selectors: string[] = [];
+          let depthParen = 0;
+          let depthBracket = 0;
+          let start = 0;
+          for (let i = 0; i < selectorList.length; i++) {
+            const ch = selectorList[i];
+            if (ch === '(') depthParen++;
+            else if (ch === ')') depthParen--;
+            else if (ch === '[') depthBracket++;
+            else if (ch === ']') depthBracket--;
+            else if (ch === ',' && depthParen === 0 && depthBracket === 0) {
+              selectors.push(selectorList.slice(start, i).trim());
+              start = i + 1;
+            }
+          }
+          selectors.push(selectorList.slice(start).trim());
+
+          for (const sel of selectors) {
+            expect(
+              sel,
+              `unscoped custom style selector in provider=${provider} (${set.row})`,
+            ).toContain(`[${FILE_ICONS_ATTR}]`);
+            checkedRules++;
+          }
+        }
+      }
+    }
+
+    expect(checkedRules).toBeGreaterThanOrEqual(8);
   });
 });
