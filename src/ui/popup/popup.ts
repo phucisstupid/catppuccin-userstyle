@@ -744,6 +744,10 @@ async function initPopup(): Promise<void> {
   }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => {
+    void initPopup();
+  });
+} else {
   void initPopup();
-});
+}

@@ -310,6 +310,10 @@ async function initOptions(): Promise<void> {
   }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => {
+    void initOptions();
+  });
+} else {
   void initOptions();
-});
+}

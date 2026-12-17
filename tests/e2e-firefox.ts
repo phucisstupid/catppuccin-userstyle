@@ -215,13 +215,234 @@ async function waitUntil(
   fn: () => Promise<boolean>,
   timeoutMs: number,
   label: string,
+  onTimeout?: () => Promise<string>,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await fn()) return;
     await wait(120);
   }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${label}`);
+  const detail = onTimeout
+    ? await onTimeout().catch((err) => `diagnostic error: ${String(err)}`)
+    : '';
+  throw new Error(
+    `Timed out after ${timeoutMs}ms waiting for: ${label}${detail ? ` (${detail})` : ''}`,
+  );
+}
+
+interface BiDiContextTreeNode {
+  context?: string;
+  url?: string;
+  children?: BiDiContextTreeNode[];
+}
+
+interface BiDiRealmInfo {
+  realm?: string;
+  origin?: string;
+  type?: string;
+  context?: string;
+}
+
+function collectTopLevelContexts(
+  treeResult: Record<string, unknown>,
+): Array<{ context: string; url: string }> {
+  const nodes = (treeResult.contexts as BiDiContextTreeNode[] | undefined) ?? [];
+  return nodes
+    .filter((n): n is { context: string; url?: string } => typeof n.context === 'string')
+    .map((n) => ({ context: n.context, url: String(n.url ?? '') }));
+}
+
+/**
+ * Open a `moz-extension://` page cleanly across both Firefox 140 ESR and
+ * Firefox latest (145+/162+), where `browsingContext.navigate` to
+ * `moz-extension://` may be restricted in standard content contexts.
+ *
+ * Strategy:
+ * 1. Try standard `browsingContext.create` + `browsingContext.navigate` (fast path).
+ * 2. If Firefox rejects `moz-extension://` navigation (`unsupported operation` /
+ *    `not allowed in this context`), locate an active extension realm via
+ *    `script.getRealms` (e.g. MV3 background event page or an already-open
+ *    extension tab) and open the tab natively via `browser.tabs.create({ url })`.
+ */
+async function openExtensionTab(
+  bidi: BiDiClient,
+  extOrigin: string,
+  relPath: string,
+): Promise<string> {
+  const url = `${extOrigin}/${relPath}`;
+  const created = await bidi.send('browsingContext.create', { type: 'tab' });
+  const ctx = String(created.context ?? '');
+
+  try {
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url,
+      wait: 'complete',
+    });
+    return ctx;
+  } catch (navErr) {
+    const message = navErr instanceof Error ? navErr.message : String(navErr);
+    if (!/not allowed in this context|unsupported operation/i.test(message)) {
+      throw navErr;
+    }
+    await bidi.send('browsingContext.close', { context: ctx }).catch(() => {});
+
+    const beforeTree = await bidi.send('browsingContext.getTree', {});
+    const beforeIds = new Set(collectTopLevelContexts(beforeTree).map((c) => c.context));
+
+    // Find an active realm belonging to our extension (background event page or open extension tab)
+    let extRealmId = '';
+    await waitUntil(
+      async () => {
+        const realmsRes = await bidi.send('script.getRealms', {});
+        const realms = (realmsRes.realms as BiDiRealmInfo[] | undefined) ?? [];
+        const match = realms.find(
+          (r) => typeof r.realm === 'string' && r.origin === extOrigin,
+        );
+        if (match?.realm) {
+          extRealmId = match.realm;
+          return true;
+        }
+        return false;
+      },
+      10_000,
+      `extension realm for ${extOrigin}`,
+      async () => {
+        const realmsRes = await bidi.send('script.getRealms', {});
+        return JSON.stringify(realmsRes.realms);
+      },
+    );
+
+    const openRes = await bidi.send('script.evaluate', {
+      expression: `(async () => {
+        const tab = await browser.tabs.create({ url: ${JSON.stringify(url)}, active: true });
+        return tab?.id ?? -1;
+      })()`,
+      target: { realm: extRealmId },
+      awaitPromise: true,
+    });
+    if (openRes.type === 'exception') {
+      const details = openRes.exceptionDetails as { text?: string } | undefined;
+      throw new Error(
+        `Failed to open extension tab ${url} via browser.tabs.create: ${details?.text ?? JSON.stringify(openRes)}`,
+      );
+    }
+
+    let openedCtx = '';
+    await waitUntil(
+      async () => {
+        const tree = await bidi.send('browsingContext.getTree', {});
+        const contexts = collectTopLevelContexts(tree);
+        const match = contexts.find(
+          (c) => !beforeIds.has(c.context) && c.url.startsWith(url),
+        );
+        if (match) {
+          openedCtx = match.context;
+          return true;
+        }
+        return false;
+      },
+      10_000,
+      `browsingContext for ${url} via browser.tabs.create`,
+      async () => {
+        const tree = await bidi.send('browsingContext.getTree', {});
+        return JSON.stringify(collectTopLevelContexts(tree));
+      },
+    );
+
+    await waitUntil(
+      () =>
+        bidi.evaluateJson<boolean>(
+          openedCtx,
+          `location.href.startsWith(${JSON.stringify(url)}) && document.readyState === 'complete'`,
+        ),
+      10_000,
+      `${url} readyState === 'complete'`,
+    );
+    return openedCtx;
+  }
+}
+
+async function reloadExtensionTab(
+  bidi: BiDiClient,
+  ctx: string,
+): Promise<void> {
+  try {
+    await bidi.send('browsingContext.reload', { context: ctx, wait: 'complete' });
+    return;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!/not allowed in this context|unsupported operation/i.test(message)) {
+      throw err;
+    }
+  }
+
+  await bidi.evaluateJson<boolean>(
+    ctx,
+    `(() => { window.__ctpPreReloadToken = 1; location.reload(); return true; })()`,
+  );
+  await waitUntil(
+    async () => {
+      try {
+        return await bidi.evaluateJson<boolean>(
+          ctx,
+          `window.__ctpPreReloadToken === undefined && document.readyState === 'complete'`,
+        );
+      } catch {
+        return false;
+      }
+    },
+    10_000,
+    'extension tab reload complete',
+  );
+}
+
+/**
+ * Click a DOM element using a real trusted WebDriver BiDi pointer action
+ * (activates the tab first so Gecko runs with real `isHandlingUserInput`
+ * for `browser.permissions.request()`).
+ */
+async function performTrustedClick(
+  bidi: BiDiClient,
+  ctx: string,
+  selector: string,
+): Promise<void> {
+  await bidi.send('browsingContext.activate', { context: ctx });
+  const center = await bidi.evaluateJson<{ x: number; y: number; width: number; height: number }>(
+    ctx,
+    `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) throw new Error('Missing element ' + ${JSON.stringify(selector)});
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = el.getBoundingClientRect();
+      return {
+        x: Math.round(r.left + r.width / 2),
+        y: Math.round(r.top + r.height / 2),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      };
+    })()`,
+  );
+  if (center.width <= 0 || center.height <= 0) {
+    throw new Error(`Element ${selector} is not visible for trusted click: ${JSON.stringify(center)}`);
+  }
+
+  await bidi.send('input.performActions', {
+    context: ctx,
+    actions: [
+      {
+        type: 'pointer',
+        id: 'mouse',
+        parameters: { pointerType: 'mouse' },
+        actions: [
+          { type: 'pointerMove', origin: 'viewport', x: center.x, y: center.y },
+          { type: 'pointerDown', button: 0 },
+          { type: 'pointerUp', button: 0 },
+        ],
+      },
+    ],
+  });
+  await bidi.send('input.releaseActions', { context: ctx }).catch(() => {});
 }
 
 function startFixtureServer(): Promise<{ server: http.Server; baseUrl: string }> {
@@ -308,6 +529,7 @@ async function launchFirefoxWithBiDi(
       ...process.env,
       MOZ_HEADLESS: '1',
       MOZ_DISABLE_AUTO_SAFE_MODE: '1',
+      MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1',
     },
   });
 
@@ -387,23 +609,22 @@ async function main(): Promise<void> {
     // first and revoke `['http://*/*', 'https://*/*']` live so we exercise the real
     // ungranted -> banner visible -> `permissions.request()` -> `onAdded` -> open-tab
     // auto-injection path end-to-end.
-    const optCreated = await bidi.send('browsingContext.create', { type: 'tab' });
-    const optCtx = String(optCreated.context ?? '');
+    const optCtx = await openExtensionTab(bidi, extOrigin, 'ui/options/options.html');
     const httpCreated = await bidi.send('browsingContext.create', { type: 'tab' });
     const httpCtx = String(httpCreated.context ?? '');
 
     try {
-      // 1a. Open Options tab and revoke temporary-addon auto-granted host permissions
-      await bidi.send('browsingContext.navigate', {
-        context: optCtx,
-        url: `${extOrigin}/ui/options/options.html`,
-        wait: 'complete',
-      });
+      // 1a. Wait for Options UI to finish bootstrapping and revoke temporary-addon host permissions
       await waitUntil(
         () =>
           bidi.evaluateJson<boolean>(
             optCtx,
-            `Boolean(document.getElementById('host-permission-banner') && document.getElementById('grant-host-permission-btn'))`,
+            `Boolean(
+              document.getElementById('host-permission-banner') &&
+              document.getElementById('grant-host-permission-btn') &&
+              !document.getElementById('options-root')?.inert &&
+              document.querySelector('#opt-flavor-grid [data-flavor="latte"]')
+            )`,
           ),
         10_000,
         'Firefox Options UI mounted',
@@ -425,7 +646,7 @@ async function main(): Promise<void> {
               const banner = document.getElementById('host-permission-banner');
               const btn = document.getElementById('grant-host-permission-btn');
               const granted = await browser.permissions.contains({ origins: ['http://*/*', 'https://*/*'] });
-              return Boolean(banner && !banner.hidden && btn && !granted);
+              return Boolean(banner && !banner.hidden && btn && !btn.disabled && !granted);
             })()`,
           ),
         10_000,
@@ -456,17 +677,11 @@ async function main(): Promise<void> {
         );
       }
 
-      // 1d. Trigger `#grant-host-permission-btn` click with real BiDi `userActivation: true`
-      await bidi.evaluateUserActivatedSync(
-        optCtx,
-        `(() => {
-          const btn = document.getElementById('grant-host-permission-btn');
-          if (!btn) throw new Error('Missing #grant-host-permission-btn');
-          btn.click();
-        })()`,
-      );
+      // 1d. Activate Options tab and click `#grant-host-permission-btn` with a real trusted
+      //     BiDi pointer click (satisfies Gecko `isHandlingUserInput` for `browser.permissions.request()`)
+      await performTrustedClick(bidi, optCtx, '#grant-host-permission-btn');
 
-      // 1d. Banner MUST hide and `browser.permissions.contains` MUST report granted
+      // 1e. Banner MUST hide and `browser.permissions.contains` MUST report granted
       await waitUntil(
         () =>
           bidi.evaluateJson<boolean>(
@@ -479,6 +694,21 @@ async function main(): Promise<void> {
           ),
         10_000,
         'Firefox MV3 host permissions granted and #host-permission-banner hidden',
+        async () => {
+          const diag = await bidi.evaluateJson<Record<string, unknown>>(
+            optCtx,
+            `(async () => ({
+              bannerHidden: document.getElementById('host-permission-banner')?.hidden ?? null,
+              btnDisabled: document.getElementById('grant-host-permission-btn')?.disabled ?? null,
+              rootInert: document.getElementById('options-root')?.inert ?? null,
+              toastText: document.getElementById('options-toast')?.textContent ?? null,
+              toastClass: document.getElementById('options-toast')?.className ?? null,
+              containsOrigins: await browser.permissions.contains({ origins: ['http://*/*', 'https://*/*'] }),
+              allPermissions: await browser.permissions.getAll(),
+            }))()`,
+          );
+          return JSON.stringify({ ...diag, uncaughtErrors });
+        },
       );
 
       // 1e. ALREADY-OPEN `/page-a` tab MUST be themed automatically via `permissions.onAdded` -> `injectContentIntoOpenTabs()`
@@ -531,7 +761,7 @@ async function main(): Promise<void> {
         'Firefox Options Latte + Blue persisted to browser.storage.local',
       );
 
-      await bidi.send('browsingContext.reload', { context: optCtx, wait: 'complete' });
+      await reloadExtensionTab(bidi, optCtx);
       await waitUntil(
         () =>
           bidi.evaluateJson<boolean>(
@@ -765,14 +995,8 @@ async function main(): Promise<void> {
     // -----------------------------------------------------------------------
     // Check 5: Real Firefox Popup Page
     // -----------------------------------------------------------------------
-    const popCreated = await bidi.send('browsingContext.create', { type: 'tab' });
-    const popCtx = String(popCreated.context ?? '');
+    const popCtx = await openExtensionTab(bidi, extOrigin, 'ui/popup/popup.html');
     try {
-      await bidi.send('browsingContext.navigate', {
-        context: popCtx,
-        url: `${extOrigin}/ui/popup/popup.html`,
-        wait: 'complete',
-      });
       await waitUntil(
         () =>
           bidi.evaluateJson<boolean>(

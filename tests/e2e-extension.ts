@@ -213,26 +213,33 @@ async function waitUntil(
   fn: () => Promise<boolean>,
   timeoutMs: number,
   label: string,
+  onTimeout?: () => Promise<string>,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await fn()) return;
     await wait(100);
   }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${label}`);
+  const detail = onTimeout
+    ? await onTimeout().catch((err) => `diagnostic error: ${String(err)}`)
+    : '';
+  throw new Error(
+    `Timed out after ${timeoutMs}ms waiting for: ${label}${detail ? ` (${detail})` : ''}`,
+  );
 }
 
-async function openAttachedPage(
-  browserCdp: CdpClient,
-  url: string,
-): Promise<{
+interface AttachedPage {
   targetId: string;
   sessionId: string;
   consoleErrors: string[];
   pageErrors: string[];
-}> {
-  const created = await browserCdp.send('Target.createTarget', { url });
-  const targetId = String(created.targetId ?? '');
+}
+
+async function attachToPageTarget(
+  browserCdp: CdpClient,
+  targetId: string,
+  expectedUrl: string,
+): Promise<AttachedPage> {
   const attached = await browserCdp.send('Target.attachToTarget', {
     targetId,
     flatten: true,
@@ -260,12 +267,88 @@ async function openAttachedPage(
   await browserCdp.send('Runtime.enable', {}, sessionId);
   await waitUntil(
     async () =>
-      (await browserCdp.evaluate<string>('document.readyState', sessionId)) === 'complete',
+      browserCdp.evaluate<boolean>(
+        `(() => {
+          const href = String(location.href || '');
+          const urlMatches = ${JSON.stringify(expectedUrl)} === 'about:blank'
+            ? true
+            : href !== 'about:blank' && href !== '';
+          return urlMatches && document.readyState === 'complete';
+        })()`,
+        sessionId,
+      ),
     10_000,
-    `load ${url}`,
+    `load ${expectedUrl}`,
+    async () =>
+      browserCdp.evaluate<string>(
+        `JSON.stringify({ href: location.href, readyState: document.readyState, title: document.title })`,
+        sessionId,
+      ),
   );
   await wait(250);
   return { targetId, sessionId, consoleErrors, pageErrors };
+}
+
+async function openAttachedPage(
+  browserCdp: CdpClient,
+  url: string,
+): Promise<AttachedPage> {
+  const created = await browserCdp.send('Target.createTarget', { url });
+  const targetId = String(created.targetId ?? '');
+  return attachToPageTarget(browserCdp, targetId, url);
+}
+
+/**
+ * Open an extension page (`options.html` or `popup.html`) via the live MV3
+ * service worker's `chrome.tabs.create()` and attach to the committed `page`
+ * target. This avoids Chrome 145+/RenderDocument CDP `Target.createTarget`
+ * process-swap races on `chrome-extension://` URLs.
+ */
+async function openExtensionPage(
+  browserCdp: CdpClient,
+  swSessionId: string,
+  url: string,
+): Promise<AttachedPage> {
+  const beforeRes = await browserCdp.send('Target.getTargets');
+  const beforeIds = new Set(
+    ((beforeRes.targetInfos as CdpTargetInfo[] | undefined) ?? [])
+      .map((info) => info.targetId)
+      .filter((id): id is string => Boolean(id)),
+  );
+
+  await browserCdp.evaluate(
+    `(async () => chrome.tabs.create({ url: ${JSON.stringify(url)}, active: true }))()`,
+    swSessionId,
+  );
+
+  let foundTargetId = '';
+  await waitUntil(
+    async () => {
+      const res = await browserCdp.send('Target.getTargets');
+      const infos = (res.targetInfos as CdpTargetInfo[] | undefined) ?? [];
+      const match = infos.find(
+        (info) =>
+          info.type === 'page' &&
+          typeof info.targetId === 'string' &&
+          !beforeIds.has(info.targetId) &&
+          typeof info.url === 'string' &&
+          info.url.startsWith(url),
+      );
+      if (match?.targetId) {
+        foundTargetId = match.targetId;
+        return true;
+      }
+      return false;
+    },
+    10_000,
+    `target for extension page ${url}`,
+    async () => {
+      const res = await browserCdp.send('Target.getTargets');
+      return JSON.stringify(res.targetInfos);
+    },
+  );
+
+  return attachToPageTarget(browserCdp, foundTargetId, url);
 }
 
 async function main(): Promise<void> {
@@ -293,13 +376,28 @@ async function main(): Promise<void> {
       flatten: true,
     });
     const swSessionId = String(swAttach.sessionId ?? '');
+    const swErrors: string[] = [];
+    browserCdp.on('Runtime.consoleAPICalled', (params, evSessionId) => {
+      if (evSessionId !== swSessionId) return;
+      if (params.type === 'error') {
+        const args = (params.args as Array<{ value?: unknown; description?: string }>) ?? [];
+        swErrors.push(args.map((a) => String(a.value ?? a.description ?? '')).join(' '));
+      }
+    });
+    browserCdp.on('Runtime.exceptionThrown', (params, evSessionId) => {
+      if (evSessionId !== swSessionId) return;
+      const details = params.exceptionDetails as
+        | { text?: string; exception?: { description?: string } }
+        | undefined;
+      swErrors.push(details?.exception?.description ?? details?.text ?? 'SW uncaught exception');
+    });
     await browserCdp.send('Runtime.enable', {}, swSessionId);
 
     // -----------------------------------------------------------------------
     // Check 1: Real Options Page in Tab (verifies P0 #1 sender auth fix!)
     // -----------------------------------------------------------------------
     const optionsUrl = `chrome-extension://${extensionId}/ui/options/options.html`;
-    const optPage = await openAttachedPage(browserCdp, optionsUrl);
+    const optPage = await openExtensionPage(browserCdp, swSessionId, optionsUrl);
 
     try {
       await waitUntil(
@@ -308,8 +406,24 @@ async function main(): Promise<void> {
             `Boolean(document.querySelector('#opt-flavor-grid [data-flavor="latte"]') && document.querySelector('#opt-accent-grid [data-accent="blue"]'))`,
             optPage.sessionId,
           ),
-        5000,
+        10_000,
         'Options controls rendered',
+        async () => {
+          const domDiag = await browserCdp.evaluate<string>(
+            `JSON.stringify({
+              href: location.href,
+              readyState: document.readyState,
+              title: document.title,
+              hasRoot: Boolean(document.getElementById('options-root')),
+              rootInert: Boolean(document.getElementById('options-root')?.inert),
+              flavorHtml: document.getElementById('opt-flavor-grid')?.innerHTML?.slice(0, 120) ?? null,
+              hasChromeRuntime: Boolean(globalThis.chrome?.runtime?.id),
+              hasBrowserRuntime: Boolean(globalThis.browser?.runtime?.id),
+            })`,
+            optPage.sessionId,
+          );
+          return `dom=${domDiag}, consoleErrors=${JSON.stringify(optPage.consoleErrors)}, pageErrors=${JSON.stringify(optPage.pageErrors)}, swErrors=${JSON.stringify(swErrors)}`;
+        },
       );
 
       // Click Latte + Blue in real Options tab
@@ -498,7 +612,7 @@ async function main(): Promise<void> {
     // -----------------------------------------------------------------------
     // Check 3: Warm-Cache Flavor-Switch Purge + Live Open-Tab & Per-Site Prepaint Yield
     // -----------------------------------------------------------------------
-    const switchOptPage = await openAttachedPage(browserCdp, optionsUrl);
+    const switchOptPage = await openExtensionPage(browserCdp, swSessionId, optionsUrl);
     const liveSwitchTab = await openAttachedPage(browserCdp, `${baseUrl}/page-b`);
     try {
       await waitUntil(
@@ -747,7 +861,7 @@ async function main(): Promise<void> {
     // Check 4: Real Popup Page
     // -----------------------------------------------------------------------
     const popupUrl = `chrome-extension://${extensionId}/ui/popup/popup.html`;
-    const popupPage = await openAttachedPage(browserCdp, popupUrl);
+    const popupPage = await openExtensionPage(browserCdp, swSessionId, popupUrl);
 
     try {
       await waitUntil(
