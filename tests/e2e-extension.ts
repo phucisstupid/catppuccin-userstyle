@@ -190,6 +190,7 @@ async function waitForExtensionServiceWorker(
   timeoutMs = 15_000,
 ): Promise<{ extensionId: string; targetId: string }> {
   const deadline = Date.now() + timeoutMs;
+  const rejectedIds = new Set<string>();
   while (Date.now() < deadline) {
     const res = await browserCdp.send('Target.getTargets');
     const infos = (res.targetInfos as CdpTargetInfo[] | undefined) ?? [];
@@ -201,8 +202,36 @@ async function waitForExtensionServiceWorker(
         info.url.endsWith('/background.js')
       ) {
         const hostMatch = info.url.match(/^chrome-extension:\/\/([^/]+)\//);
-        if (hostMatch?.[1] && info.targetId) {
-          return { extensionId: hostMatch[1], targetId: info.targetId };
+        const extId = hostMatch?.[1];
+        if (!extId || !info.targetId || rejectedIds.has(extId)) {
+          continue;
+        }
+        // Chrome 145+/159+ may run built-in component extensions with `/background.js`;
+        // verify manifest name so we never attach to an unrelated component extension.
+        let probeSessionId = '';
+        try {
+          const attached = await browserCdp.send('Target.attachToTarget', {
+            targetId: info.targetId,
+            flatten: true,
+          });
+          probeSessionId = String(attached.sessionId ?? '');
+          const manifestName = await browserCdp.evaluate<string>(
+            `String(chrome?.runtime?.getManifest?.()?.name ?? '')`,
+            probeSessionId,
+          );
+          await browserCdp
+            .send('Target.detachFromTarget', { sessionId: probeSessionId })
+            .catch(() => {});
+          if (manifestName === 'Catppuccin Web Theme') {
+            return { extensionId: extId, targetId: info.targetId };
+          }
+          rejectedIds.add(extId);
+        } catch {
+          if (probeSessionId) {
+            await browserCdp
+              .send('Target.detachFromTarget', { sessionId: probeSessionId })
+              .catch(() => {});
+          }
         }
       }
     }
@@ -210,7 +239,7 @@ async function waitForExtensionServiceWorker(
   }
   const finalTargets = await browserCdp.send('Target.getTargets');
   throw new Error(
-    `Extension service worker (background.js) not found within ${timeoutMs}ms. Targets: ${JSON.stringify(finalTargets)}`,
+    `Extension service worker (Catppuccin Web Theme background.js) not found within ${timeoutMs}ms. Targets: ${JSON.stringify(finalTargets)}`,
   );
 }
 
