@@ -87,6 +87,7 @@ export function createIconsView(store: OptionsStore): IconsViewHandle {
   const iconsCustomDomainInput = byId<HTMLInputElement>(
     'icons-custom-domain-input',
   );
+  const iconsAddDomainBtn = byId<HTMLButtonElement>('icons-add-domain-btn');
   const iconsCustomDomainError = byId<HTMLSpanElement>(
     'icons-custom-domain-error',
   );
@@ -97,6 +98,7 @@ export function createIconsView(store: OptionsStore): IconsViewHandle {
   let lastIconPreviewKey = '';
   let lastCustomDomainsKey = '';
   let packLoadStarted = false;
+  let customDomainSaveInFlight = false;
 
   // Build 10 Live Icon Preview Slots once (updated in place on flavor/monochrome/folder changes)
   const iconPreviewHandles: IconPreviewItemHandle[] = [];
@@ -453,8 +455,12 @@ export function createIconsView(store: OptionsStore): IconsViewHandle {
 
   iconsCustomDomainForm.addEventListener('submit', (e) => {
     e.preventDefault();
+    if (customDomainSaveInFlight) {
+      return;
+    }
     clearCustomDomainError();
-    const normalized = normalizeHostname(iconsCustomDomainInput.value);
+    const submittedValue = iconsCustomDomainInput.value;
+    const normalized = normalizeHostname(submittedValue);
     if (!normalized) {
       showCustomDomainError('Enter a valid hostname such as git.company.com.');
       iconsCustomDomainInput.focus();
@@ -480,10 +486,19 @@ export function createIconsView(store: OptionsStore): IconsViewHandle {
 
     nextConfig.customDomains.push(normalized);
     nextConfig.enabled = true;
+    customDomainSaveInFlight = true;
+    iconsAddDomainBtn.disabled = true;
     void (async () => {
-      if (await store.commitPatch({ fileExplorerIcons: nextConfig })) {
-        iconsCustomDomainInput.value = '';
-        store.showToast(`Added ${normalized}`, 'success');
+      try {
+        if (await store.commitPatch({ fileExplorerIcons: nextConfig })) {
+          if (iconsCustomDomainInput.value === submittedValue) {
+            iconsCustomDomainInput.value = '';
+          }
+          store.showToast(`Added ${normalized}`, 'success');
+        }
+      } finally {
+        customDomainSaveInFlight = false;
+        iconsAddDomainBtn.disabled = false;
       }
     })();
   });

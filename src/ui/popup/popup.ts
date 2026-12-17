@@ -25,7 +25,6 @@ import {
   isRestrictedWebHost,
   loadContentSettings,
   normalizeHostname,
-  resolveEffectiveConfig,
   subscribeContentSettings,
 } from '../../shared/storage-light';
 import type {
@@ -276,23 +275,9 @@ async function initPopup(): Promise<void> {
               : 'Checking…';
         siteStatusText.title = '';
       } else if (inExtension && !diagnostics) {
-        const effective = resolveEffectiveConfig(
-          state.settings,
-          state.hostname,
-          state.prefersDark,
-        );
-        if (!effective.enabled) {
-          siteStatusText.textContent = 'Disabled';
-          siteStatusText.title = '';
-        } else if (isRestrictedWebHost(state.hostname)) {
-          siteStatusText.textContent = 'Not active on this page';
-          siteStatusText.title =
-            'Browser policy prevents extensions from theming this page';
-        } else {
-          siteStatusText.textContent = 'Reload tab to activate';
-          siteStatusText.title =
-            'Click Reapply or reload the tab to apply Catppuccin';
-        }
+        siteStatusText.textContent = 'Reload tab to activate';
+        siteStatusText.title =
+          'Click Reapply or reload the tab to apply Catppuccin';
       } else if (
         !diagnostics ||
         !diagnostics.enabled ||

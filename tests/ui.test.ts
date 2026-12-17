@@ -3307,5 +3307,61 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
       expect(reapplyBtn.disabled).toBe(false);
       expect(siteStatusText.textContent).toBe('Auto-theme');
     });
+
+    it('guards #icons-custom-domain-form against duplicate in-flight submits, preserves in-progress typing on save resolution, and clears unchanged input on success (Round 33 #1)', async () => {
+      mountHtmlDocument(OPTIONS_HTML);
+      const mock = installMockChrome({
+        settings: createDefaultSettings(),
+        manualUpdateQueue: true,
+      });
+
+      await import('../src/ui/options/options');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      document.getElementById('tab-icons')!.click();
+      await flushUi();
+
+      const form = document.getElementById('icons-custom-domain-form') as HTMLFormElement;
+      const input = document.getElementById('icons-custom-domain-input') as HTMLInputElement;
+      const addBtn = document.getElementById('icons-add-domain-btn') as HTMLButtonElement;
+      const errEl = document.getElementById('icons-custom-domain-error') as HTMLElement;
+
+      // 1. Submit first domain -> #icons-add-domain-btn disables, duplicate submit is ignored with NO false "already added" error
+      input.value = 'git-one.corp';
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await flushUi();
+      expect(addBtn.disabled).toBe(true);
+      expect(mock.pendingUpdates).toHaveLength(1);
+
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await flushUi();
+      expect(mock.pendingUpdates).toHaveLength(1);
+      expect(errEl.hidden).toBe(true);
+      expect(errEl.textContent).toBe('');
+
+      // 2. User begins typing a second domain while first save is still in flight -> MUST NOT be wiped when first save resolves!
+      input.value = 'git-two.corp';
+      mock.pendingUpdates[0]!.resolve();
+      await flushUi();
+      expect(addBtn.disabled).toBe(false);
+      expect(input.value).toBe('git-two.corp');
+      expect(mock.getCurrentSettings().fileExplorerIcons.customDomains).toContain('git-one.corp');
+
+      // 3. Submit unchanged second domain -> clears cleanly on success
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await flushUi();
+      expect(addBtn.disabled).toBe(true);
+      expect(mock.pendingUpdates).toHaveLength(2);
+
+      mock.pendingUpdates[1]!.resolve();
+      await flushUi();
+      expect(addBtn.disabled).toBe(false);
+      expect(input.value).toBe('');
+      expect(mock.getCurrentSettings().fileExplorerIcons.customDomains).toEqual([
+        'git-one.corp',
+        'git-two.corp',
+      ]);
+    });
   });
 });
