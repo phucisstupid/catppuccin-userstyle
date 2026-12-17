@@ -14,6 +14,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # scripts/lint.ts relies on TypeScript's JS Compiler API (removed in TS 7 native Go port)
+    ignore:
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "github-actions"
     directory: "/"

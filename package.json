@@ -31,15 +31,15 @@
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
-    "@vitest/coverage-v8": "^3.2.7",
-    "esbuild": "^0.25.0",
-    "happy-dom": "^17.0.0",
+    "@types/node": "^26.6.12",
+    "@vitest/coverage-v8": "^5.1.2",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
     "less": "^4.9.1",
     "tsx": "^4.19.2",
-    "typescript": "^5.7.3",
+    "typescript": "^6.0.3",
     "usercss-meta": "^0.12.0",
-    "vitest": "^3.0.5"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=22.0.0"

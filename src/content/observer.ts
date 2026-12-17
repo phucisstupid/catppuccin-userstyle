@@ -9,7 +9,7 @@
  *    subtree observers.
  */
 
-import './file-icons-bridge';
+import type { NavigationEventTargetLike } from './file-icons-bridge';
 import {
   ROOT_ATTR_ACCENT,
   ROOT_ATTR_DARK,
@@ -229,7 +229,8 @@ export class PageEnvironmentObserver {
 
     // Feature-detected Navigation API (zero polling — catches history.pushState SPAs)
     try {
-      const nav = this.win.navigation;
+      const nav = (this.win as unknown as { navigation?: NavigationEventTargetLike })
+        .navigation;
       if (nav && typeof nav.addEventListener === 'function') {
         nav.addEventListener('navigatesuccess', this.spaNavHandler);
         this.navApiAttached = true;
@@ -261,7 +262,9 @@ export class PageEnvironmentObserver {
       }
       if (this.navApiAttached) {
         try {
-          const nav = this.win.navigation;
+          const nav = (
+            this.win as unknown as { navigation?: NavigationEventTargetLike }
+          ).navigation;
           if (nav && typeof nav.removeEventListener === 'function') {
             nav.removeEventListener('navigatesuccess', this.spaNavHandler);
           }

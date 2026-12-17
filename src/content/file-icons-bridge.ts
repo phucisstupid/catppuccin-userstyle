@@ -49,7 +49,6 @@ declare global {
     __ctpContentObserversActive?: boolean;
     __ctpContentSettingsActive?: boolean;
     __ctpContentLoaded?: boolean;
-    navigation?: NavigationEventTargetLike;
     MutationObserver?: typeof MutationObserver;
   }
 }
