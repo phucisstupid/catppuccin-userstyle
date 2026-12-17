@@ -133,7 +133,7 @@ export function buildAdaptiveCss(config: EffectiveSiteConfig): string {
     // Code & preformatted blocks (preserves inline syntax span colors)
     `:where(${scope} pre,${scope} code,${scope} kbd,${scope} samp){background-color:var(--ctp-code-bg);color:var(--ctp-text-primary);border-color:var(--ctp-border);}`,
     `:where(${scope} pre code){background-color:transparent;}`,
-    `:where(${scope} kbd){background-color:var(--ctp-surface-0);border:1px solid var(--ctp-border-strong);}`,
+    `:where(${scope} kbd){background-color:var(--ctp-surface-0);border-color:var(--ctp-border-strong);}`,
 
     // Blockquotes
     `:where(${scope} blockquote){background-color:var(--ctp-bg-mantle);border-left-color:var(--ctp-accent);color:var(--ctp-text-secondary);}`,

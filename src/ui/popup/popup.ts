@@ -202,7 +202,6 @@ async function initPopup(): Promise<void> {
     const restrictedHost =
       inExtension &&
       hasSite &&
-      !pendingDiagnostics &&
       !diagnostics &&
       isRestrictedWebHost(state.hostname);
     const siteActive = hasSite && state.settings.globalEnabled && siteRuleEnabled;
@@ -264,6 +263,10 @@ async function initPopup(): Promise<void> {
       } else if (inExtension && !state.hostPermissionsGranted) {
         siteStatusText.textContent = 'Site access needed';
         siteStatusText.title = 'Grant site access to theme pages automatically';
+      } else if (restrictedHost) {
+        siteStatusText.textContent = 'Not active on this page';
+        siteStatusText.title =
+          'Browser policy prevents extensions from theming this page';
       } else if (state.diagnosticsPending && !diagnostics) {
         siteStatusText.textContent =
           rawMode === 'curated'
@@ -367,10 +370,10 @@ async function initPopup(): Promise<void> {
           ? 'Catppuccin is paused globally'
           : missingPermissions
             ? 'Grant site access first'
-            : pendingDiagnostics
-              ? 'Checking page status…'
-              : restrictedHost
-                ? 'Browser policy prevents theming this page'
+            : restrictedHost
+              ? 'Browser policy prevents theming this page'
+              : pendingDiagnostics
+                ? 'Checking page status…'
                 : 'Reapply theme to current tab';
 
     // Flavor 4-way segmented control
@@ -417,13 +420,16 @@ async function initPopup(): Promise<void> {
     void store.commitPatch({ globalEnabled: globalToggle.checked });
   });
 
-  siteToggle.addEventListener('change', () => {
-    if (
+  function isActiveRestrictedHost(): boolean {
+    return (
       inExtension &&
-      !state.diagnosticsPending &&
       !state.diagnostics &&
       isRestrictedWebHost(state.hostname)
-    ) {
+    );
+  }
+
+  siteToggle.addEventListener('change', () => {
+    if (isActiveRestrictedHost()) {
       render();
       return;
     }
@@ -432,11 +438,17 @@ async function initPopup(): Promise<void> {
 
   for (const btn of modeButtons) {
     btn.addEventListener('click', () => {
+      if (isActiveRestrictedHost()) {
+        return;
+      }
       void store.commitModeSelection(btn.dataset.mode as Exclude<EngineMode, 'off'>);
     });
   }
 
   engineModeGroup.addEventListener('keydown', (e) => {
+    if (isActiveRestrictedHost()) {
+      return;
+    }
     const idx = modeButtons.indexOf(e.target as HTMLButtonElement);
     if (idx === -1) return;
     let nextIdx = -1;

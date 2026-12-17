@@ -30,6 +30,7 @@ import {
   toggleSiteEnabled,
   updateSettings,
 } from '../shared/storage';
+import { isRestrictedWebHost } from '../shared/storage-light';
 import {
   isPlainRecord,
   type ExtMessage,
@@ -302,6 +303,13 @@ export async function handleRuntimeMessageInState(
         return {
           ok: false,
           error: 'No themeable website found for the active tab.',
+        };
+      }
+
+      if (isRestrictedWebHost(hostname)) {
+        return {
+          ok: false,
+          error: 'Browser policy prevents theming this page.',
         };
       }
 

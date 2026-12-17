@@ -3956,4 +3956,33 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
       earlyInjector.teardown();
     }
   });
+
+  it('strictly re-themes kbd and all adaptive base rules using border-color without inventing border/border-width/border-style/box-shadow chrome (Round 32 #2)', () => {
+    const configs = [
+      resolveEffectiveConfig(
+        { ...createDefaultSettings(), flavor: 'mocha', oledCrust: false, adaptiveContrastBoost: false, preserveMedia: true },
+        'theme-only.example',
+        true,
+      ),
+      resolveEffectiveConfig(
+        { ...createDefaultSettings(), flavor: 'latte', oledCrust: false, adaptiveContrastBoost: true, preserveMedia: false },
+        'theme-only.example',
+        false,
+      ),
+      resolveEffectiveConfig(
+        { ...createDefaultSettings(), flavor: 'mocha', oledCrust: true, adaptiveContrastBoost: true, preserveMedia: true },
+        'theme-only.example',
+        true,
+      ),
+    ];
+
+    for (const cfg of configs) {
+      const css = buildAdaptiveCss(cfg);
+      expect(css).toContain('kbd){background-color:var(--ctp-surface-0);border-color:var(--ctp-border-strong);}');
+      // Strict Theme-Only Principle: zero invented border shorthand, width, style, or box-shadow rules
+      expect(css).not.toMatch(/(?:^|[{;])\s*border\s*:/i);
+      expect(css).not.toMatch(/(?:^|[{;])\s*border-(?:top|right|bottom|left)?-?(?:width|style)\s*:/i);
+      expect(css).not.toMatch(/(?:^|[{;])\s*box-shadow\s*:/i);
+    }
+  });
 });

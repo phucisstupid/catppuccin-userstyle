@@ -4718,4 +4718,144 @@ describe('background runtime message routing', () => {
       }
     }
   });
+
+  it('rejects TOGGLE_SITE on browser-restricted store hosts via explicit hostname or tabId with 0 storage writes (Round 32 #1)', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    const prevBrowser = (globalThis as Record<string, unknown>).browser;
+    const baseSettings = createDefaultSettings();
+
+    try {
+      // 1. Chrome: explicit hostname & tabId pointing to chromewebstore.google.com rejected with 0 writes
+      delete (globalThis as Record<string, unknown>).browser;
+      resetSettingsCache();
+      const chromeStore: Record<string, unknown> = { [STORAGE_KEY]: baseSettings };
+      let chromeSetCalls = 0;
+      const chromeExtId = 'r32-chrome-toggle-ext';
+      const chromePopupSender: BrowserMessageSender = {
+        id: chromeExtId,
+        url: `chrome-extension://${chromeExtId}/ui/popup/popup.html`,
+      };
+      (globalThis as Record<string, unknown>).chrome = {
+        runtime: {
+          id: chromeExtId,
+          getURL: (p: string) => `chrome-extension://${chromeExtId}/${p}`,
+          lastError: undefined,
+        },
+        storage: {
+          local: {
+            get: async () => ({ ...chromeStore }),
+            set: async (items: Record<string, unknown>) => {
+              chromeSetCalls++;
+              Object.assign(chromeStore, items);
+            },
+            remove: async () => {},
+          },
+          onChanged: { addListener: () => {}, removeListener: () => {} },
+        },
+        tabs: {
+          get: async (tabId: number) =>
+            tabId === 81
+              ? { id: 81, url: 'https://chromewebstore.google.com/detail/catppuccin/abc' }
+              : undefined,
+          query: async () => [],
+        },
+        action: { setBadgeText: async () => {}, setTitle: async () => {} },
+        scripting: {
+          getRegisteredContentScripts: async () => [],
+          registerContentScripts: async () => {},
+          updateContentScripts: async () => {},
+          unregisterContentScripts: async () => {},
+        },
+      };
+
+      const chromeBg = createBackgroundState();
+      expect(
+        await handleRuntimeMessageInState(
+          chromeBg,
+          { type: 'TOGGLE_SITE', hostname: 'chromewebstore.google.com', enabled: false },
+          chromePopupSender,
+        ),
+      ).toEqual({ ok: false, error: 'Browser policy prevents theming this page.' });
+      expect(
+        await handleRuntimeMessageInState(
+          chromeBg,
+          { type: 'TOGGLE_SITE', tabId: 81, enabled: false },
+          chromePopupSender,
+        ),
+      ).toEqual({ ok: false, error: 'Browser policy prevents theming this page.' });
+      expect(chromeSetCalls).toBe(0);
+      expect((chromeStore[STORAGE_KEY] as ExtensionSettings).siteRules).toEqual({});
+
+      // 2. Firefox: explicit hostname & tabId pointing to addons.mozilla.org rejected with 0 writes
+      resetSettingsCache();
+      const ffStore: Record<string, unknown> = { [STORAGE_KEY]: baseSettings };
+      let ffSetCalls = 0;
+      const ffExtId = 'r32-firefox-toggle-ext';
+      const ffPopupSender: BrowserMessageSender = {
+        id: ffExtId,
+        url: `moz-extension://${ffExtId}/ui/popup/popup.html`,
+      };
+      const ffApi = {
+        runtime: {
+          id: ffExtId,
+          getURL: (p: string) => `moz-extension://${ffExtId}/${p}`,
+          lastError: undefined,
+          getBrowserInfo: async () => ({ name: 'Firefox' }),
+        },
+        storage: {
+          local: {
+            get: async () => ({ ...ffStore }),
+            set: async (items: Record<string, unknown>) => {
+              ffSetCalls++;
+              Object.assign(ffStore, items);
+            },
+            remove: async () => {},
+          },
+          onChanged: { addListener: () => {}, removeListener: () => {} },
+        },
+        tabs: {
+          get: async (tabId: number) =>
+            tabId === 82
+              ? { id: 82, url: 'https://addons.mozilla.org/en-US/firefox/addon/catppuccin/' }
+              : undefined,
+          query: async () => [],
+        },
+        action: { setBadgeText: async () => {}, setTitle: async () => {} },
+        scripting: {
+          getRegisteredContentScripts: async () => [],
+          registerContentScripts: async () => {},
+          updateContentScripts: async () => {},
+          unregisterContentScripts: async () => {},
+        },
+      };
+      (globalThis as Record<string, unknown>).chrome = ffApi;
+      (globalThis as Record<string, unknown>).browser = ffApi;
+
+      const ffBg = createBackgroundState();
+      expect(
+        await handleRuntimeMessageInState(
+          ffBg,
+          { type: 'TOGGLE_SITE', hostname: 'addons.mozilla.org', enabled: false },
+          ffPopupSender,
+        ),
+      ).toEqual({ ok: false, error: 'Browser policy prevents theming this page.' });
+      expect(
+        await handleRuntimeMessageInState(
+          ffBg,
+          { type: 'TOGGLE_SITE', tabId: 82, enabled: false },
+          ffPopupSender,
+        ),
+      ).toEqual({ ok: false, error: 'Browser policy prevents theming this page.' });
+      expect(ffSetCalls).toBe(0);
+      expect((ffStore[STORAGE_KEY] as ExtensionSettings).siteRules).toEqual({});
+    } finally {
+      resetSettingsCache();
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+      if (prevBrowser === undefined) {
+        delete (globalThis as Record<string, unknown>).browser;
+      } else {
+        (globalThis as Record<string, unknown>).browser = prevBrowser;
+      }
+    }
+  });
 });

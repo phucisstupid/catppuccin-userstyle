@@ -3236,5 +3236,76 @@ describe('Popup & Options UI — Comprehensive UX, Performance, MV3 Permissions 
         'main { border-radius: 0; }',
       );
     });
+
+    it('renders restricted store host disabled/collapsed immediately on first paint while GET_TAB_DIAGNOSTICS is pending, blocks toggle/mode IPC, and unlocks if non-null diagnostics arrive (Round 32 #1)', async () => {
+      const cwsDiag: PageDiagnostics = {
+        hostname: 'chromewebstore.google.com',
+        enabled: true,
+        activeEngine: 'adaptive',
+        adapterId: null,
+        adapterName: null,
+        flavor: 'mocha',
+        accent: 'mauve',
+        injectionMs: 1.0,
+        styleBytes: 1400,
+        adaptiveNodesStyled: 12,
+      };
+      mountHtmlDocument(POPUP_HTML);
+      const mock = installMockChrome({
+        settings: createDefaultSettings(),
+        activeTab: { id: 70, url: 'https://chromewebstore.google.com/detail/catppuccin/abc' },
+        diagnosticsDelayMs: 500,
+        diagnostics: cwsDiag,
+        simulateFirefox: false,
+      });
+
+      await import('../src/ui/popup/popup');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      await flushUi();
+
+      const siteToggle = document.getElementById('site-enabled-toggle') as HTMLInputElement;
+      const siteToggleLabel = document.getElementById('site-toggle-label') as HTMLElement;
+      const siteModeRow = document.getElementById('site-mode-row') as HTMLElement;
+      const siteStatusText = document.getElementById('site-status-text') as HTMLElement;
+      const reapplyBtn = document.getElementById('reapply-btn') as HTMLButtonElement;
+      const engineModeGroup = document.getElementById('engine-mode-group') as HTMLElement;
+      const modeAdaptiveBtn = engineModeGroup.querySelector<HTMLButtonElement>(
+        '[data-mode="adaptive"]',
+      )!;
+      const modeAutoBtn = engineModeGroup.querySelector<HTMLButtonElement>('[data-mode="auto"]')!;
+
+      // 1. First paint BEFORE GET_TAB_DIAGNOSTICS settles: locked/collapsed immediately (zero flicker/jump!)
+      expect(siteToggle.checked).toBe(false);
+      expect(siteToggle.disabled).toBe(true);
+      expect(siteToggleLabel.title).toBe('Browser policy prevents theming this page');
+      expect(siteStatusText.textContent).toBe('Not active on this page');
+      expect(siteModeRow.hidden).toBe(true);
+      expect(reapplyBtn.disabled).toBe(true);
+      expect(reapplyBtn.title).toBe('Browser policy prevents theming this page');
+
+      // 2. Forced toggle, mode click, and ArrowRight keydown during pending window emit 0 IPC!
+      siteToggle.disabled = false;
+      siteToggle.checked = true;
+      siteToggle.dispatchEvent(new Event('change', { bubbles: true }));
+      modeAdaptiveBtn.click();
+      modeAutoBtn.focus();
+      modeAutoBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+      );
+      await flushUi();
+      expect(mock.sentMessages.filter((m) => m.type === 'TOGGLE_SITE')).toHaveLength(0);
+      expect(mock.sentMessages.filter((m) => m.type === 'UPSERT_SITE_RULE')).toHaveLength(0);
+      expect(siteToggle.checked).toBe(false);
+      expect(siteToggle.disabled).toBe(true);
+
+      // 3. If non-null diagnostics DO arrive (e.g. policy allows injection), controls unlock automatically!
+      mock.resolveDiagnosticsNow?.();
+      await flushUi();
+      expect(siteToggle.checked).toBe(true);
+      expect(siteToggle.disabled).toBe(false);
+      expect(siteModeRow.hidden).toBe(false);
+      expect(reapplyBtn.disabled).toBe(false);
+      expect(siteStatusText.textContent).toBe('Auto-theme');
+    });
   });
 });
