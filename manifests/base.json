@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Catppuccin Web Theme",
   "short_name": "Catppuccin",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Apply Catppuccin pastel themes (Latte, Frappé, Macchiato, Mocha) and Git file icons across websites automatically.",
   "icons": {
     "16": "icons/icon-16.png",
