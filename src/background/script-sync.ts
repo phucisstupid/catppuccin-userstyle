@@ -1,23 +1,18 @@
 /**
  * Dynamic MV3 content script synchronization (`ctp-prepaint`, `ctp-adaptive`,
- * `ctp-file-icons`, `ctp-curated-frames`), live open-tab script injection,
- * toolbar tooltip updates, and diagnostics enrichment.
+ * `ctp-file-icons`, `ctp-curated-frames`), session sync-key hydration, and
+ * FIFO-serialized settings side-effect orchestration.
+ *
+ * Tab tooltip formatting & diagnostics enrichment live in `./tab-titles.ts`;
+ * live open-tab script injection & broadcast live in `./tab-injection.ts`.
  */
 
-import { findMatchingStyleIdsForUrl } from '../adapters/matcher';
 import {
-  actionApi,
   getRawApi,
-  hasHostPermissions,
   scriptingApi,
   storageSession,
-  tabsApi,
-  type BrowserTab,
   type RegisteredContentScript,
 } from '../shared/browser-api';
-import { matchFileExplorerProvider } from '../shared/file-icons';
-import { sendTabMessage } from '../shared/messaging';
-import { getFlavorPalette } from '../shared/palette';
 import {
   ADAPTIVE_SCRIPT_ID,
   computeAdaptiveExcludeMatches,
@@ -33,27 +28,42 @@ import {
   PREPAINT_SCRIPT_ID,
   resolvePrepaintCssPath,
 } from '../shared/prepaint';
-import {
-  extractHostnameFromUrl,
-  findMatchingSiteRule,
-  isThemeableUrl,
-  loadSettings,
-  normalizeHostname,
-  resolveEffectiveConfig,
-} from '../shared/storage';
-import { isRestrictedWebHost } from '../shared/storage-light';
-import {
-  isPlainRecord,
-  type ExtensionSettings,
-  type PageDiagnostics,
-} from '../shared/types';
+import { isPlainRecord, type ExtensionSettings } from '../shared/types';
 import type { BackgroundState } from './state';
 import {
+  broadcastSettingsToTabsInState,
+  injectContentIntoOpenTabs,
+  injectFileIconsIntoOpenTabs,
+  injectRuntimeIntoTab,
+  tabNeedsAdaptiveRuntime,
+} from './tab-injection';
+import {
+  buildTitleSettingsKey,
+  clearTabDiagnosticsCacheForTab,
+  computeTabTitle,
+  enrichPageDiagnosticsInState,
+  refreshTabTitles,
+  updateTitleForTabInState,
+} from './tab-titles';
+import {
   buildWarmCacheSettingsKey,
+  seedWarmCacheSettingsKeyInState,
   syncWarmCacheSettingsKeyInState,
 } from './warm-cache';
 
-export { buildWarmCacheSettingsKey };
+export {
+  broadcastSettingsToTabsInState,
+  buildWarmCacheSettingsKey,
+  clearTabDiagnosticsCacheForTab,
+  computeTabTitle,
+  enrichPageDiagnosticsInState,
+  injectContentIntoOpenTabs,
+  injectFileIconsIntoOpenTabs,
+  injectRuntimeIntoTab,
+  refreshTabTitles,
+  tabNeedsAdaptiveRuntime,
+  updateTitleForTabInState,
+};
 
 export const SYNC_KEYS_SESSION_KEY = 'ctp_sync_keys_v1';
 
@@ -94,7 +104,6 @@ export async function hydrateSyncKeysFromSession(
       const rawMap = await storageSession.get<Record<string, unknown>>(
         SYNC_KEYS_SESSION_KEY,
       );
-      // Abort if cleared/reset while storage.session.get was in flight.
       if (state.hydrateSyncKeysPromise !== loadPromise) {
         return;
       }
@@ -176,10 +185,6 @@ type SyncQueueField =
   | 'curatedFramesSyncQueue'
   | 'adaptiveSyncQueue';
 
-function isHostOrSubdomain(host: string, target: string): boolean {
-  return host === target || host.endsWith(`.${target}`);
-}
-
 function enqueueScriptSync(
   state: BackgroundState,
   queueField: SyncQueueField,
@@ -260,6 +265,13 @@ async function syncDynamicScript(
   }
 }
 
+function buildOptionalExcludeFields(
+  excludeMatches: string[],
+): { readonly excludeMatches: string[] } | Record<string, never> {
+  // Firefox MV3 rejects empty `excludeMatches: []`; omit the property when empty.
+  return excludeMatches.length > 0 ? { excludeMatches } : {};
+}
+
 async function performPrepaintSync(
   state: BackgroundState,
   settings: ExtensionSettings,
@@ -271,26 +283,18 @@ async function performPrepaintSync(
   if (matches.length === 0) {
     return syncDynamicScript(PREPAINT_SCRIPT_ID, null);
   }
-
-  const excludeMatches = computePrepaintExcludeMatches(settings);
-  // Firefox MV3 rejects empty `excludeMatches: []`; omit the property when empty.
   const script: RegisteredContentScript = {
     id: PREPAINT_SCRIPT_ID,
     matches,
-    ...(excludeMatches.length > 0 ? { excludeMatches } : {}),
+    ...buildOptionalExcludeFields(computePrepaintExcludeMatches(settings)),
     css: [resolvePrepaintCssPath(settings)],
     runAt: 'document_start',
     allFrames: false,
     persistAcrossSessions: true,
   };
-
   return syncDynamicScript(PREPAINT_SCRIPT_ID, script);
 }
 
-/**
- * Synchronize the browser-native `ctp-prepaint` MV3 dynamic CSS content script
- * with the current settings. Calls are serialized so rapid setting toggles never race.
- */
 export function syncPrepaintContentScriptInState(
   state: BackgroundState,
   settings: ExtensionSettings,
@@ -307,26 +311,18 @@ async function performFileIconsSync(
   if (matches.length === 0) {
     return syncDynamicScript(FILE_ICONS_SCRIPT_ID, null);
   }
-
-  const excludeMatches = computeFileIconsExcludeMatches(settings);
-  // Firefox MV3 rejects empty `excludeMatches: []`; omit the property when empty.
   const script: RegisteredContentScript = {
     id: FILE_ICONS_SCRIPT_ID,
     matches,
-    ...(excludeMatches.length > 0 ? { excludeMatches } : {}),
+    ...buildOptionalExcludeFields(computeFileIconsExcludeMatches(settings)),
     js: ['file-icons.js'],
     runAt: 'document_end',
     allFrames: false,
     persistAcrossSessions: true,
   };
-
   return syncDynamicScript(FILE_ICONS_SCRIPT_ID, script);
 }
 
-/**
- * Synchronize the browser-native `ctp-file-icons` dynamic MV3 content script so
- * `file-icons.js` only loads on enabled git platforms & custom self-hosted domains.
- */
 export function syncFileIconsContentScriptInState(
   state: BackgroundState,
   settings: ExtensionSettings,
@@ -343,27 +339,18 @@ async function performCuratedFramesSync(
   if (matches.length === 0) {
     return syncDynamicScript(CURATED_FRAMES_SCRIPT_ID, null);
   }
-
-  const excludeMatches = computeCuratedFramesExcludeMatches(settings);
-  // Firefox MV3 rejects empty `excludeMatches: []`; omit the property when empty.
   const script: RegisteredContentScript = {
     id: CURATED_FRAMES_SCRIPT_ID,
     matches,
-    ...(excludeMatches.length > 0 ? { excludeMatches } : {}),
+    ...buildOptionalExcludeFields(computeCuratedFramesExcludeMatches(settings)),
     js: ['content.js'],
     runAt: 'document_start',
     allFrames: true,
     persistAcrossSessions: true,
   };
-
   return syncDynamicScript(CURATED_FRAMES_SCRIPT_ID, script);
 }
 
-/**
- * Synchronize the `ctp-curated-frames` dynamic MV3 content script (`allFrames: true`)
- * scoped strictly to dedicated curated iframe host/path patterns (while the manifest
- * static content script runs top-frame only so ad/embed iframes pay zero parse cost).
- */
 export function syncCuratedFramesContentScriptInState(
   state: BackgroundState,
   settings: ExtensionSettings,
@@ -381,30 +368,20 @@ async function performAdaptiveSync(
   if (matches.length === 0) {
     return syncDynamicScript(ADAPTIVE_SCRIPT_ID, null);
   }
-
-  const excludeMatches = computeAdaptiveExcludeMatches(
-    settings,
-    state.registeredAdapters,
-  );
-  // Firefox MV3 rejects empty `excludeMatches: []`; omit the property when empty.
   const script: RegisteredContentScript = {
     id: ADAPTIVE_SCRIPT_ID,
     matches,
-    ...(excludeMatches.length > 0 ? { excludeMatches } : {}),
+    ...buildOptionalExcludeFields(
+      computeAdaptiveExcludeMatches(settings, state.registeredAdapters),
+    ),
     js: ['adaptive.js'],
     runAt: 'document_start',
     allFrames: false,
     persistAcrossSessions: true,
   };
-
   return syncDynamicScript(ADAPTIVE_SCRIPT_ID, script);
 }
 
-/**
- * Synchronize the `ctp-adaptive` dynamic MV3 content script (`adaptive.js`,
- * `document_start`, top-frame only) so adaptive runtime code loads natively on
- * adaptive pages while curated & disabled websites pay 0 bytes.
- */
 export function syncAdaptiveContentScriptInState(
   state: BackgroundState,
   settings: ExtensionSettings,
@@ -412,372 +389,6 @@ export function syncAdaptiveContentScriptInState(
   return enqueueScriptSync(state, 'adaptiveSyncQueue', () =>
     performAdaptiveSync(state, settings),
   );
-}
-
-/**
- * Determine whether a top-frame tab URL requires `adaptive.js` given active settings.
- *
- * When `allowCuratedFallback` is `true` (used by `ENSURE_ADAPTIVE_RUNTIME` when a
- * curated style fetch fails at runtime), allows Adaptive fallback on curated hosts
- * whenever `mode === 'auto'` and `adaptiveFallback === true`.
- */
-export function tabNeedsAdaptiveRuntime(
-  settings: ExtensionSettings,
-  url: string | undefined,
-  host: string,
-  allowCuratedFallback = false,
-): boolean {
-  if (!settings.globalEnabled || !url || !host) {
-    return false;
-  }
-  const effective = resolveEffectiveConfig(settings, host, true);
-  if (!effective.enabled) {
-    return false;
-  }
-  if (effective.mode === 'adaptive') {
-    return true;
-  }
-  if (effective.mode !== 'auto' || !effective.adaptiveFallback) {
-    return false;
-  }
-  if (allowCuratedFallback) {
-    return true;
-  }
-  return (
-    findMatchingStyleIdsForUrl(url, effective.disabledAdapters).primaryId ===
-    null
-  );
-}
-
-/**
- * Single shared runtime injection sequence (`adaptive.js` -> `content.js` ->
- * `file-icons.js`) for a themeable top-frame tab. Used by both open-tab
- * install/permission activation and single-tab `REAPPLY_THEME` recovery.
- */
-export async function injectRuntimeIntoTab(
-  tabId: number,
-  url: string | undefined,
-  settings: ExtensionSettings,
-  options: { readonly forceContent?: boolean } = {},
-): Promise<boolean> {
-  if (!isThemeableUrl(url)) {
-    return false;
-  }
-  const host = extractHostnameFromUrl(url);
-  if (!host) {
-    return false;
-  }
-  const effectiveEnabled =
-    settings.globalEnabled &&
-    resolveEffectiveConfig(settings, host, true).enabled;
-  if (!effectiveEnabled && !options.forceContent) {
-    return false;
-  }
-
-  const shouldInjectAdaptive = tabNeedsAdaptiveRuntime(settings, url, host);
-  const shouldInjectFileIcons =
-    effectiveEnabled &&
-    settings.fileExplorerIcons.enabled &&
-    matchFileExplorerProvider(host, settings.fileExplorerIcons);
-
-  if (shouldInjectAdaptive) {
-    await scriptingApi.executeScript({
-      target: { tabId, allFrames: false },
-      files: ['adaptive.js'],
-    });
-  }
-  await scriptingApi.executeScript({
-    target: { tabId, allFrames: false },
-    files: ['content.js'],
-  });
-  if (shouldInjectFileIcons) {
-    await scriptingApi
-      .executeScript({
-        target: { tabId, allFrames: false },
-        files: ['file-icons.js'],
-      })
-      .catch(() => {
-        // Ignore closed/restricted tab races.
-      });
-  }
-  return true;
-}
-
-/**
- * Inject `adaptive.js` (only when needed), `content.js`, and sequentially
- * `file-icons.js` on matching git hosts into already-open themeable `http(s)`
- * tabs. Used on extension install/update and after Firefox MV3 optional host
- * permissions are granted post-install.
- */
-export async function injectContentIntoOpenTabs(
-  settings: ExtensionSettings,
-  targetHost?: string,
-): Promise<void> {
-  if (!settings.globalEnabled) {
-    return;
-  }
-  const tabs = await tabsApi.query({});
-  const normalizedTarget = targetHost ? normalizeHostname(targetHost) : '';
-  const tasks: Promise<void>[] = [];
-
-  for (const tab of tabs) {
-    if (tab.id === undefined || !isThemeableUrl(tab.url)) continue;
-    const host = extractHostnameFromUrl(tab.url);
-    if (!host) continue;
-    if (normalizedTarget && !isHostOrSubdomain(host, normalizedTarget)) {
-      continue;
-    }
-
-    const tabId = tab.id;
-    const tabUrl = tab.url;
-    tasks.push(
-      injectRuntimeIntoTab(tabId, tabUrl, settings)
-        .then(() => undefined)
-        .catch(() => {
-          // Tab may be discarded, restricted, or navigated away.
-        }),
-    );
-  }
-
-  if (tasks.length > 0) {
-    await Promise.allSettled(tasks);
-  }
-}
-
-export async function injectFileIconsIntoOpenTabs(
-  settings: ExtensionSettings,
-  targetHost?: string,
-): Promise<void> {
-  if (!settings.globalEnabled || !settings.fileExplorerIcons.enabled) {
-    return;
-  }
-  const tabs = await tabsApi.query({});
-  const normalizedTarget = targetHost ? normalizeHostname(targetHost) : '';
-  const tasks: Promise<void>[] = [];
-
-  for (const tab of tabs) {
-    if (tab.id === undefined || !isThemeableUrl(tab.url)) continue;
-    const host = extractHostnameFromUrl(tab.url);
-    if (!host) continue;
-    if (normalizedTarget && !isHostOrSubdomain(host, normalizedTarget)) {
-      continue;
-    }
-    if (!matchFileExplorerProvider(host, settings.fileExplorerIcons)) continue;
-    if (!resolveEffectiveConfig(settings, host, true).enabled) continue;
-
-    tasks.push(
-      scriptingApi
-        .executeScript({
-          target: { tabId: tab.id },
-          files: ['file-icons.js'],
-        })
-        .catch(() => {
-          // Tab may be discarded, restricted, or navigated away.
-        }),
-    );
-  }
-
-  if (tasks.length > 0) {
-    await Promise.allSettled(tasks);
-  }
-}
-
-/**
- * Enrich content-script diagnostics with adapter display metadata (`adapterName`,
- * `adapterUpstreamRef`, `adapterCaveat`, `matchedStyleNames`) so the Popup UI
- * does not need to bundle the static adapter catalog.
- */
-export function enrichPageDiagnosticsInState(
-  state: BackgroundState,
-  diagnostics: PageDiagnostics | null,
-): PageDiagnostics | null {
-  if (!diagnostics) {
-    return null;
-  }
-
-  const primaryMeta = diagnostics.adapterId
-    ? state.registeredAdaptersById.get(diagnostics.adapterId)
-    : undefined;
-
-  const adapterName = diagnostics.adapterName ?? primaryMeta?.name ?? null;
-  const adapterUpstreamRef =
-    diagnostics.adapterUpstreamRef ?? primaryMeta?.upstreamRef;
-  const adapterCaveat = diagnostics.adapterCaveat ?? primaryMeta?.caveat;
-
-  let matchedStyleNames = diagnostics.matchedStyleNames;
-  if (
-    !matchedStyleNames &&
-    diagnostics.matchedStyleIds &&
-    diagnostics.matchedStyleIds.length > 0
-  ) {
-    matchedStyleNames = diagnostics.matchedStyleIds.map(
-      (id) => state.registeredAdaptersById.get(id)?.name ?? id,
-    );
-  }
-
-  const enriched: PageDiagnostics = {
-    ...diagnostics,
-    adapterName,
-  };
-  if (adapterUpstreamRef !== undefined) {
-    enriched.adapterUpstreamRef = adapterUpstreamRef;
-  }
-  if (adapterCaveat !== undefined) {
-    enriched.adapterCaveat = adapterCaveat;
-  }
-  if (matchedStyleNames !== undefined) {
-    enriched.matchedStyleNames = matchedStyleNames;
-  }
-  return enriched;
-}
-
-/**
- * Compute deterministic toolbar hover tooltip title for a tab URL and settings.
- *
- * When `autoSystemTheme` is active with distinct light/dark flavors and no
- * page-reported `diagnostics` have arrived yet, emits a neutral system-auto
- * label instead of guessing dark mode inside headless Chrome MV3 service workers.
- */
-export function computeTabTitle(
-  settings: ExtensionSettings,
-  url: string | undefined,
-  diagnostics?: PageDiagnostics | null,
-  hostPermissionsGranted = true,
-): string {
-  const hostname = extractHostnameFromUrl(url);
-  if (!hostname) {
-    return 'Catppuccin Web Theme — Inactive on browser pages';
-  }
-
-  if (!settings.globalEnabled) {
-    return 'Catppuccin Web Theme — Disabled globally';
-  }
-
-  if (!diagnostics && !hostPermissionsGranted) {
-    return 'Catppuccin Web Theme — Site access needed';
-  }
-
-  if (!diagnostics && isRestrictedWebHost(hostname)) {
-    return `Catppuccin Web Theme — Inactive on ${hostname}`;
-  }
-
-  const effective = resolveEffectiveConfig(settings, hostname, true);
-  if (!effective.enabled) {
-    return `Catppuccin Web Theme — Disabled on ${hostname}`;
-  }
-
-  const isInactiveOnSite = diagnostics
-    ? !diagnostics.enabled || diagnostics.activeEngine === 'off'
-    : (effective.mode === 'curated' ||
-        (effective.mode === 'auto' && !effective.adaptiveFallback)) &&
-      Boolean(url) &&
-      findMatchingStyleIdsForUrl(url!, effective.disabledAdapters).primaryId ===
-        null;
-  if (isInactiveOnSite) {
-    return `Catppuccin Web Theme — Inactive on ${hostname}`;
-  }
-
-  const effectiveAccent = diagnostics?.accent ?? effective.accent;
-  const matchedRule = findMatchingSiteRule(settings.siteRules, hostname)?.rule;
-  const hasExplicitFlavor =
-    diagnostics?.flavor !== undefined ||
-    matchedRule?.flavor !== undefined ||
-    !settings.autoSystemTheme ||
-    settings.lightFlavor === settings.darkFlavor;
-
-  const engineTag = diagnostics?.adapterName
-    ? ` • ${diagnostics.adapterName}`
-    : diagnostics?.activeEngine === 'adaptive'
-      ? ' • Adaptive'
-      : '';
-
-  if (!hasExplicitFlavor) {
-    const accentName =
-      getFlavorPalette(settings.darkFlavor, false).colors[effectiveAccent].name;
-    return `Catppuccin Auto (System) (${accentName})${engineTag} — ${hostname}`;
-  }
-
-  const effectiveFlavor = diagnostics?.flavor ?? effective.flavor;
-  const palette = getFlavorPalette(effectiveFlavor, effective.oledCrust);
-  const accentColor = palette.colors[effectiveAccent];
-  return `Catppuccin ${palette.name} (${accentColor.name})${engineTag} — ${hostname}`;
-}
-
-/**
- * Clear cached diagnostics-derived tooltip state for a tab (e.g. on navigation
- * or tab closure).
- */
-export function clearTabDiagnosticsCacheForTab(
-  state: BackgroundState,
-  tabId: number,
-): void {
-  state.tabDiagnosticsCache.delete(tabId);
-}
-
-/**
- * Update the toolbar hover tooltip for a specific tab, skipping unchanged titles
- * to avoid redundant `action.setTitle` IPC calls.
- *
- * Caches explicitly reported `diagnostics` per tab so subsequent `tabs.onActivated`
- * and `tabs.onUpdated` (`status: 'complete'`) calls preserve resolved flavor,
- * engine tags, and non-themeable document status while `tab.url` and settings match.
- */
-export async function updateTitleForTabInState(
-  state: BackgroundState,
-  tab: BrowserTab,
-  settings?: ExtensionSettings,
-  diagnostics?: PageDiagnostics | null,
-  hostPermissionsGrantedOverride?: boolean,
-): Promise<void> {
-  if (tab.id === undefined) {
-    return;
-  }
-  const activeSettings = settings ?? (await loadSettings());
-  const settingsKey = buildTitleSettingsKey(activeSettings);
-
-  let effectiveDiagnostics: PageDiagnostics | null | undefined = diagnostics;
-  if (diagnostics !== undefined) {
-    if (diagnostics !== null && typeof tab.url === 'string' && tab.url) {
-      state.tabDiagnosticsCache.set(tab.id, {
-        url: tab.url,
-        settingsKey,
-        diagnostics,
-      });
-    } else {
-      state.tabDiagnosticsCache.delete(tab.id);
-    }
-  } else {
-    const cached = state.tabDiagnosticsCache.get(tab.id);
-    if (cached) {
-      if (
-        cached.url === tab.url &&
-        (cached.settingsKey === settingsKey ||
-          cached.diagnostics.nonThemeableDocument === true)
-      ) {
-        effectiveDiagnostics = cached.diagnostics;
-      } else {
-        state.tabDiagnosticsCache.delete(tab.id);
-      }
-    }
-  }
-
-  const hostPermissionsGranted =
-    effectiveDiagnostics != null || !isThemeableUrl(tab.url)
-      ? true
-      : (hostPermissionsGrantedOverride ?? (await hasHostPermissions()));
-
-  const title = computeTabTitle(
-    activeSettings,
-    tab.url,
-    effectiveDiagnostics,
-    hostPermissionsGranted,
-  );
-
-  if (state.lastTitleByTab.get(tab.id) === title) {
-    return;
-  }
-  state.lastTitleByTab.set(tab.id, title);
-  await actionApi.setTitle({ tabId: tab.id, title });
 }
 
 export function buildPrepaintSettingsKey(
@@ -835,63 +446,87 @@ export function buildAdaptiveSettingsKey(
   return `${matches.join(',')}|${computeAdaptiveExcludeMatches(settings, state.registeredAdapters).join(',')}`;
 }
 
-function buildTitleSettingsKey(settings: ExtensionSettings): string {
-  return JSON.stringify([
-    settings.globalEnabled,
-    settings.flavor,
-    settings.autoSystemTheme,
-    settings.lightFlavor,
-    settings.darkFlavor,
-    settings.accent,
-    settings.oledCrust,
-    settings.adaptiveFallback,
-    [...settings.disabledAdapters].sort(),
-    Object.entries(settings.siteRules)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, r]) => [k, r.enabled, r.mode, r.flavor ?? '', r.accent ?? '']),
-  ]);
-}
-
-export async function refreshTabTitles(
+function enqueueDynamicScriptSyncTasks(
   state: BackgroundState,
   settings: ExtensionSettings,
-  targetHost?: string,
-): Promise<void> {
-  const [tabs, hostPermissionsGranted] = await Promise.all([
-    tabsApi.query({}),
-    hasHostPermissions(),
-  ]);
-  const normalizedTarget = targetHost ? normalizeHostname(targetHost) : '';
+  options: {
+    readonly forceSync: boolean;
+    readonly maybeInjectOpenFileIconTabs: boolean;
+    readonly targetHost?: string;
+  },
+): Promise<void>[] {
+  const prepaintKey = buildPrepaintSettingsKey(state, settings);
+  const fileIconsKey = buildFileIconsSettingsKey(settings);
+  const curatedFramesKey = buildCuratedFramesSettingsKey(settings);
+  const adaptiveKey = buildAdaptiveSettingsKey(state, settings);
   const tasks: Promise<void>[] = [];
 
-  for (const tab of tabs) {
-    if (tab.id === undefined) continue;
-    if (normalizedTarget) {
-      if (!isThemeableUrl(tab.url)) continue;
-      const tabHost = extractHostnameFromUrl(tab.url);
-      if (!isHostOrSubdomain(tabHost, normalizedTarget)) {
-        continue;
-      }
-    }
+  if (options.forceSync || prepaintKey !== state.lastSyncedPrepaintKey) {
     tasks.push(
-      updateTitleForTabInState(
-        state,
-        tab,
-        settings,
-        undefined,
-        hostPermissionsGranted,
-      ),
+      syncPrepaintContentScriptInState(state, settings).then((ok) => {
+        state.lastSyncedPrepaintKey = ok ? prepaintKey : null;
+      }),
     );
   }
+  const fileIconsChanged = fileIconsKey !== state.lastSyncedFileIconsKey;
+  if (options.forceSync || fileIconsChanged) {
+    tasks.push(
+      syncFileIconsContentScriptInState(state, settings).then((ok) => {
+        state.lastSyncedFileIconsKey = ok ? fileIconsKey : null;
+      }),
+    );
+    if (fileIconsKey !== 'off' && options.maybeInjectOpenFileIconTabs) {
+      tasks.push(injectFileIconsIntoOpenTabs(settings, options.targetHost));
+    }
+  }
+  if (
+    options.forceSync ||
+    curatedFramesKey !== state.lastSyncedCuratedFramesKey
+  ) {
+    tasks.push(
+      syncCuratedFramesContentScriptInState(state, settings).then((ok) => {
+        state.lastSyncedCuratedFramesKey = ok ? curatedFramesKey : null;
+      }),
+    );
+  }
+  if (options.forceSync || adaptiveKey !== state.lastSyncedAdaptiveKey) {
+    tasks.push(
+      syncAdaptiveContentScriptInState(state, settings).then((ok) => {
+        state.lastSyncedAdaptiveKey = ok ? adaptiveKey : null;
+      }),
+    );
+  }
+  return tasks;
+}
 
-  await Promise.allSettled(tasks);
+/**
+ * Startup-specific serialized sync (`runtime.onStartup`): seeds the warm-cache
+ * fingerprint without purging and force-syncs all 4 dynamic content scripts.
+ */
+export function syncStartupScriptsInState(
+  state: BackgroundState,
+  loadLatestSettings: () => Promise<ExtensionSettings>,
+): Promise<void> {
+  return state.sideEffectsQueue.enqueue(async () => {
+    const settings = await loadLatestSettings();
+    state.hydrateSyncKeysPromise = null;
+    const tasks: Promise<void>[] = [
+      seedWarmCacheSettingsKeyInState(state, settings),
+      ...enqueueDynamicScriptSyncTasks(state, settings, {
+        forceSync: true,
+        maybeInjectOpenFileIconTabs: false,
+      }),
+    ];
+    await Promise.all(tasks);
+    state.syncKeysHydrated = true;
+    await persistSyncKeysToSession(state);
+  });
 }
 
 /**
  * Deduplicated side-effect runner for settings changes: syncs `ctp-prepaint`,
- * `ctp-file-icons`, `ctp-curated-frames`, warm-cache invalidation, and changed
- * tab tooltips at most once per settings revision. Only commits `lastSynced*Key`
- * AFTER each dynamic script registration resolves cleanly so transient failures retry.
+ * `ctp-file-icons`, `ctp-curated-frames`, `ctp-adaptive`, warm-cache invalidation,
+ * and changed tab tooltips at most once per settings revision.
  */
 export function syncSettingsSideEffects(
   state: BackgroundState,
@@ -900,9 +535,6 @@ export function syncSettingsSideEffects(
   forceSync = false,
   maybeInjectOpenFileIconTabs = false,
 ): Promise<void> {
-  // Serialize all settings side-effect passes strictly FIFO through
-  // `state.sideEffectsQueue` so overlapping A->B->A changes always diff
-  // against committed keys and never leave stale scripts or warm-cache keys.
   return state.sideEffectsQueue.enqueue(async () => {
     if (forceSync) {
       state.syncKeysHydrated = true;
@@ -911,10 +543,6 @@ export function syncSettingsSideEffects(
       await hydrateSyncKeysFromSession(state);
     }
 
-    const prepaintKey = buildPrepaintSettingsKey(state, settings);
-    const fileIconsKey = buildFileIconsSettingsKey(settings);
-    const curatedFramesKey = buildCuratedFramesSettingsKey(settings);
-    const adaptiveKey = buildAdaptiveSettingsKey(state, settings);
     const titleKey = buildTitleSettingsKey(settings);
     const warmCacheKey = buildWarmCacheSettingsKey(settings);
 
@@ -928,38 +556,13 @@ export function syncSettingsSideEffects(
     if (forceSync || warmCacheKey !== state.lastSyncedWarmCacheKey) {
       tasks.push(syncWarmCacheSettingsKeyInState(state, warmCacheKey, forceSync));
     }
-    if (forceSync || prepaintKey !== state.lastSyncedPrepaintKey) {
-      tasks.push(
-        syncPrepaintContentScriptInState(state, settings).then((ok) => {
-          state.lastSyncedPrepaintKey = ok ? prepaintKey : null;
-        }),
-      );
-    }
-    const fileIconsChanged = fileIconsKey !== state.lastSyncedFileIconsKey;
-    if (forceSync || fileIconsChanged) {
-      tasks.push(
-        syncFileIconsContentScriptInState(state, settings).then((ok) => {
-          state.lastSyncedFileIconsKey = ok ? fileIconsKey : null;
-        }),
-      );
-      if (fileIconsKey !== 'off' && maybeInjectOpenFileIconTabs) {
-        tasks.push(injectFileIconsIntoOpenTabs(settings, targetHost));
-      }
-    }
-    if (forceSync || curatedFramesKey !== state.lastSyncedCuratedFramesKey) {
-      tasks.push(
-        syncCuratedFramesContentScriptInState(state, settings).then((ok) => {
-          state.lastSyncedCuratedFramesKey = ok ? curatedFramesKey : null;
-        }),
-      );
-    }
-    if (forceSync || adaptiveKey !== state.lastSyncedAdaptiveKey) {
-      tasks.push(
-        syncAdaptiveContentScriptInState(state, settings).then((ok) => {
-          state.lastSyncedAdaptiveKey = ok ? adaptiveKey : null;
-        }),
-      );
-    }
+    tasks.push(
+      ...enqueueDynamicScriptSyncTasks(state, settings, {
+        forceSync,
+        maybeInjectOpenFileIconTabs,
+        targetHost,
+      }),
+    );
     if (forceSync || titleKey !== state.lastSyncedTitleSettingsKey) {
       state.lastSyncedTitleSettingsKey = titleKey;
       tasks.push(refreshTabTitles(state, settings, targetHost));
@@ -980,50 +583,4 @@ export function syncSettingsSideEffects(
       await persistSyncKeysToSession(state);
     }
   });
-}
-
-/**
- * Refresh tooltips and explicitly broadcast `REAPPLY_THEME` to all open themeable tabs
- * (used for explicit `REAPPLY_THEME` requests and extension install/update).
- */
-export async function broadcastSettingsToTabsInState(
-  state: BackgroundState,
-  settings: ExtensionSettings,
-  targetHost?: string,
-): Promise<void> {
-  const tabs = await tabsApi.query({});
-  const normalizedTarget = targetHost ? normalizeHostname(targetHost) : '';
-
-  const tasks = tabs.map(async (tab) => {
-    if (tab.id === undefined) return;
-    await updateTitleForTabInState(state, tab, settings);
-
-    if (!isThemeableUrl(tab.url)) return;
-    if (normalizedTarget) {
-      const tabHost = extractHostnameFromUrl(tab.url);
-      if (!isHostOrSubdomain(tabHost, normalizedTarget)) {
-        return;
-      }
-    }
-
-    try {
-      const res = await sendTabMessage(tab.id, {
-        type: 'REAPPLY_THEME',
-        tabId: tab.id,
-        settings,
-      });
-      if (res.ok && res.diagnostics) {
-        await updateTitleForTabInState(
-          state,
-          tab,
-          settings,
-          enrichPageDiagnosticsInState(state, res.diagnostics),
-        );
-      }
-    } catch {
-      // Content script may not be loaded on discarded or restricted tabs.
-    }
-  });
-
-  await Promise.allSettled(tasks);
 }

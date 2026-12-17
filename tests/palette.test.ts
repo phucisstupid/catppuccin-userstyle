@@ -387,7 +387,7 @@ describe('CSS custom property output', () => {
     expect(first).toContain('--ctp-crust-rgb:0, 0, 0;');
   });
 
-  it('enforces WCAG 2.1 AA (>= 4.5:1) text selection contrast across all 112 normal/OLED pairs for both --ctp-selection-bg and buildCuratedSelectionCss() (Round 20 #2/#4)', () => {
+  it('enforces WCAG 2.1 AA (>= 4.5:1) text selection contrast across all 112 normal/OLED pairs for both --ctp-selection-bg and buildCuratedSelectionCss()', () => {
     const parseRgba = (raw: string): readonly [number, number, number, number] => {
       const m = raw.match(/rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)/i);
       if (!m) {

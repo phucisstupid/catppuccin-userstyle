@@ -49,6 +49,5 @@ declare global {
     __ctpContentObserversActive?: boolean;
     __ctpContentSettingsActive?: boolean;
     __ctpContentLoaded?: boolean;
-    MutationObserver?: typeof MutationObserver;
   }
 }

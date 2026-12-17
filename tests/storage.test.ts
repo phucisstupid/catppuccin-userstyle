@@ -628,7 +628,7 @@ describe('async storage operations and subscriptions', () => {
     expect(afterRemove.siteRules['github.com']).toBeUndefined();
     expect(afterRemove.siteRules['gist.github.com']?.enabled).toBe(true);
 
-    // Subdomain toggle inherits parent-domain flavor/accent/customCss/mode overrides (Round 6 P2-1)
+    // Subdomain toggle inherits parent-domain flavor/accent/customCss/mode overrides
     await saveSettings(createDefaultSettings());
     await upsertSiteRule('github.com', {
       enabled: true,
@@ -1127,7 +1127,7 @@ describe('async storage operations and subscriptions', () => {
     }
   });
 
-  it('strips data:/blob: @import rules and neutralizes remote url() beacons while preserving inline data:, #fragment, and relative URLs (Round 10)', () => {
+  it('strips data:/blob: @import rules and neutralizes remote url() beacons while preserving inline data:, #fragment, and relative URLs', () => {
     const hostileCss = [
       '@import url("data:text/css,@import%20url(https://evil.example/x.css);");',
       '@import "blob:https://evil.example/uuid-1234";',
@@ -1181,7 +1181,7 @@ describe('async storage operations and subscriptions', () => {
     }
   });
 
-  it('neutralizes remote string URLs inside image-set(), -webkit-image-set(), image(), src(), and CSS-escaped variants while preserving type(), data:, #fragment, and content strings (Round 11 P1 #1)', () => {
+  it('neutralizes remote string URLs inside image-set(), -webkit-image-set(), image(), src(), and CSS-escaped variants while preserving type(), data:, #fragment, and content strings', () => {
     const css = [
       '.a { background: image-set("https://evil.example/beacon.png" 1x, "data:image/svg+xml,%3Csvg/%3E" 2x); }',
       '.b { background: -webkit-image-set("https://evil.example/wk.png" 1x type("image/webp")); }',
@@ -1218,7 +1218,7 @@ describe('async storage operations and subscriptions', () => {
     }
   });
 
-  it('neutralizes block-terminated @import {} chains, nested @media @import, and WHATWG backslash/cross-scheme URLs (Round 12 P1 #1)', () => {
+  it('neutralizes block-terminated @import {} chains, nested @media @import, and WHATWG backslash/cross-scheme URLs', () => {
     // Use String.raw so CSS backslash escapes are explicit: in CSS quoted strings,
     // `\\` decodes to one literal `\`, so `\\\\` decodes to protocol-relative `\\`
     // and `/\\` decodes to `/\`.
@@ -1254,7 +1254,7 @@ describe('async storage operations and subscriptions', () => {
     expect(sanitized).toContain('url(#safe)');
   });
 
-  it('enforces the 512 KiB MAX_SETTINGS_STORAGE_BYTES cap and omits huge inherited customCss on subdomain toggle instead of exceeding storage (Round 12 R1)', async () => {
+  it('enforces the 512 KiB MAX_SETTINGS_STORAGE_BYTES cap and omits huge inherited customCss on subdomain toggle instead of exceeding storage', async () => {
     expect(MAX_SETTINGS_STORAGE_BYTES).toBe(MAX_IMPORT_JSON_BYTES);
 
     // Build a settings object near the 512 KiB storage cap using valid <= 64 KiB per-rule customCss blocks
@@ -1296,7 +1296,7 @@ describe('async storage operations and subscriptions', () => {
     ).toBeLessThanOrEqual(MAX_SETTINGS_STORAGE_BYTES);
   });
 
-  it('neutralizes @import token-splicing bypasses in BOTH sanitizeCustomCss() and standalone stripRemoteCssImports() via fixed-point comment separation (Round 14 P1 #1)', () => {
+  it('neutralizes @import token-splicing bypasses in BOTH sanitizeCustomCss() and standalone stripRemoteCssImports() via fixed-point comment separation', () => {
     const payloads = [
       '@imp@import "https://a.test";ort "https://evil.test/spliced.css";',
       String.raw`@\69@import "https://a.test";mport "https://evil.test/esc-spliced.css";`,
@@ -1335,7 +1335,7 @@ describe('async storage operations and subscriptions', () => {
     expect(chained).not.toContain('evil.test');
   });
 
-  it('tracks nested CSS Values 4 url-modifier parens and parses @import comments lexically without corrupting CSS or leaking remote URLs (Round 15 P1 #1 & #2)', () => {
+  it('tracks nested CSS Values 4 url-modifier parens and parses @import comments lexically without corrupting CSS or leaking remote URLs', () => {
     // 1. Nested <url-modifier> parentheses inside image-set() MUST NOT pop parenIsStringUrlFnStack
     const imgSetBypass =
       'body { background: image-set(url("data:," cross-origin(anonymous)) 1x, "https://evil.test/leak.png" 2x); }';
@@ -1375,7 +1375,7 @@ describe('async storage operations and subscriptions', () => {
     expect(sanitizeCustomCss(safeLocalImport)).toContain('@import "/styles/local-theme.css";');
   });
 
-  it('neutralizes CSS Syntax Level 3 unquoted <url-token>/<bad-url-token> smuggling in both sanitizeCustomCss() and standalone stripRemoteCssImports() (Round 19 P1 #1)', () => {
+  it('neutralizes CSS Syntax Level 3 unquoted <url-token>/<bad-url-token> smuggling in both sanitizeCustomCss() and standalone stripRemoteCssImports()', () => {
     const importVectors = [
       '@import url( /* ); @import "https://evil.test/c.css"; */);',
       '@import url(a"b); @import "https://evil.test/after-quote.css"; .x { content: "z"; }',
@@ -1406,7 +1406,7 @@ describe('async storage operations and subscriptions', () => {
     expect(sanitizeCustomCss(sanitizedUrl)).toBe(sanitizedUrl);
   });
 
-  it('validates bare hostnames via WHATWG URL rules, canonicalizes shorthand IPv4, and prevents invalid MV3 match patterns (Round 24 #3)', () => {
+  it('validates bare hostnames via WHATWG URL rules, canonicalizes shorthand IPv4, and prevents invalid MV3 match patterns', () => {
     // Invalid bare numeric / malformed hostnames MUST return '' (matching ://-prefixed URL path!)
     for (const invalid of [
       '999.999.999.999',

@@ -25,13 +25,13 @@ import { isAccentId, isFlavorId } from './palette';
 import { createSerialQueue } from './serial-queue';
 import {
   cloneSettings,
+  coerceSettingsWithSiteRules,
   extractHostnameFromUrl,
   findMatchingSiteRule,
   FORBIDDEN_OBJECT_KEYS,
   isThemeableUrl,
   normalizeHostname,
   resolveEffectiveConfig,
-  sanitizeDisabledAdapters,
   sanitizeFileExplorerIcons,
 } from './storage-light';
 import {
@@ -118,49 +118,7 @@ function sanitizeSiteRules(raw: unknown): Record<string, SiteRule> {
  * `ExtensionSettings` object at the current `SETTINGS_VERSION`.
  */
 export function migrateSettings(raw: unknown): ExtensionSettings {
-  if (!isPlainRecord(raw)) {
-    return createDefaultSettings();
-  }
-
-  const migrated: ExtensionSettings = {
-    globalEnabled: readBoolean(raw.globalEnabled, DEFAULT_SETTINGS.globalEnabled),
-    flavor: isFlavorId(raw.flavor) ? raw.flavor : DEFAULT_SETTINGS.flavor,
-    autoSystemTheme: readBoolean(
-      raw.autoSystemTheme,
-      DEFAULT_SETTINGS.autoSystemTheme,
-    ),
-    lightFlavor: isFlavorId(raw.lightFlavor)
-      ? raw.lightFlavor
-      : DEFAULT_SETTINGS.lightFlavor,
-    darkFlavor: isFlavorId(raw.darkFlavor)
-      ? raw.darkFlavor
-      : DEFAULT_SETTINGS.darkFlavor,
-    accent: isAccentId(raw.accent) ? raw.accent : DEFAULT_SETTINGS.accent,
-    oledCrust: readBoolean(raw.oledCrust, DEFAULT_SETTINGS.oledCrust),
-    customScrollbars: readBoolean(
-      raw.customScrollbars,
-      DEFAULT_SETTINGS.customScrollbars,
-    ),
-    customSelection: readBoolean(
-      raw.customSelection,
-      DEFAULT_SETTINGS.customSelection,
-    ),
-    adaptiveFallback: readBoolean(
-      raw.adaptiveFallback,
-      DEFAULT_SETTINGS.adaptiveFallback,
-    ),
-    adaptiveContrastBoost: readBoolean(
-      raw.adaptiveContrastBoost,
-      DEFAULT_SETTINGS.adaptiveContrastBoost,
-    ),
-    preserveMedia: readBoolean(raw.preserveMedia, DEFAULT_SETTINGS.preserveMedia),
-    disabledAdapters: sanitizeDisabledAdapters(raw.disabledAdapters),
-    siteRules: sanitizeSiteRules(raw.siteRules),
-    fileExplorerIcons: sanitizeFileExplorerIcons(raw.fileExplorerIcons),
-    version: SETTINGS_VERSION,
-  };
-
-  return migrated;
+  return coerceSettingsWithSiteRules(raw, sanitizeSiteRules);
 }
 
 // ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@ import {
   PALETTES,
 } from '../../shared/palette';
 import type { AccentId, FlavorId } from '../../shared/types';
+import { resolveRovingIndex } from '../shared/dom-helpers';
 import {
   applySettingsTheme,
   computeAccessibleAccentFg,
@@ -177,17 +178,7 @@ export function createThemeView(store: OptionsStore): ThemeViewHandle {
 
   optFlavorGrid.addEventListener('keydown', (e) => {
     const idx = flavorButtonList.indexOf(e.target as HTMLButtonElement);
-    if (idx === -1) return;
-    let nextIdx = -1;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-      nextIdx = (idx + 1) % flavorButtonList.length;
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-      nextIdx = (idx - 1 + flavorButtonList.length) % flavorButtonList.length;
-    } else if (e.key === 'Home') {
-      nextIdx = 0;
-    } else if (e.key === 'End') {
-      nextIdx = flavorButtonList.length - 1;
-    }
+    const nextIdx = resolveRovingIndex(e.key, idx, flavorButtonList.length);
     if (nextIdx === -1) return;
     e.preventDefault();
     const target = flavorButtonList[nextIdx]!;
@@ -216,17 +207,7 @@ export function createThemeView(store: OptionsStore): ThemeViewHandle {
 
   optAccentGrid.addEventListener('keydown', (e) => {
     const idx = accentButtonList.indexOf(e.target as HTMLButtonElement);
-    if (idx === -1) return;
-    let nextIdx = -1;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-      nextIdx = (idx + 1) % accentButtonList.length;
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-      nextIdx = (idx - 1 + accentButtonList.length) % accentButtonList.length;
-    } else if (e.key === 'Home') {
-      nextIdx = 0;
-    } else if (e.key === 'End') {
-      nextIdx = accentButtonList.length - 1;
-    }
+    const nextIdx = resolveRovingIndex(e.key, idx, accentButtonList.length);
     if (nextIdx === -1) return;
     e.preventDefault();
     const target = accentButtonList[nextIdx]!;

@@ -6,15 +6,13 @@
  *   parsing & WCAG AA color classification.
  * - `./adaptive-css.ts`: Layer A semantic CSS, per-side border-edge preservation
  *   (CSS triangle carets stay triangles!), and open Shadow DOM stylesheet builder.
- * - `./adaptive.ts` (this file): strictly `<= 4ms`-budgeted read-then-write DOM
- *   harmonizer with:
- *   1. Deferred hidden-element tracking (`deferredHidden` + ancestor `hiddenContainers`
- *      + scoped visibility attribute observer) so CSS-toggled dropdowns, modals, and
- *      tabs harmonize immediately when revealed!
- *   2. In-place monotonic `scanGeneration` flavor switching (zero full-page strip flash!).
- *   3. Per-side transparent border preservation (`data-ctp-border-edges`).
- *   4. CSS gradient background protection (`linear-gradient`/`radial-gradient`/`conic-gradient`)
- *      and open Shadow DOM traversal with managed `<style data-ctp-managed="1">`.
+ * - `./adaptive-dom.ts`: zero-allocation border detection, surface-role resolution,
+ *   DOM sampling, and harmonizer attribute utilities.
+ * - `./adaptive-shadow.ts`: open Shadow DOM stylesheet, orphan adoption, and
+ *   per-root MutationObserver lifecycle manager.
+ * - `./adaptive.ts` (this file): strictly `<= 4 ms`-budgeted read-then-write DOM
+ *   harmonizer with deferred hidden-element tracking, in-place `scanGeneration`
+ *   flavor switching, and debounced/throttled mutation rescanning.
  */
 
 import type {
@@ -26,13 +24,10 @@ import {
   BG_TIER_SET,
   classifyElementColors,
   getTintedDarkSurfaceRgb,
-  parseCssColor,
   TINT_HUE_SET,
   type BgTier,
   type BorderTier,
   type FgTier,
-  type ParsedRgba,
-  type SurfaceRole,
   type TintHue,
 } from './adaptive-color';
 import {
@@ -44,8 +39,20 @@ import {
   buildAdaptiveShadowCss,
   MEDIA_SKIP_TAG_NAMES,
 } from './adaptive-css';
-import './file-icons-bridge';
-import { detectPageNonce, STYLE_MANAGED_ATTR } from './injector';
+import {
+  clearHarmonizerAttrs,
+  getParentOrShadowHost,
+  HARMONIZER_ATTR_SELECTOR,
+  hasAnyHarmonizerAttr,
+  pushChildElementsReversed,
+  sampleElementColors,
+  shouldSkipElementStatic,
+  stripHarmonizerAttributes,
+  syncHarmonizerAttr,
+  type OriginalColorSample,
+} from './adaptive-dom';
+import { AdaptiveMutationTracker } from './adaptive-mutations';
+import { AdaptiveShadowManager } from './adaptive-shadow';
 import {
   createRuntimeLivenessGuard,
   type RuntimeLivenessCheck,
@@ -96,225 +103,9 @@ const MAX_BATCH_PER_SLICE = 64;
 const READ_WRITE_CHUNK_SIZE = 16;
 const MAX_RESAMPLE_PER_BUDGETED_CHUNK = 4;
 const MAX_QUEUE_SIZE = 2400;
-const MUTATION_DEBOUNCE_MS = 60;
 export const RESAMPLE_COOLDOWN_MS = 250;
 const IDLE_TIMEOUT_MS = 120;
-const SVG_NS = 'http://www.w3.org/2000/svg';
-const SHADOW_STYLE_ATTR = 'data-ctp-adaptive-shadow';
-const VISIBILITY_ATTRIBUTES = ['class', 'style', 'hidden', 'open', 'aria-hidden'];
 const HIDDEN_ANCESTOR_DEPTH = 3;
-const MUTATION_ANCESTOR_DEDUP_DEPTH = 16;
-
-const ALWAYS_SKIP_TAGS: ReadonlySet<string> = new Set([
-  'SCRIPT',
-  'STYLE',
-  'LINK',
-  'META',
-  'HEAD',
-  'TITLE',
-  'NOSCRIPT',
-  'TEMPLATE',
-  'BASE',
-  'BR',
-  'WBR',
-  'SOURCE',
-  'TRACK',
-  'PARAM',
-  'AREA',
-  'COL',
-  'COLGROUP',
-]);
-
-const MEDIA_SKIP_TAGS: ReadonlySet<string> = new Set(
-  MEDIA_SKIP_TAG_NAMES.map((tag) => tag.toUpperCase()),
-);
-
-const CHROME_TAGS: ReadonlySet<string> = new Set([
-  'HEADER',
-  'NAV',
-  'FOOTER',
-  'ASIDE',
-]);
-
-const CHROME_ROLES: ReadonlySet<string> = new Set([
-  'banner',
-  'navigation',
-  'complementary',
-  'contentinfo',
-]);
-
-const ELEVATED_TAGS: ReadonlySet<string> = new Set([
-  'INPUT',
-  'TEXTAREA',
-  'SELECT',
-  'BUTTON',
-  'DIALOG',
-  'TH',
-  'DETAILS',
-  'SUMMARY',
-  'KBD',
-]);
-
-const ELEVATED_ROLES: ReadonlySet<string> = new Set([
-  'dialog',
-  'menu',
-  'listbox',
-  'tooltip',
-  'alert',
-  'status',
-  'tabpanel',
-  'searchbox',
-]);
-
-interface DetectedBorders {
-  readonly color: ParsedRgba;
-  /**
-   * Space-separated opaque edge tokens (`"t"`, `"r"`, `"b"`, `"l"`) when the
-   * element mixes opaque border sides with visible-width transparent sides
-   * (e.g. CSS triangle carets). `null` when all visible-width sides are opaque.
-   */
-  readonly opaqueEdgesOnly: string | null;
-}
-
-function isVisibleBorderEdge(
-  widthRaw: string | undefined,
-  styleRaw: string | undefined,
-): boolean {
-  if (!styleRaw || styleRaw === 'none' || styleRaw === 'hidden') {
-    return false;
-  }
-  const width = parseFloat(widthRaw || '0');
-  return Number.isFinite(width) && width > 0;
-}
-
-/**
- * Inspect all four border sides individually so:
- * - Single-sided dividers (`border-bottom: 1px solid #ddd`, other widths `0`) harmonize normally.
- * - CSS triangles/carets mixing opaque sides with non-zero transparent sides ONLY
- *   recolor the opaque edge(s) via `data-ctp-border-edges` without painting transparent edges!
- */
-function detectVisibleBorders(style: CSSStyleDeclaration): DetectedBorders | null {
-  const sides: ReadonlyArray<{
-    readonly token: string;
-    readonly width: string | undefined;
-    readonly bStyle: string | undefined;
-    readonly colorRaw: string | undefined;
-  }> = [
-    {
-      token: 't',
-      width: style.borderTopWidth,
-      bStyle: style.borderTopStyle,
-      colorRaw: style.borderTopColor,
-    },
-    {
-      token: 'r',
-      width: style.borderRightWidth,
-      bStyle: style.borderRightStyle,
-      colorRaw: style.borderRightColor,
-    },
-    {
-      token: 'b',
-      width: style.borderBottomWidth,
-      bStyle: style.borderBottomStyle,
-      colorRaw: style.borderBottomColor,
-    },
-    {
-      token: 'l',
-      width: style.borderLeftWidth,
-      bStyle: style.borderLeftStyle,
-      colorRaw: style.borderLeftColor,
-    },
-  ];
-
-  let firstOpaqueColor: ParsedRgba | null = null;
-  let hasTransparentWidthEdge = false;
-  const opaqueTokens: string[] = [];
-
-  for (let i = 0; i < sides.length; i++) {
-    const side = sides[i]!;
-    if (!isVisibleBorderEdge(side.width, side.bStyle)) {
-      continue;
-    }
-    const parsed = parseCssColor(side.colorRaw);
-    if (parsed && parsed.a >= 0.08) {
-      if (!firstOpaqueColor) {
-        firstOpaqueColor = parsed;
-      }
-      opaqueTokens.push(side.token);
-    } else {
-      hasTransparentWidthEdge = true;
-    }
-  }
-
-  if (!firstOpaqueColor) {
-    return null;
-  }
-
-  return {
-    color: firstOpaqueColor,
-    opaqueEdgesOnly: hasTransparentWidthEdge ? opaqueTokens.join(' ') : null,
-  };
-}
-
-function hasPreservedBackgroundImage(bgImage: string): {
-  readonly hasUrl: boolean;
-  readonly hasGradient: boolean;
-} {
-  if (!bgImage || bgImage === 'none') {
-    return { hasUrl: false, hasGradient: false };
-  }
-  const lower = bgImage.toLowerCase();
-  return {
-    hasUrl: lower.includes('url(') || lower.includes('image-set('),
-    hasGradient: lower.includes('gradient('),
-  };
-}
-
-function resolveSurfaceRole(
-  el: Element,
-  style: CSSStyleDeclaration,
-  hasVisibleBorder: boolean,
-): SurfaceRole {
-  const tag = el.tagName.toUpperCase();
-  const role = (el.getAttribute('role') || '').toLowerCase();
-
-  if (
-    ELEVATED_TAGS.has(tag) ||
-    ELEVATED_ROLES.has(role) ||
-    (style.boxShadow && style.boxShadow !== 'none')
-  ) {
-    return 'elevated';
-  }
-
-  if (CHROME_ROLES.has(role)) {
-    return 'chrome';
-  }
-
-  if (CHROME_TAGS.has(tag)) {
-    const nestedInCard =
-      typeof el.closest === 'function' &&
-      el.closest('article, dialog, [role="dialog"]') !== null;
-    if (!nestedInCard) {
-      return 'chrome';
-    }
-  }
-
-  if (hasVisibleBorder) {
-    return 'elevated';
-  }
-
-  return 'default';
-}
-
-interface OriginalColorSample {
-  readonly bg: ParsedRgba | null;
-  readonly fg: ParsedRgba | null;
-  readonly detectedBorder: DetectedBorders | null;
-  readonly surfaceRole: SurfaceRole;
-  readonly hasBgImageUrl: boolean;
-  readonly hasBgGradient: boolean;
-  readonly isLargeText: boolean;
-}
 
 interface PendingWrite {
   readonly el: Element;
@@ -346,6 +137,8 @@ export class AdaptiveHarmonizer {
   private readonly sliceBudgetMs: number;
   private readonly maxBatchPerSlice: number;
   private readonly isRuntimeAlive: RuntimeLivenessCheck;
+  private readonly shadows: AdaptiveShadowManager;
+  private readonly mutations: AdaptiveMutationTracker;
 
   private active = false;
   private config: EffectiveSiteConfig | null = null;
@@ -357,7 +150,6 @@ export class AdaptiveHarmonizer {
   private deferredHidden = new WeakSet<Element>();
   private hiddenContainers = new WeakSet<Element>();
   private dirtyStyleResample = new WeakSet<Element>();
-  private lastResampleAt = new WeakMap<Element, number>();
   private inCodeSet = new WeakSet<Element>();
   private resolvedBgCache = new WeakMap<Element, RgbTuple>();
   private originalSamples = new WeakMap<Element, OriginalColorSample>();
@@ -372,18 +164,6 @@ export class AdaptiveHarmonizer {
   private nodesStyled = 0;
   private totalProcessed = 0;
 
-  private observer: MutationObserver | null = null;
-  private observedBody: Element | null = null;
-  private shadowRoots = new Set<ShadowRoot>();
-  private shadowObservers = new Map<ShadowRoot, MutationObserver>();
-  private shadowStyles = new WeakMap<ShadowRoot, HTMLStyleElement>();
-  private currentShadowCss = '';
-
-  private pendingMutations = new Set<Element>();
-  private mutationDebounceTimer: number | null = null;
-  private throttledResamples = new Map<Element, number>();
-  private resampleThrottleTimer: number | null = null;
-  private resampleThrottleDueAt = Number.POSITIVE_INFINITY;
   private scheduledHandle: { kind: 'idle' | 'timeout'; id: number } | null =
     null;
   private domReadyHandler: (() => void) | null = null;
@@ -400,6 +180,36 @@ export class AdaptiveHarmonizer {
       options.maxBatchPerSlice ?? MAX_BATCH_PER_SLICE,
     );
     this.isRuntimeAlive = createRuntimeLivenessGuard(options.isRuntimeAlive);
+    this.shadows = new AdaptiveShadowManager(this.doc, this.win);
+    this.mutations = new AdaptiveMutationTracker({
+      doc: this.doc,
+      win: this.win,
+      maxQueueSize: MAX_QUEUE_SIZE,
+      resampleCooldownMs: RESAMPLE_COOLDOWN_MS,
+      isRuntimeAlive: this.isRuntimeAlive,
+      isActive: () => this.active,
+      onOrphaned: () => this.detachAsOrphan(),
+      onQueueOverflow: () => {
+        this.queueOverflowed = true;
+      },
+      pruneDisconnectedShadows: () => this.shadows.pruneDisconnected(),
+      isDeferredHidden: (el) => this.deferredHidden.has(el),
+      isHiddenContainer: (el) => this.hiddenContainers.has(el),
+      isDirtyStyleResample: (el) => this.dirtyStyleResample.has(el),
+      isProcessedOrSampled: (el) =>
+        this.processedGen.get(el) === this.scanGeneration ||
+        this.originalSamples.has(el),
+      markDirtyStyleResample: (el) => {
+        this.dirtyStyleResample.add(el);
+      },
+      clearElementGen: (el) => {
+        this.processedGen.delete(el);
+        this.queuedGen.delete(el);
+      },
+      enqueueRescanTarget: (el) => {
+        this.enqueueSubtree(el, false, true);
+      },
+    });
   }
 
   /**
@@ -408,7 +218,7 @@ export class AdaptiveHarmonizer {
   public start(config: EffectiveSiteConfig, palette: FlavorPalette): void {
     this.config = config;
     this.palette = palette;
-    this.currentShadowCss = buildAdaptiveShadowCss(config);
+    this.shadows.setCss(buildAdaptiveShadowCss(config));
 
     if (this.active) {
       this.rescanDocumentInPlace();
@@ -452,8 +262,8 @@ export class AdaptiveHarmonizer {
 
     this.config = config;
     this.palette = palette;
-    this.currentShadowCss = buildAdaptiveShadowCss(config);
-    this.refreshShadowStyles();
+    this.shadows.setCss(buildAdaptiveShadowCss(config));
+    this.shadows.refreshStyles();
 
     if (!this.active) {
       this.start(config, palette);
@@ -463,13 +273,13 @@ export class AdaptiveHarmonizer {
     if (needsRescan) {
       if (prev && !prev.preserveMedia && config.preserveMedia) {
         this.stripPreservedMediaInRoot(this.doc);
-        for (const shadow of this.shadowRoots) {
+        this.shadows.forEachRoot((shadow) => {
           try {
             this.stripPreservedMediaInRoot(shadow);
           } catch {
             // Ignore detached shadow roots.
           }
-        }
+        });
       }
       this.rescanDocumentInPlace();
     }
@@ -484,15 +294,10 @@ export class AdaptiveHarmonizer {
     this.active = false;
     this.config = null;
     this.palette = null;
-    this.currentShadowCss = '';
 
     this.cancelScheduledSlice();
-    this.disconnectObserver();
-    for (const obs of this.shadowObservers.values()) {
-      obs.disconnect();
-    }
-    this.shadowObservers.clear();
-    this.shadowRoots.clear();
+    this.mutations.disconnect();
+    this.shadows.detachAsOrphan();
 
     if (this.domReadyHandler) {
       this.doc.removeEventListener('DOMContentLoaded', this.domReadyHandler);
@@ -509,18 +314,17 @@ export class AdaptiveHarmonizer {
     this.active = false;
     this.config = null;
     this.palette = null;
-    this.currentShadowCss = '';
 
     this.cancelScheduledSlice();
-    this.disconnectObserver();
-    this.teardownShadowRoots();
+    this.mutations.disconnect();
+    this.shadows.teardown();
 
     if (this.domReadyHandler) {
       this.doc.removeEventListener('DOMContentLoaded', this.domReadyHandler);
       this.domReadyHandler = null;
     }
 
-    this.stripHarmonizerAttributes(this.doc);
+    stripHarmonizerAttributes(this.doc);
     this.resetTrackingState();
   }
 
@@ -561,7 +365,7 @@ export class AdaptiveHarmonizer {
   }
 
   public getTrackedShadowRootCount(): number {
-    return this.shadowRoots.size;
+    return this.shadows.getTrackedCount();
   }
 
   public isActive(): boolean {
@@ -580,22 +384,20 @@ export class AdaptiveHarmonizer {
       this.detachAsOrphan();
       return;
     }
-    if (this.shadowRoots.size > 0) {
-      this.pruneDisconnectedShadowRoots();
-    }
+    this.shadows.pruneDisconnected();
     const target = this.doc.body ?? this.doc.documentElement;
     if (!target) {
       return;
     }
-    if (target !== this.observedBody || !this.observer) {
-      this.attachObserver();
+    if (!this.mutations.isObserving(target)) {
+      this.mutations.attachObserver();
       this.enqueueSubtree(target, true);
       this.runBudgetedSlice(this.sliceBudgetMs);
     }
   }
 
   // -------------------------------------------------------------------------
-  // Internal Scheduling, Incremental DFS, O(1) Queue & Read-Then-Write Batching
+  // Queue Reset & In-Place Generation Rescanning
   // -------------------------------------------------------------------------
 
   private getQueueLength(): number {
@@ -610,17 +412,7 @@ export class AdaptiveHarmonizer {
     );
   }
 
-  private resetTrackingState(): void {
-    this.scanGeneration++;
-    this.processedGen = new WeakMap<Element, number>();
-    this.queuedGen = new WeakMap<Element, number>();
-    this.deferredHidden = new WeakSet<Element>();
-    this.hiddenContainers = new WeakSet<Element>();
-    this.dirtyStyleResample = new WeakSet<Element>();
-    this.lastResampleAt = new WeakMap<Element, number>();
-    this.inCodeSet = new WeakSet<Element>();
-    this.resolvedBgCache = new WeakMap<Element, RgbTuple>();
-    this.originalSamples = new WeakMap<Element, OriginalColorSample>();
+  private clearWorkQueues(): void {
     this.walkEls = [];
     this.walkInCode = [];
     this.queue = [];
@@ -628,8 +420,20 @@ export class AdaptiveHarmonizer {
     this.queueHead = 0;
     this.deferredCandidates = [];
     this.queueOverflowed = false;
-    this.pendingMutations.clear();
-    this.cancelThrottledResamples();
+  }
+
+  private resetTrackingState(): void {
+    this.scanGeneration++;
+    this.processedGen = new WeakMap<Element, number>();
+    this.queuedGen = new WeakMap<Element, number>();
+    this.deferredHidden = new WeakSet<Element>();
+    this.hiddenContainers = new WeakSet<Element>();
+    this.dirtyStyleResample = new WeakSet<Element>();
+    this.inCodeSet = new WeakSet<Element>();
+    this.resolvedBgCache = new WeakMap<Element, RgbTuple>();
+    this.originalSamples = new WeakMap<Element, OriginalColorSample>();
+    this.clearWorkQueues();
+    this.mutations.resetState();
     this.nodesStyled = 0;
     this.totalProcessed = 0;
   }
@@ -642,24 +446,9 @@ export class AdaptiveHarmonizer {
    */
   private rescanDocumentInPlace(): void {
     this.cancelScheduledSlice();
-    if (this.mutationDebounceTimer !== null) {
-      this.win.clearTimeout(this.mutationDebounceTimer);
-      this.mutationDebounceTimer = null;
-    }
-    // Preserve pending class/style resamples waiting out cooldown or queued in
-    // deferredCandidates/pendingMutations/walkEls/queue (keeping `dirtyStyleResample`
-    // intact also preserves ancestor-deduplicated descendants!) so the upcoming
-    // in-place body rescan strips and freshly samples them instead of reusing
-    // pre-mutation `originalSamples`.
-    for (const el of this.throttledResamples.keys()) {
-      if (el.isConnected) {
-        this.dirtyStyleResample.add(el);
-      }
-    }
-    this.cancelThrottledResamples();
-    if (this.shadowRoots.size > 0) {
-      this.pruneDisconnectedShadowRoots();
-    }
+    this.mutations.prepareForInPlaceRescan();
+    this.shadows.pruneDisconnected();
+
     for (let i = 0; i < this.deferredCandidates.length; i++) {
       const c = this.deferredCandidates[i]!;
       if (c.strippedInPhase2 && c.alreadyTagged) {
@@ -669,33 +458,22 @@ export class AdaptiveHarmonizer {
         this.dirtyStyleResample.add(c.el);
       }
     }
+
     this.scanGeneration++;
     this.deferredHidden = new WeakSet<Element>();
     this.hiddenContainers = new WeakSet<Element>();
-    this.lastResampleAt = new WeakMap<Element, number>();
     this.resolvedBgCache = new WeakMap<Element, RgbTuple>();
-    this.walkEls = [];
-    this.walkInCode = [];
-    this.queue = [];
-    this.queueInCode = [];
-    this.queueHead = 0;
-    this.deferredCandidates = [];
-    this.queueOverflowed = false;
-    this.pendingMutations.clear();
+    this.clearWorkQueues();
     this.totalProcessed = 0;
 
-    if (this.doc.body) {
-      this.enqueueSubtree(this.doc.body, true);
-      this.runBudgetedSlice(this.sliceBudgetMs);
-      this.attachObserver();
-    }
+    this.beginScanAndObserve();
   }
 
   private beginScanAndObserve(): void {
     if (this.doc.body) {
       this.enqueueSubtree(this.doc.body, true);
       this.runBudgetedSlice(this.sliceBudgetMs);
-      this.attachObserver();
+      this.mutations.attachObserver();
     }
   }
 
@@ -704,25 +482,12 @@ export class AdaptiveHarmonizer {
     if (mediaNodes.length === 0) {
       return;
     }
-    const attrSelector = `[${ATTR_BG}],[${ATTR_FG}],[${ATTR_BORDER}],[${ATTR_BORDER_EDGES}],[${ATTR_TINT}]`;
     const seen = new Set<Element>();
     const stripOne = (el: Element): void => {
-      if (seen.has(el)) {
-        return;
-      }
+      if (seen.has(el)) return;
       seen.add(el);
-      const hadTag =
-        el.hasAttribute(ATTR_BG) ||
-        el.hasAttribute(ATTR_TINT) ||
-        el.hasAttribute(ATTR_FG) ||
-        el.hasAttribute(ATTR_BORDER) ||
-        el.hasAttribute(ATTR_BORDER_EDGES);
-      if (hadTag) {
-        el.removeAttribute(ATTR_BG);
-        el.removeAttribute(ATTR_FG);
-        el.removeAttribute(ATTR_BORDER);
-        el.removeAttribute(ATTR_BORDER_EDGES);
-        el.removeAttribute(ATTR_TINT);
+      if (hasAnyHarmonizerAttr(el)) {
+        clearHarmonizerAttrs(el);
         this.nodesStyled = Math.max(0, this.nodesStyled - 1);
       }
       this.originalSamples.delete(el);
@@ -736,7 +501,7 @@ export class AdaptiveHarmonizer {
       const media = mediaNodes[i];
       if (!media) continue;
       stripOne(media);
-      const taggedDescendants = media.querySelectorAll(attrSelector);
+      const taggedDescendants = media.querySelectorAll(HARMONIZER_ATTR_SELECTOR);
       for (let j = 0; j < taggedDescendants.length; j++) {
         const desc = taggedDescendants[j];
         if (desc) stripOne(desc);
@@ -744,56 +509,19 @@ export class AdaptiveHarmonizer {
     }
   }
 
-  private stripHarmonizerAttributes(root: Document | ShadowRoot): void {
-    const selector = `[${ATTR_BG}],[${ATTR_FG}],[${ATTR_BORDER}],[${ATTR_BORDER_EDGES}],[${ATTR_TINT}]`;
-    const tagged = root.querySelectorAll(selector);
-    for (let i = 0; i < tagged.length; i++) {
-      const el = tagged[i];
-      if (!el) continue;
-      el.removeAttribute(ATTR_BG);
-      el.removeAttribute(ATTR_FG);
-      el.removeAttribute(ATTR_BORDER);
-      el.removeAttribute(ATTR_BORDER_EDGES);
-      el.removeAttribute(ATTR_TINT);
-    }
-  }
-
-  private shouldSkipElementStatic(el: Element, preserveMedia: boolean): boolean {
-    if (el.namespaceURI === SVG_NS) {
-      return true;
-    }
-    const tag = el.tagName.toUpperCase();
-    if (ALWAYS_SKIP_TAGS.has(tag)) {
-      return true;
-    }
-    if (preserveMedia && MEDIA_SKIP_TAGS.has(tag)) {
-      return true;
-    }
-    return false;
-  }
-
-  private isSyntaxCodeToken(tagUpper: string, insideCodeBlock: boolean): boolean {
-    if (tagUpper === 'CODE' || tagUpper === 'PRE') {
-      return false;
-    }
-    return insideCodeBlock;
-  }
+  // -------------------------------------------------------------------------
+  // Incremental DFS Walk & Surface Context Resolution
+  // -------------------------------------------------------------------------
 
   private isAncestorInCode(el: Element): boolean {
-    let cur = this.getParentOrShadowHost(el);
+    let cur = getParentOrShadowHost(el);
     let hops = 0;
     while (cur && hops < 12) {
-      if (this.inCodeSet.has(cur)) {
-        return true;
-      }
+      if (this.inCodeSet.has(cur)) return true;
       const tag = cur.tagName.toUpperCase();
-      if (tag === 'PRE' || tag === 'CODE') {
-        return true;
-      }
-      if (tag === 'BODY' || tag === 'HTML') {
-        break;
-      }
-      cur = this.getParentOrShadowHost(cur);
+      if (tag === 'PRE' || tag === 'CODE') return true;
+      if (tag === 'BODY' || tag === 'HTML') break;
+      cur = getParentOrShadowHost(cur);
       hops++;
     }
     return false;
@@ -807,24 +535,19 @@ export class AdaptiveHarmonizer {
     deferSchedule = false,
     forceRevisit = false,
   ): void {
-    if (!this.active || !this.config) {
-      return;
-    }
+    if (!this.active || !this.config) return;
     if (this.getPendingCount() >= MAX_QUEUE_SIZE) {
       this.queueOverflowed = true;
       return;
     }
-    if (this.shouldSkipElementStatic(root, this.config.preserveMedia)) {
-      return;
-    }
+    if (shouldSkipElementStatic(root, this.config.preserveMedia)) return;
 
     if (forceRevisit) {
       this.queuedGen.delete(root);
     }
 
-    const parentInCode = this.isAncestorInCode(root);
     this.walkEls.push(root);
-    this.walkInCode.push(parentInCode);
+    this.walkInCode.push(this.isAncestorInCode(root));
 
     if (!deferSchedule && this.getPendingCount() > 0) {
       this.scheduleNextSlice();
@@ -841,9 +564,8 @@ export class AdaptiveHarmonizer {
     budgetMs?: number,
   ): void {
     const config = this.config;
-    if (!config) {
-      return;
-    }
+    if (!config) return;
+
     const preserveMedia = config.preserveMedia;
     const gen = this.scanGeneration;
     let enqueued = 0;
@@ -865,9 +587,7 @@ export class AdaptiveHarmonizer {
 
       const el = this.walkEls.pop()!;
       const parentInCode = this.walkInCode.pop()!;
-      if (this.shouldSkipElementStatic(el, preserveMedia)) {
-        continue;
-      }
+      if (shouldSkipElementStatic(el, preserveMedia)) continue;
 
       const tag = el.tagName.toUpperCase();
       const thisInCode = parentInCode || tag === 'PRE' || tag === 'CODE';
@@ -888,183 +608,39 @@ export class AdaptiveHarmonizer {
       // Open Shadow DOM traversal (managed `<style data-ctp-managed="1">` only)
       const shadow = el.shadowRoot;
       if (shadow && shadow.mode === 'open') {
-        this.ensureShadowRootThemed(shadow);
-        const sChildren = shadow.children;
-        for (let i = sChildren.length - 1; i >= 0; i--) {
-          const child = sChildren[i];
-          if (child) {
-            this.walkEls.push(child);
-            this.walkInCode.push(thisInCode);
-          }
+        if (this.active) {
+          this.shadows.ensureThemed(shadow, (records) => {
+            this.mutations.handleMutationRecords(records);
+          });
         }
-      }
-
-      const children = el.children;
-      for (let i = children.length - 1; i >= 0; i--) {
-        const child = children[i];
-        if (child) {
-          this.walkEls.push(child);
-          this.walkInCode.push(thisInCode);
-        }
-      }
-    }
-  }
-
-  private ensureShadowRootThemed(shadow: ShadowRoot): void {
-    if (!this.active || !this.currentShadowCss) {
-      return;
-    }
-
-    if (!this.shadowRoots.has(shadow)) {
-      this.shadowRoots.add(shadow);
-    }
-
-    let styleEl = this.shadowStyles.get(shadow);
-    if (!styleEl || !styleEl.isConnected) {
-      // Adopt an existing managed shadow `<style>` left behind by an orphaned
-      // Chrome MV3 instance and prune any duplicates so reload never stacks nodes.
-      const existingStyles = shadow.querySelectorAll<HTMLStyleElement>(
-        `style[${SHADOW_STYLE_ATTR}="1"]`,
-      );
-      let adopted: HTMLStyleElement | null = null;
-      for (let i = 0; i < existingStyles.length; i++) {
-        const candidate = existingStyles[i]!;
-        if (!adopted && candidate.isConnected) {
-          adopted = candidate;
-        } else {
-          candidate.parentNode?.removeChild(candidate);
-        }
-      }
-
-      if (adopted) {
-        styleEl = adopted;
-        styleEl.setAttribute(STYLE_MANAGED_ATTR, '1');
-        if (styleEl.textContent !== this.currentShadowCss) {
-          styleEl.textContent = this.currentShadowCss;
-        }
-      } else {
-        styleEl = this.doc.createElement('style');
-        styleEl.setAttribute(STYLE_MANAGED_ATTR, '1');
-        styleEl.setAttribute(SHADOW_STYLE_ATTR, '1');
-        const nonce = detectPageNonce(this.doc);
-        if (nonce) {
-          styleEl.setAttribute('nonce', nonce);
-          try {
-            (styleEl as HTMLStyleElement & { nonce?: string }).nonce = nonce;
-          } catch {
-            // Ignore read-only nonce IDL property in restricted environments.
-          }
-        }
-        styleEl.textContent = this.currentShadowCss;
-        shadow.appendChild(styleEl);
-      }
-      this.shadowStyles.set(shadow, styleEl);
-    } else if (styleEl.textContent !== this.currentShadowCss) {
-      styleEl.textContent = this.currentShadowCss;
-    }
-
-    const ObserverCtor = this.getMutationObserverCtor();
-    if (!this.shadowObservers.has(shadow) && ObserverCtor) {
-      const obs = new ObserverCtor((records) => {
-        this.handleMutationRecords(records);
-      });
-      obs.observe(shadow, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: VISIBILITY_ATTRIBUTES,
-      });
-      this.shadowObservers.set(shadow, obs);
-    }
-  }
-
-  private pruneDisconnectedShadowRoots(): void {
-    for (const shadow of this.shadowRoots) {
-      if (!shadow.host || !shadow.host.isConnected) {
-        const obs = this.shadowObservers.get(shadow);
-        if (obs) {
-          obs.disconnect();
-          this.shadowObservers.delete(shadow);
-        }
-        const styleEl = this.shadowStyles.get(shadow);
-        if (styleEl) {
-          styleEl.parentNode?.removeChild(styleEl);
-          this.shadowStyles.delete(shadow);
-        }
-        this.shadowRoots.delete(shadow);
-      }
-    }
-  }
-
-  private refreshShadowStyles(): void {
-    if (this.shadowRoots.size === 0) {
-      return;
-    }
-    this.pruneDisconnectedShadowRoots();
-    for (const shadow of this.shadowRoots) {
-      const styleEl = this.shadowStyles.get(shadow);
-      if (styleEl && styleEl.isConnected) {
-        if (styleEl.textContent !== this.currentShadowCss) {
-          styleEl.textContent = this.currentShadowCss;
-        }
-      } else {
-        this.shadowStyles.delete(shadow);
-      }
-    }
-  }
-
-  private teardownShadowRoots(): void {
-    for (const obs of this.shadowObservers.values()) {
-      obs.disconnect();
-    }
-    this.shadowObservers.clear();
-
-    for (const shadow of this.shadowRoots) {
-      const styleEl = this.shadowStyles.get(shadow);
-      if (styleEl) {
-        styleEl.parentNode?.removeChild(styleEl);
-      }
-      try {
-        const strays = shadow.querySelectorAll(
-          `style[${SHADOW_STYLE_ATTR}="1"]`,
+        pushChildElementsReversed(
+          shadow.children,
+          thisInCode,
+          this.walkEls,
+          this.walkInCode,
         );
-        for (let i = 0; i < strays.length; i++) {
-          const stray = strays[i];
-          stray?.parentNode?.removeChild(stray);
-        }
-        this.stripHarmonizerAttributes(shadow);
-      } catch {
-        // Ignore detached shadow roots.
       }
-    }
-    this.shadowStyles = new WeakMap<ShadowRoot, HTMLStyleElement>();
-    this.shadowRoots.clear();
-  }
 
-  private getParentOrShadowHost(el: Element): Element | null {
-    if (el.parentElement) {
-      return el.parentElement;
+      pushChildElementsReversed(
+        el.children,
+        thisInCode,
+        this.walkEls,
+        this.walkInCode,
+      );
     }
-    const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
-    if (root && 'host' in root) {
-      const host = (root as ShadowRoot).host;
-      return host && host !== el ? host : null;
-    }
-    return null;
   }
 
   private resolveEffectiveParentBg(
     el: Element,
     palette: FlavorPalette,
   ): RgbTuple {
-    let cur = this.getParentOrShadowHost(el);
+    let cur = getParentOrShadowHost(el);
     let depth = 0;
 
     while (cur && depth < 8) {
       const cached = this.resolvedBgCache.get(cur);
-      if (cached) {
-        return cached;
-      }
+      if (cached) return cached;
+
       const tier = cur.getAttribute(ATTR_BG);
       if (tier && BG_TIER_SET.has(tier)) {
         return palette.colors[tier as BgTier].rgb;
@@ -1077,18 +653,67 @@ export class AdaptiveHarmonizer {
           palette.colors.base.rgb,
         );
       }
-      cur = this.getParentOrShadowHost(cur);
+      cur = getParentOrShadowHost(cur);
       depth++;
     }
 
     return palette.colors.base.rgb;
   }
 
+  private invalidateDescendantsForRevisit(container: Element): void {
+    const stack: Element[] = [];
+    const pushDirectChildren = (node: Element): void => {
+      const shadow = node.shadowRoot;
+      if (shadow) {
+        const sc = shadow.children;
+        for (let i = sc.length - 1; i >= 0; i--) {
+          const child = sc[i];
+          if (child) stack.push(child);
+        }
+      }
+      const direct = node.children;
+      for (let i = direct.length - 1; i >= 0; i--) {
+        const child = direct[i];
+        if (child) stack.push(child);
+      }
+    };
+
+    pushDirectChildren(container);
+
+    let cleared = 0;
+    while (stack.length > 0 && cleared < MAX_QUEUE_SIZE) {
+      const node = stack.pop()!;
+      cleared++;
+      this.processedGen.delete(node);
+      this.queuedGen.delete(node);
+      this.resolvedBgCache.delete(node);
+      if (!hasAnyHarmonizerAttr(node)) {
+        this.originalSamples.delete(node);
+      }
+      pushDirectChildren(node);
+    }
+  }
+
+  private registerDeferredHidden(el: Element): void {
+    this.deferredHidden.add(el);
+    let ancestor = getParentOrShadowHost(el);
+    let depth = 0;
+    while (ancestor && depth < HIDDEN_ANCESTOR_DEPTH) {
+      if (ancestor.tagName.toUpperCase() === 'HTML') break;
+      this.hiddenContainers.add(ancestor);
+      ancestor = getParentOrShadowHost(ancestor);
+      depth++;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Budgeted Idle Slice Scheduling & 4-Phase Read-Then-Write Chunk Processing
+  // -------------------------------------------------------------------------
+
   private scheduleNextSlice(): void {
     if (!this.active || this.scheduledHandle !== null) {
       return;
     }
-
     if (hasIdleCallback(this.win)) {
       const id = this.win.requestIdleCallback(
         () => {
@@ -1108,9 +733,7 @@ export class AdaptiveHarmonizer {
   }
 
   private cancelScheduledSlice(): void {
-    if (!this.scheduledHandle) {
-      return;
-    }
+    if (!this.scheduledHandle) return;
     const { kind, id } = this.scheduledHandle;
     this.scheduledHandle = null;
     if (kind === 'idle') {
@@ -1123,9 +746,7 @@ export class AdaptiveHarmonizer {
   }
 
   private runBudgetedSlice(budgetMs: number): void {
-    if (!this.active || !this.config || !this.palette) {
-      return;
-    }
+    if (!this.active || !this.config || !this.palette) return;
     if (!this.isRuntimeAlive()) {
       this.detachAsOrphan();
       return;
@@ -1145,11 +766,7 @@ export class AdaptiveHarmonizer {
 
       const readyCount = this.deferredCandidates.length + this.getQueueLength();
       if (readyCount < chunkSize && this.walkEls.length > 0) {
-        this.pumpWalkStack(
-          chunkSize - readyCount,
-          startMs,
-          effectiveBudget,
-        );
+        this.pumpWalkStack(chunkSize - readyCount, startMs, effectiveBudget);
       }
 
       if (this.deferredCandidates.length === 0 && this.getQueueLength() === 0) {
@@ -1159,9 +776,12 @@ export class AdaptiveHarmonizer {
       processed += this.processChunk(chunkSize, startMs, effectiveBudget);
     }
 
-    if (this.getPendingCount() === 0 && this.queueOverflowed && this.active && this.doc.body) {
-      // Queue saturated earlier under heavy DOM load; run one bounded catch-up
-      // walk from `<body>` skipping already-processed nodes (`processedGen === gen`).
+    if (
+      this.getPendingCount() === 0 &&
+      this.queueOverflowed &&
+      this.active &&
+      this.doc.body
+    ) {
       this.queueOverflowed = false;
       this.enqueueSubtree(this.doc.body, true);
     }
@@ -1172,9 +792,7 @@ export class AdaptiveHarmonizer {
   }
 
   private maybeCompactQueue(): void {
-    if (this.queueHead === 0) {
-      return;
-    }
+    if (this.queueHead === 0) return;
     if (this.queueHead >= this.queue.length) {
       this.queue.length = 0;
       this.queueInCode.length = 0;
@@ -1190,107 +808,26 @@ export class AdaptiveHarmonizer {
   }
 
   /**
-   * Recursively clear stale generation & cached surface RGB entries across all
-   * descendants of a newly revealed container (bounded by `MAX_QUEUE_SIZE`) so
-   * depth-2+ descendants (e.g. `#modal > .body > p`) re-evaluate against the
-   * container's true surface instead of stale `base` cached while hidden.
+   * Phase 1: Dequeue up to `chunkLimit` candidates from the LIFO deferral buffer
+   * and FIFO work queue without triggering `getComputedStyle` or DOM mutations.
    */
-  private invalidateDescendantsForRevisit(container: Element): void {
-    const stack: Element[] = [];
-    const shadow = container.shadowRoot;
-    if (shadow) {
-      const sChildren = shadow.children;
-      for (let i = sChildren.length - 1; i >= 0; i--) {
-        const child = sChildren[i];
-        if (child) stack.push(child);
-      }
-    }
-    const direct = container.children;
-    for (let i = direct.length - 1; i >= 0; i--) {
-      const child = direct[i];
-      if (child) stack.push(child);
-    }
-
-    let cleared = 0;
-    while (stack.length > 0 && cleared < MAX_QUEUE_SIZE) {
-      const node = stack.pop()!;
-      cleared++;
-      this.processedGen.delete(node);
-      this.queuedGen.delete(node);
-      this.resolvedBgCache.delete(node);
-      if (
-        !node.hasAttribute(ATTR_BG) &&
-        !node.hasAttribute(ATTR_TINT) &&
-        !node.hasAttribute(ATTR_FG) &&
-        !node.hasAttribute(ATTR_BORDER) &&
-        !node.hasAttribute(ATTR_BORDER_EDGES)
-      ) {
-        this.originalSamples.delete(node);
-      }
-
-      const nodeShadow = node.shadowRoot;
-      if (nodeShadow) {
-        const sc = nodeShadow.children;
-        for (let i = sc.length - 1; i >= 0; i--) {
-          const child = sc[i];
-          if (child) stack.push(child);
-        }
-      }
-      const children = node.children;
-      for (let i = children.length - 1; i >= 0; i--) {
-        const child = children[i];
-        if (child) stack.push(child);
-      }
-    }
-  }
-
-  private registerDeferredHidden(el: Element): void {
-    this.deferredHidden.add(el);
-    let ancestor = this.getParentOrShadowHost(el);
-    let depth = 0;
-    while (ancestor && depth < HIDDEN_ANCESTOR_DEPTH) {
-      const tag = ancestor.tagName.toUpperCase();
-      if (tag === 'HTML') break;
-      this.hiddenContainers.add(ancestor);
-      ancestor = this.getParentOrShadowHost(ancestor);
-      depth++;
-    }
-  }
-
-  /**
-   * Batched read-then-write chunk: reads `getComputedStyle` for all elements in the
-   * chunk BEFORE mutating any DOM attributes to prevent style/layout thrashing.
-   */
-  private processChunk(
+  private dequeueChunkCandidates(
     chunkLimit: number,
-    startMs?: number,
-    budgetMs?: number,
-  ): number {
-    const config = this.config;
-    const palette = this.palette;
-    if (!config || !palette) {
-      return 0;
-    }
-
-    const preserveMedia = config.preserveMedia;
-    const contrastBoost = config.adaptiveContrastBoost;
-    const gen = this.scanGeneration;
+    resampleBudgetCap: number,
+    gen: number,
+    preserveMedia: boolean,
+    palette: FlavorPalette,
+  ): {
+    readonly candidates: ChunkCandidate[];
+    readonly hasAnyUnstrippedResample: boolean;
+    readonly processedEarly: number;
+  } {
     const candidates: ChunkCandidate[] = [];
-    const writes: PendingWrite[] = [];
     let hasAnyUnstrippedResample = false;
     let resampleTaggedCount = 0;
-    const resampleBudgetCap =
-      startMs !== undefined && budgetMs !== undefined
-        ? budgetMs - (performance.now() - startMs) < 1.5
-          ? 1
-          : MAX_RESAMPLE_PER_BUDGETED_CHUNK
-        : chunkLimit;
     let dequeued = 0;
-    let processedInChunk = 0;
+    let processedEarly = 0;
 
-    // --- PHASE 1: DEQUEUE CANDIDATES (zero getComputedStyle / zero DOM writes) ---
-    // Drain budget-deferred Phase-3 candidates first (preserving exact DFS order
-    // without re-walking children or double-counting `totalProcessed`).
     while (dequeued < chunkLimit && this.deferredCandidates.length > 0) {
       const deferred = this.deferredCandidates.pop()!;
       if (!deferred.el.isConnected) {
@@ -1299,14 +836,18 @@ export class AdaptiveHarmonizer {
         }
         this.dirtyStyleResample.delete(deferred.el);
         this.processedGen.set(deferred.el, gen);
-        processedInChunk++;
+        processedEarly++;
         this.totalProcessed++;
         dequeued++;
         continue;
       }
 
       const dirty = this.dirtyStyleResample.has(deferred.el);
-      if (!deferred.needsResample && !dirty && this.processedGen.get(deferred.el) === gen) {
+      if (
+        !deferred.needsResample &&
+        !dirty &&
+        this.processedGen.get(deferred.el) === gen
+      ) {
         continue;
       }
       if (dirty) {
@@ -1345,35 +886,25 @@ export class AdaptiveHarmonizer {
 
       dequeued++;
 
-      if (!el.isConnected || this.shouldSkipElementStatic(el, preserveMedia)) {
-        if (needsResample) {
-          this.dirtyStyleResample.delete(el);
-        }
+      if (!el.isConnected || shouldSkipElementStatic(el, preserveMedia)) {
+        if (needsResample) this.dirtyStyleResample.delete(el);
         this.processedGen.set(el, gen);
-        processedInChunk++;
+        processedEarly++;
         this.totalProcessed++;
         continue;
       }
 
       const tag = el.tagName.toUpperCase();
       if (tag === 'HTML' || tag === 'BODY') {
-        if (needsResample) {
-          this.dirtyStyleResample.delete(el);
-        }
+        if (needsResample) this.dirtyStyleResample.delete(el);
         this.processedGen.set(el, gen);
         this.resolvedBgCache.set(el, palette.colors.base.rgb);
-        processedInChunk++;
+        processedEarly++;
         this.totalProcessed++;
         continue;
       }
 
-      const alreadyTagged =
-        el.hasAttribute(ATTR_BG) ||
-        el.hasAttribute(ATTR_TINT) ||
-        el.hasAttribute(ATTR_FG) ||
-        el.hasAttribute(ATTR_BORDER) ||
-        el.hasAttribute(ATTR_BORDER_EDGES);
-
+      const alreadyTagged = hasAnyHarmonizerAttr(el);
       let prevResolvedBg: RgbTuple | undefined;
       if (needsResample) {
         this.dirtyStyleResample.delete(el);
@@ -1397,23 +928,43 @@ export class AdaptiveHarmonizer {
       });
     }
 
-    // --- PHASE 2: BATCHED PRE-READ STRIP (single write batch before ANY getComputedStyle) ---
-    if (hasAnyUnstrippedResample) {
-      for (let i = 0; i < candidates.length; i++) {
-        const c = candidates[i]!;
-        if (c.needsResample && c.alreadyTagged && !c.strippedInPhase2) {
-          c.el.removeAttribute(ATTR_BG);
-          c.el.removeAttribute(ATTR_TINT);
-          c.el.removeAttribute(ATTR_FG);
-          c.el.removeAttribute(ATTR_BORDER);
-          c.el.removeAttribute(ATTR_BORDER_EDGES);
-          c.strippedInPhase2 = true;
-        }
+    return { candidates, hasAnyUnstrippedResample, processedEarly };
+  }
+
+  /**
+   * Phase 2: Strip stale harmonizer attributes in one write batch BEFORE any
+   * `getComputedStyle` call so resampling sees true host styles without layout thrash.
+   */
+  private stripCandidatesForResample(candidates: readonly ChunkCandidate[]): void {
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i]!;
+      if (c.needsResample && c.alreadyTagged && !c.strippedInPhase2) {
+        clearHarmonizerAttrs(c.el);
+        c.strippedInPhase2 = true;
       }
     }
+  }
 
-    // --- PHASE 3: PURE READ PHASE (zero DOM mutations; strict budget + zero stripped-across-frames flash) ---
+  /**
+   * Phase 3: Pure read & color classification pass (zero DOM mutations).
+   */
+  private sampleAndClassifyCandidates(
+    candidates: readonly ChunkCandidate[],
+    gen: number,
+    config: EffectiveSiteConfig,
+    palette: FlavorPalette,
+    startMs?: number,
+    budgetMs?: number,
+  ): {
+    readonly writes: PendingWrite[];
+    readonly budgetDeferred: ChunkCandidate[];
+    readonly processedInRead: number;
+  } {
+    const writes: PendingWrite[] = [];
     const budgetDeferred: ChunkCandidate[] = [];
+    const contrastBoost = config.adaptiveContrastBoost;
+    let processedInRead = 0;
+
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[i]!;
       if (
@@ -1423,14 +974,13 @@ export class AdaptiveHarmonizer {
         i > 0 &&
         performance.now() - startMs >= budgetMs
       ) {
-        // Park unstripped candidates in the LIFO retry buffer; any candidate
-        // already stripped in Phase 2 (bounded <= 4 per budgeted chunk) MUST
-        // finish Phase 3 + Phase 4 in this turn so no element paints unstyled.
+        // Park unstripped candidates in LIFO retry buffer; stripped candidates
+        // (<= 4 per budgeted chunk) MUST finish Phase 3 + Phase 4 in this turn.
         budgetDeferred.push(c);
         continue;
       }
 
-      processedInChunk++;
+      processedInRead++;
       this.totalProcessed++;
 
       const { el, tag, insideCodeBlock, alreadyTagged, needsResample, prevResolvedBg } = c;
@@ -1449,8 +999,6 @@ export class AdaptiveHarmonizer {
           continue;
         }
 
-        // Do NOT mark hidden elements as processed — defer them so CSS-toggled
-        // dropdowns, modals, and tabs harmonize the instant they become visible!
         if (style.display === 'none' || style.visibility === 'hidden') {
           if (needsResample && alreadyTagged) {
             this.nodesStyled = Math.max(0, this.nodesStyled - 1);
@@ -1465,33 +1013,14 @@ export class AdaptiveHarmonizer {
           this.deferredHidden.delete(el);
         }
 
-        const bg = parseCssColor(style.backgroundColor);
-        const fg = parseCssColor(style.color);
-        const detectedBorder = detectVisibleBorders(style);
-        const hasVisibleBorder = detectedBorder !== null;
-        const surfaceRole = resolveSurfaceRole(el, style, hasVisibleBorder);
-        const bgMedia = hasPreservedBackgroundImage(style.backgroundImage || '');
-        const fontSize = parseFloat(style.fontSize || '16');
-        const fontWeight = parseInt(style.fontWeight || '400', 10);
-        const isLargeText =
-          fontSize >= 24 ||
-          (fontSize >= 18.66 && Number.isFinite(fontWeight) && fontWeight >= 700);
-
-        sample = {
-          bg,
-          fg,
-          detectedBorder,
-          surfaceRole,
-          hasBgImageUrl: bgMedia.hasUrl,
-          hasBgGradient: bgMedia.hasGradient,
-          isLargeText,
-        };
+        sample = sampleElementColors(el, style);
         this.originalSamples.set(el, sample);
       }
 
       this.processedGen.set(el, gen);
 
       const effectiveParentBgRgb = this.resolveEffectiveParentBg(el, palette);
+      const isSyntaxToken = tag !== 'CODE' && tag !== 'PRE' && insideCodeBlock;
       const result = classifyElementColors({
         bg: sample.bg,
         fg: sample.fg,
@@ -1501,7 +1030,7 @@ export class AdaptiveHarmonizer {
         palette,
         contrastBoost,
         surfaceRole: sample.surfaceRole,
-        isSyntaxToken: this.isSyntaxCodeToken(tag, insideCodeBlock),
+        isSyntaxToken,
         hasBgImageUrl: sample.hasBgImageUrl,
         hasBgGradient: sample.hasBgGradient,
         isLargeText: sample.isLargeText,
@@ -1516,33 +1045,24 @@ export class AdaptiveHarmonizer {
           prevResolvedBg[1] !== result.resolvedSurfaceRgb[1] ||
           prevResolvedBg[2] !== result.resolvedSurfaceRgb[2]);
 
-      // Whenever a visible class/style mutation changes this element's resolved
-      // surface color (e.g. card/tab switching to a bright/dark brand fill) OR a
-      // previously hidden container becomes visible, clear cached processing and
-      // surface state recursively across depth-2+ descendants and open Shadow DOM
-      // children so nested text contrast re-evaluates cleanly against the new surface.
       if (surfaceChanged || wasHidden) {
         this.invalidateDescendantsForRevisit(el);
         const childInCode = insideCodeBlock || tag === 'PRE' || tag === 'CODE';
         const shadow = el.shadowRoot;
         if (shadow) {
-          const sChildren = shadow.children;
-          for (let c = sChildren.length - 1; c >= 0; c--) {
-            const child = sChildren[c];
-            if (child) {
-              this.walkEls.push(child);
-              this.walkInCode.push(childInCode);
-            }
-          }
+          pushChildElementsReversed(
+            shadow.children,
+            childInCode,
+            this.walkEls,
+            this.walkInCode,
+          );
         }
-        const children = el.children;
-        for (let c = children.length - 1; c >= 0; c--) {
-          const child = children[c];
-          if (child) {
-            this.walkEls.push(child);
-            this.walkInCode.push(childInCode);
-          }
-        }
+        pushChildElementsReversed(
+          el.children,
+          childInCode,
+          this.walkEls,
+          this.walkInCode,
+        );
       }
 
       if (
@@ -1567,24 +1087,20 @@ export class AdaptiveHarmonizer {
       }
     }
 
-    if (budgetDeferred.length > 0) {
-      for (let r = budgetDeferred.length - 1; r >= 0; r--) {
-        this.deferredCandidates.push(budgetDeferred[r]!);
-      }
-    }
+    return { writes, budgetDeferred, processedInRead };
+  }
 
-    this.maybeCompactQueue();
-
-    // --- WRITE PHASE (batched in-place attribute updates) ---
+  /**
+   * Phase 4: Apply computed `data-ctp-*` attributes in one write batch.
+   */
+  private applyPendingWrites(writes: readonly PendingWrite[]): void {
     for (let i = 0; i < writes.length; i++) {
       const w = writes[i]!;
-      const alreadyTagged = w.hadTagBefore;
-
-      this.syncAttr(w.el, ATTR_BG, w.bgTier);
-      this.syncAttr(w.el, ATTR_TINT, w.tintHue);
-      this.syncAttr(w.el, ATTR_FG, w.fgTier);
-      this.syncAttr(w.el, ATTR_BORDER, w.borderTier);
-      this.syncAttr(w.el, ATTR_BORDER_EDGES, w.borderEdges);
+      syncHarmonizerAttr(w.el, ATTR_BG, w.bgTier);
+      syncHarmonizerAttr(w.el, ATTR_TINT, w.tintHue);
+      syncHarmonizerAttr(w.el, ATTR_FG, w.fgTier);
+      syncHarmonizerAttr(w.el, ATTR_BORDER, w.borderTier);
+      syncHarmonizerAttr(w.el, ATTR_BORDER_EDGES, w.borderEdges);
 
       const nowTagged =
         w.bgTier !== null ||
@@ -1592,284 +1108,64 @@ export class AdaptiveHarmonizer {
         w.fgTier !== null ||
         w.borderTier !== null;
 
-      if (nowTagged && !alreadyTagged) {
+      if (nowTagged && !w.hadTagBefore) {
         this.nodesStyled++;
-      } else if (!nowTagged && alreadyTagged) {
+      } else if (!nowTagged && w.hadTagBefore) {
         this.nodesStyled = Math.max(0, this.nodesStyled - 1);
       }
     }
-
-    return processedInChunk;
   }
 
-  private syncAttr(el: Element, attr: string, value: string | null): void {
-    if (value) {
-      if (el.getAttribute(attr) !== value) {
-        el.setAttribute(attr, value);
-      }
-    } else if (el.hasAttribute(attr)) {
-      el.removeAttribute(attr);
-    }
-  }
+  /**
+   * Batched read-then-write chunk preventing style/layout thrashing.
+   */
+  private processChunk(
+    chunkLimit: number,
+    startMs?: number,
+    budgetMs?: number,
+  ): number {
+    const config = this.config;
+    const palette = this.palette;
+    if (!config || !palette) return 0;
 
-  private queuePendingMutation(el: Element): void {
-    if (this.pendingMutations.has(el)) {
-      return;
-    }
-    if (this.pendingMutations.size >= MAX_QUEUE_SIZE) {
-      this.queueOverflowed = true;
-      return;
-    }
-    let ancestor = this.getParentOrShadowHost(el);
-    let depth = 0;
-    while (ancestor && depth < MUTATION_ANCESTOR_DEDUP_DEPTH) {
-      if (this.pendingMutations.has(ancestor)) {
-        return;
-      }
-      ancestor = this.getParentOrShadowHost(ancestor);
-      depth++;
-    }
-    this.pendingMutations.add(el);
-  }
+    const gen = this.scanGeneration;
+    const resampleBudgetCap =
+      startMs !== undefined && budgetMs !== undefined
+        ? budgetMs - (performance.now() - startMs) < 1.5
+          ? 1
+          : MAX_RESAMPLE_PER_BUDGETED_CHUNK
+        : chunkLimit;
 
-  private handleMutationRecords(records: MutationRecord[]): void {
-    if (!this.active) {
-      return;
-    }
-    if (!this.isRuntimeAlive()) {
-      this.detachAsOrphan();
-      return;
+    const { candidates, hasAnyUnstrippedResample, processedEarly } =
+      this.dequeueChunkCandidates(
+        chunkLimit,
+        resampleBudgetCap,
+        gen,
+        config.preserveMedia,
+        palette,
+      );
+
+    if (hasAnyUnstrippedResample) {
+      this.stripCandidatesForResample(candidates);
     }
 
-    let sawRemovals = false;
-    for (let i = 0; i < records.length; i++) {
-      const rec = records[i]!;
-      if (rec.type === 'attributes') {
-        const target = rec.target as Element;
-        if (target.nodeType === 1) {
-          if (this.deferredHidden.has(target)) {
-            this.queuePendingMutation(target);
-            continue;
-          }
-          if (this.hiddenContainers.has(target)) {
-            this.queuePendingMutation(target);
-          }
-          if (
-            (rec.attributeName === 'class' || rec.attributeName === 'style') &&
-            !this.dirtyStyleResample.has(target) &&
-            (this.processedGen.get(target) === this.scanGeneration ||
-              this.originalSamples.has(target))
-          ) {
-            const tag = target.tagName.toUpperCase();
-            if (tag !== 'HTML' && tag !== 'BODY') {
-              const now = performance.now();
-              const prevAt = this.lastResampleAt.get(target);
-              if (prevAt === undefined || now - prevAt >= RESAMPLE_COOLDOWN_MS) {
-                this.throttledResamples.delete(target);
-                this.lastResampleAt.set(target, now);
-                this.dirtyStyleResample.add(target);
-                this.processedGen.delete(target);
-                this.queuedGen.delete(target);
-                this.queuePendingMutation(target);
-              } else if (!this.throttledResamples.has(target)) {
-                if (this.throttledResamples.size >= MAX_QUEUE_SIZE) {
-                  this.queueOverflowed = true;
-                } else {
-                  const readyAt = prevAt + RESAMPLE_COOLDOWN_MS;
-                  this.throttledResamples.set(target, readyAt);
-                  this.scheduleThrottledResampleFlush(now, readyAt);
-                }
-              }
-            }
-          }
-        }
-        continue;
-      }
+    const { writes, budgetDeferred, processedInRead } =
+      this.sampleAndClassifyCandidates(
+        candidates,
+        gen,
+        config,
+        palette,
+        startMs,
+        budgetMs,
+      );
 
-      if (rec.removedNodes.length > 0) {
-        sawRemovals = true;
-      }
-      const added = rec.addedNodes;
-      for (let j = 0; j < added.length; j++) {
-        const node = added[j];
-        if (node && node.nodeType === 1) {
-          this.queuePendingMutation(node as Element);
-        }
-      }
+    for (let r = budgetDeferred.length - 1; r >= 0; r--) {
+      this.deferredCandidates.push(budgetDeferred[r]!);
     }
 
-    if (sawRemovals && this.shadowRoots.size > 0) {
-      this.pruneDisconnectedShadowRoots();
-    }
+    this.maybeCompactQueue();
+    this.applyPendingWrites(writes);
 
-    if (this.pendingMutations.size === 0) {
-      return;
-    }
-
-    if (this.mutationDebounceTimer === null) {
-      this.mutationDebounceTimer = this.win.setTimeout(() => {
-        this.mutationDebounceTimer = null;
-        if (!this.active) {
-          this.pendingMutations.clear();
-          return;
-        }
-        if (!this.isRuntimeAlive()) {
-          this.detachAsOrphan();
-          return;
-        }
-        if (this.shadowRoots.size > 0) {
-          this.pruneDisconnectedShadowRoots();
-        }
-        const batch = Array.from(this.pendingMutations);
-        this.pendingMutations.clear();
-        for (let i = 0; i < batch.length; i++) {
-          const el = batch[i];
-          if (el && el.isConnected) {
-            if (this.dirtyStyleResample.has(el)) {
-              this.processedGen.delete(el);
-              this.queuedGen.delete(el);
-            }
-            this.enqueueSubtree(el, false, true);
-          }
-        }
-      }, MUTATION_DEBOUNCE_MS);
-    }
-  }
-
-  private getMutationObserverCtor(): typeof MutationObserver | undefined {
-    if (typeof this.win.MutationObserver === 'function') {
-      return this.win.MutationObserver;
-    }
-    return typeof MutationObserver !== 'undefined' ? MutationObserver : undefined;
-  }
-
-  private attachObserver(): void {
-    const ObserverCtor = this.getMutationObserverCtor();
-    if (!ObserverCtor) {
-      return;
-    }
-    const target = this.doc.body ?? this.doc.documentElement;
-    if (!target) {
-      return;
-    }
-    if (this.observer) {
-      if (this.observedBody === target && target.isConnected) {
-        return;
-      }
-      this.observer.disconnect();
-      this.observer = null;
-    }
-    this.observedBody = target;
-
-    this.observer = new ObserverCtor((records) => {
-      this.handleMutationRecords(records);
-    });
-
-    // Watch childList + visibility attributes only (NEVER `data-ctp-*` so zero self-triggering).
-    this.observer.observe(target, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: VISIBILITY_ATTRIBUTES,
-    });
-  }
-
-  private scheduleThrottledResampleFlush(now: number, readyAt: number): void {
-    if (this.resampleThrottleTimer !== null && readyAt >= this.resampleThrottleDueAt) {
-      return;
-    }
-    if (this.resampleThrottleTimer !== null) {
-      this.win.clearTimeout(this.resampleThrottleTimer);
-      this.resampleThrottleTimer = null;
-    }
-    this.resampleThrottleDueAt = readyAt;
-    const delayMs = Math.max(1, Math.ceil(readyAt - now));
-    this.resampleThrottleTimer = this.win.setTimeout(() => {
-      this.resampleThrottleTimer = null;
-      this.resampleThrottleDueAt = Number.POSITIVE_INFINITY;
-      this.flushThrottledResamples();
-    }, delayMs);
-  }
-
-  private flushThrottledResamples(): void {
-    if (!this.active) {
-      this.throttledResamples.clear();
-      return;
-    }
-    if (!this.isRuntimeAlive()) {
-      this.detachAsOrphan();
-      return;
-    }
-    if (this.throttledResamples.size === 0) {
-      return;
-    }
-
-    const now = performance.now();
-    const readyEls: Element[] = [];
-    const readySet = new Set<Element>();
-    let nextDueAt = Number.POSITIVE_INFINITY;
-
-    for (const [el, readyAt] of this.throttledResamples) {
-      if (!el.isConnected) {
-        this.throttledResamples.delete(el);
-        continue;
-      }
-      if (readyAt <= now + 2) {
-        this.throttledResamples.delete(el);
-        this.lastResampleAt.set(el, now);
-        this.dirtyStyleResample.add(el);
-        this.processedGen.delete(el);
-        this.queuedGen.delete(el);
-        readyEls.push(el);
-        readySet.add(el);
-      } else if (readyAt < nextDueAt) {
-        nextDueAt = readyAt;
-      }
-    }
-
-    for (let i = 0; i < readyEls.length; i++) {
-      const el = readyEls[i]!;
-      let ancestor = this.getParentOrShadowHost(el);
-      let depth = 0;
-      let coveredByAncestor = false;
-      while (ancestor && depth < MUTATION_ANCESTOR_DEDUP_DEPTH) {
-        if (readySet.has(ancestor)) {
-          coveredByAncestor = true;
-          break;
-        }
-        ancestor = this.getParentOrShadowHost(ancestor);
-        depth++;
-      }
-      if (!coveredByAncestor) {
-        this.enqueueSubtree(el, false, true);
-      }
-    }
-
-    if (this.throttledResamples.size > 0 && Number.isFinite(nextDueAt)) {
-      this.scheduleThrottledResampleFlush(now, nextDueAt);
-    }
-  }
-
-  private cancelThrottledResamples(): void {
-    if (this.resampleThrottleTimer !== null) {
-      this.win.clearTimeout(this.resampleThrottleTimer);
-      this.resampleThrottleTimer = null;
-    }
-    this.resampleThrottleDueAt = Number.POSITIVE_INFINITY;
-    this.throttledResamples.clear();
-  }
-
-  private disconnectObserver(): void {
-    if (this.mutationDebounceTimer !== null) {
-      this.win.clearTimeout(this.mutationDebounceTimer);
-      this.mutationDebounceTimer = null;
-    }
-    this.cancelThrottledResamples();
-    if (this.observer) {
-      this.observer.disconnect();
-      this.observer = null;
-    }
-    this.observedBody = null;
-    this.pendingMutations.clear();
+    return processedEarly + processedInRead;
   }
 }

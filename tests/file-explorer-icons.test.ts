@@ -1521,7 +1521,7 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     mgr.teardown();
   });
 
-  it('passes dynamic custom-domain Bitbucket [data-qa="bk-file__header"] mutations through the microtask hint filter and avoids duplicate matchMedia listeners when content.js owns observers (Round 10)', async () => {
+  it('passes dynamic custom-domain Bitbucket [data-qa="bk-file__header"] mutations through the microtask hint filter and avoids duplicate matchMedia listeners when content.js owns observers', async () => {
     // 1. Custom self-hosted domain wrapping a Bitbucket [data-qa="bk-file__header"] element (no <table>/<tr>/GitHub classes)
     resetDom();
     document.body.innerHTML = `<main id="bb-root"></main>`;
@@ -1611,7 +1611,7 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     }
   });
 
-  it('incrementally scans dynamically mounted containers and expanded subfolders via live MutationObserver across all 7 fixed provider specs (Round 13 P1 #3)', async () => {
+  it('incrementally scans dynamically mounted containers and expanded subfolders via live MutationObserver across all 7 fixed provider specs', async () => {
     interface ProviderMutationCase {
       readonly label: string;
       readonly provider: FileExplorerProviderId;
@@ -1744,7 +1744,7 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     }
   });
 
-  it('bounds dirtyRows/dirtyRoots at MAX_DIRTY_TARGETS (256) on paused-rAF backgrounded tabs, promotes to needsFullScan, and stamps all rows on resume (Round 14 #3)', async () => {
+  it('bounds dirtyRows/dirtyRoots at MAX_DIRTY_TARGETS (256) on paused-rAF backgrounded tabs, promotes to needsFullScan, and stamps all rows on resume', async () => {
     expect(MAX_DIRTY_TARGETS).toBe(256);
     resetDom();
     document.body.innerHTML = '<ul aria-label="Files" id="bg-files-tree"></ul>';
@@ -1786,11 +1786,15 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
       await new Promise((r) => setTimeout(r, 25));
 
       // Verify dirtyRows + dirtyRoots were cleared on promotion to needsFullScan (0 retained DOM nodes!)
-      const internal = engine as unknown as {
-        dirtyRows: Set<Element>;
-        dirtyRoots: Set<Element>;
-        needsFullScan: boolean;
-      };
+      const internal = (
+        engine as unknown as {
+          scheduler: {
+            dirtyRows: Set<Element>;
+            dirtyRoots: Set<Element>;
+            needsFullScan: boolean;
+          };
+        }
+      ).scheduler;
       expect(internal.needsFullScan).toBe(true);
       expect(internal.dirtyRows.size + internal.dirtyRoots.size).toBe(0);
 
@@ -1816,7 +1820,7 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     }
   });
 
-  it('cleans up stray orphan <style> and [data-catppuccin-file-explorer-icons] row attributes when a fresh FileExplorerIconsEngine runs sync({ provider: null }) (Round 21 #2)', async () => {
+  it('cleans up stray orphan <style> and [data-catppuccin-file-explorer-icons] row attributes when a fresh FileExplorerIconsEngine runs sync({ provider: null })', async () => {
     resetDom();
     document.body.innerHTML = `
       <div id="repo-tree">
@@ -1883,7 +1887,7 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     expect(document.querySelectorAll(`[${FILE_ICONS_ATTR}]`)).toHaveLength(0);
   });
 
-  it('guards FileIconsRuntimeController.start() and syncFromLoadedSettingsIfUnchanged() against stale-settings overwrites via monotonic syncGeneration (Round 27 #2)', async () => {
+  it('guards FileIconsRuntimeController.start() and syncFromLoadedSettingsIfUnchanged() against stale-settings overwrites via monotonic syncGeneration', async () => {
     resetDom();
     document.body.innerHTML = `
       <div id="repo-tree">
@@ -1971,7 +1975,7 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     }
   });
 
-  it('reuses existing #ctp-file-icons-style when tagName is lowercase (application/xhtml+xml) (Round 29 #5)', () => {
+  it('reuses existing #ctp-file-icons-style when tagName is lowercase (application/xhtml+xml)', () => {
     resetDom();
     const existing = document.createElement('style');
     existing.id = FILE_ICONS_STYLE_ID;
@@ -1990,7 +1994,7 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     }
   });
 
-  it('preserves www. in customDomains matching 1:1 with computeFileIconsMatchPatterns while keeping www. stripping for built-in providers (Round 30 #2)', () => {
+  it('preserves www. in customDomains matching 1:1 with computeFileIconsMatchPatterns while keeping www. stripping for built-in providers', () => {
     const baseConfig = createDefaultFileExplorerIconsConfig();
     const cfgWww = {
       ...baseConfig,
@@ -2029,7 +2033,7 @@ describe('Options UI — Enable All Icons / Disable All button & live SVG previe
     expect(matchFileExplorerProvider('github.com', cfgWww)).toBe('github');
   });
 
-  it('scopes every custom provider styles rule across all 7 built-in providers and custom with [data-catppuccin-file-explorer-icons] (Round 34 #1)', () => {
+  it('scopes every custom provider styles rule across all 7 built-in providers and custom with [data-catppuccin-file-explorer-icons]', () => {
     const providers: ReadonlyArray<FileExplorerProviderId | 'custom'> = [
       ...FILE_EXPLORER_PROVIDER_IDS,
       'custom',

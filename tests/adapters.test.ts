@@ -405,7 +405,7 @@ describe('Polished custom adapters (Discord & GitLab) CSS safety & !important sp
     assertBalancedCssSyntax(min, 'minifyCss');
   });
 
-  it('verifies Round 2 site-fidelity upgrades: 9 upstream PRs, hardened Gmail newsletters, Discord Visual Refresh & GitLab Pajamas 17/18', () => {
+  it('verifies site-fidelity upgrades: 9 upstream PRs, hardened Gmail newsletters, Discord Visual Refresh & GitLab Pajamas 17/18', () => {
     const readCompiled = (id: string): CompiledStyleBundle =>
       JSON.parse(
         fs.readFileSync(

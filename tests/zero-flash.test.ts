@@ -524,7 +524,7 @@ describe('MV3 Pre-Paint CSS & Dynamic Content Script Registration (#70)', () => 
     expect(scoped).toContain('*://custom-app.internal/*');
     expect(scoped).not.toContain('*://youtube.com/*');
 
-    // Localhost-only regexp adapters (syncthing, invokeai) emit localhost/127.0.0.1 — NEVER marketing/docs domains (Round 7 P2 #4)
+    // Localhost-only regexp adapters (syncthing, invokeai) emit localhost/127.0.0.1 — NEVER marketing/docs domains
     expect(scoped).toContain('*://localhost/*');
     expect(scoped).toContain('*://127.0.0.1/*');
     expect(scoped).not.toContain('*://syncthing.net/*');
@@ -548,7 +548,7 @@ describe('MV3 Pre-Paint CSS & Dynamic Content Script Registration (#70)', () => 
 
     // Google regexp adapter emits subdomain-scoped patterns ONLY — NEVER blanket *://*.google.com/*
     // so non-curated Google apps (docs/sheets/maps/calendar) get instant document_start ctp-adaptive
-    // and zero unwanted prepaint when adaptiveFallback=false (Round 11 Neon P2 #5)!
+    // and zero unwanted prepaint when adaptiveFallback=false!
     for (const pattern of [
       '*://google.com/*',
       '*://www.google.com/*',
@@ -583,7 +583,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
   });
 
   it('buckets multi-section & anchored path-scoped URLs, enforces 450 KB oversize eviction, 7-day TTL index pruning, 12-entry LRU, and 0 host storage bytes via real background IPC', async () => {
-    // Canonical 450 KiB warm-cache byte cap shared identically across content & background (Round 6 P2-3)
+    // Canonical 450 KiB warm-cache byte cap shared identically across content & background
     expect(WARM_CACHE_MAX_CSS_BYTES).toBe(450 * 1024);
 
     expect(computeUrlBucket('https://www.youtube.com/watch?v=123')).toBe('default');
@@ -592,7 +592,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
     expect(computeUrlBucket('https://www.youtube.com/shorts/abc')).toBe('shorts');
     expect(computeUrlBucket('https://www.google.com/maps/@0,0')).toBe('maps');
     expect(computeUrlBucket('https://docs.google.com/document/d/1')).toBe('workspace');
-    // Anchored @-moz-document regexp(...) prevents path suffix & query collisions (Round 3 P1 #3)
+    // Anchored @-moz-document regexp(...) prevents path suffix & query collisions
     expect(computeUrlBucket('https://rentry.co/abc/raw')).not.toBe(
       computeUrlBucket('https://rentry.co/abc/raw-extra'),
     );
@@ -605,7 +605,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
     expect(
       computeUrlBucket('https://crowdin.com/profile?ref=https://crowdin.com/translate/1'),
     ).not.toBe(computeUrlBucket('https://crowdin.com/translate/1'));
-    // Escaped-scheme normalization avoids classifying domain-wide pinterest rules as path buckets (Round 3 P2 #8)
+    // Escaped-scheme normalization avoids classifying domain-wide pinterest rules as path buckets
     expect(computeUrlBucket('https://www.pinterest.com/pin/12345/')).toBe('default');
     expect(hashCustomCss('body{color:red}')).not.toBe(hashCustomCss('body{color:blue}'));
     expect(
@@ -1218,7 +1218,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
     stalledAdaptiveCtrl.destroy();
   });
 
-  it('makes 0 GET_WARM_CACHE/SET_WARM_CACHE calls and never evicts curated LRU slots when globalEnabled=false or adaptiveFallback=false on unadapted hosts (Round 10)', async () => {
+  it('makes 0 GET_WARM_CACHE/SET_WARM_CACHE calls and never evicts curated LRU slots when globalEnabled=false or adaptiveFallback=false on unadapted hosts', async () => {
     const base = createDefaultSettings();
     const harness = createBackgroundWarmCacheHarness(base);
     try {
@@ -1788,7 +1788,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     }
   });
 
-  it('enforces curated-only warm-cache write policy: 0 writes on non-curated adaptive/disabled pages, writes on curated-in-adaptive and curated-disabled hosts (Round 12 P1 #2)', async () => {
+  it('enforces curated-only warm-cache write policy: 0 writes on non-curated adaptive/disabled pages, writes on curated-in-adaptive and curated-disabled hosts', async () => {
     const writes: Array<{ hostname: string; engine: string; enabled: boolean }> = [];
     const spyTransport: WarmCacheTransport = {
       read: async () => null,
@@ -1877,7 +1877,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     ]);
   });
 
-  it('respects parent-domain mode=adaptive inheritance, exact-host regexp scoping, and stricter child overrides in computeAdaptiveExcludeMatches() (Round 15 #4 & Round 23 #1)', () => {
+  it('respects parent-domain mode=adaptive inheritance, exact-host regexp scoping, and stricter child overrides in computeAdaptiveExcludeMatches()', () => {
     // Baseline sanity: exact-host regexp adapters (github.com, crowdin.com, status.cafe, mail.proton.me)
     // MUST NOT emit spurious *://*.<host>/* wildcards, while exact hosts & domain: subdomains ARE excluded!
     const baseline = computeAdaptiveExcludeMatches(createDefaultSettings(), ADAPTER_METADATA);
@@ -1955,7 +1955,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     expect(mixedGoogle).not.toContain('*://www.google.com/*');
   });
 
-  it('preserves exact-host and MV3 path-prefix scoping for url-prefix/url adapters in BOTH computePrepaintMatchPatterns() and computeAdaptiveExcludeMatches() (Round 16 #3)', () => {
+  it('preserves exact-host and MV3 path-prefix scoping for url-prefix/url adapters in BOTH computePrepaintMatchPatterns() and computeAdaptiveExcludeMatches()', () => {
     const prepaintMatches = computePrepaintMatchPatterns(
       { ...createDefaultSettings(), adaptiveFallback: false },
       ADAPTER_METADATA,
@@ -2009,7 +2009,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     }
   });
 
-  it('does not exclude localhost/127.0.0.1/0.0.0.0 from ctp-adaptive due to port-scoped adapters while retaining prepaint and explicit disable rules (Round 19 #4)', () => {
+  it('does not exclude localhost/127.0.0.1/0.0.0.0 from ctp-adaptive due to port-scoped adapters while retaining prepaint and explicit disable rules', () => {
     const defaultSettings = createDefaultSettings();
     const adaptiveExcludes = computeAdaptiveExcludeMatches(defaultSettings, ADAPTER_METADATA);
 
@@ -2042,7 +2042,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     expect(disabledLocalhostExcludes).toContain('*://localhost/*');
   });
 
-  it('does not over-register ctp-prepaint for mode: auto/curated siteRules when adaptiveFallback is false (Round 20 P1 #1 & #4)', () => {
+  it('does not over-register ctp-prepaint for mode: auto/curated siteRules when adaptiveFallback is false', () => {
     const patterns = computePrepaintMatchPatterns(
       {
         ...createDefaultSettings(),
@@ -2080,7 +2080,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     expect(patterns).toContain('*://blog.example.org/*');
     expect(patterns).toContain('*://*.blog.example.org/*');
 
-    // Round 28 #3: disabling primary `twitch` with `seventv-twitch` (overlayOnly) still enabled emits 0 twitch.tv patterns!
+    // disabling primary `twitch` with `seventv-twitch` (overlayOnly) still enabled emits 0 twitch.tv patterns!
     const disabledTwitchPatterns = computePrepaintMatchPatterns(
       {
         ...createDefaultSettings(),
@@ -2092,7 +2092,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     expect(disabledTwitchPatterns.filter((p) => p.includes('twitch.tv'))).toEqual([]);
   });
 
-  it('guards non-HTML HTTP(S) XML/RSS/Atom/SVG/media/PDF documents in isHtmlThemeableDocument() & isThemeableBrowserDocument() while preserving HTML/XHTML/plain/JSON (Round 24 P1 #1)', () => {
+  it('guards non-HTML HTTP(S) XML/RSS/Atom/SVG/media/PDF documents in isHtmlThemeableDocument() & isThemeableBrowserDocument() while preserving HTML/XHTML/plain/JSON', () => {
     const httpsLoc = { protocol: 'https:', href: 'https://github.com/org/repo/commits/main.atom' } as Location;
     const makeFakeDoc = (contentType: string, namespaceURI: string | null): Document =>
       ({
@@ -2139,7 +2139,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     }
   });
 
-  it('defers WarmCacheWriter.lastWrittenKey until SET_WARM_CACHE confirms stored:true, retrying on stored:false/rejections for active & disabled writes and blocking cancelled stale writes (Round 31 #3)', async () => {
+  it('defers WarmCacheWriter.lastWrittenKey until SET_WARM_CACHE confirms stored:true, retrying on stored:false/rejections for active & disabled writes and blocking cancelled stale writes', async () => {
     const deferredWrites: Array<{
       resolve: (stored: boolean) => void;
       reject: (err: Error) => void;

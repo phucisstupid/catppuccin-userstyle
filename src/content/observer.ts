@@ -23,6 +23,7 @@ import {
 } from './media-query';
 import {
   createRuntimeLivenessGuard,
+  getMutationObserverCtor,
   type RuntimeLivenessCheck,
 } from './runtime-liveness';
 
@@ -285,17 +286,8 @@ export class PageEnvironmentObserver {
     }
   }
 
-  private getMutationObserverCtor(): typeof MutationObserver | undefined {
-    if (typeof this.win.MutationObserver === 'function') {
-      return this.win.MutationObserver;
-    }
-    return typeof MutationObserver !== 'undefined'
-      ? MutationObserver
-      : undefined;
-  }
-
   private attachRootGuard(): void {
-    const ObserverCtor = this.getMutationObserverCtor();
+    const ObserverCtor = getMutationObserverCtor(this.win);
     if (!ObserverCtor) {
       return;
     }
@@ -352,7 +344,7 @@ export class PageEnvironmentObserver {
   }
 
   private attachBodyGuard(): void {
-    const ObserverCtor = this.getMutationObserverCtor();
+    const ObserverCtor = getMutationObserverCtor(this.win);
     if (!ObserverCtor) {
       return;
     }

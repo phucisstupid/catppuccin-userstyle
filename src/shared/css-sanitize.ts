@@ -93,7 +93,7 @@ function isCssWhitespace(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
-function isCssIdentChar(ch: string): boolean {
+export function isCssIdentChar(ch: string): boolean {
   const code = ch.charCodeAt(0);
   return (
     (code >= 0x61 && code <= 0x7a) || // a-z
@@ -124,7 +124,7 @@ function isValidCssEscapeAt(input: string, backslashIdx: number): boolean {
   return next !== undefined && next !== '\n' && next !== '\r' && next !== '\f';
 }
 
-function consumeCssIdent(input: string, startIdx: number): number {
+export function consumeCssIdent(input: string, startIdx: number): number {
   const len = input.length;
   let i = startIdx;
   while (i < len) {

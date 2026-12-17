@@ -41,16 +41,18 @@ import {
   handleInsertCssFallback,
   handleRemoveCssFallback,
 } from './csp-fallback';
-import {
-  broadcastSettingsToTabsInState,
-  enrichPageDiagnosticsInState,
-  injectRuntimeIntoTab,
-  syncSettingsSideEffects,
-  tabNeedsAdaptiveRuntime,
-  updateTitleForTabInState,
-} from './script-sync';
+import { syncSettingsSideEffects } from './script-sync';
 import type { BackgroundState } from './state';
 import { handleGetFileIconsPack, handleGetStyleCss } from './style-cache';
+import {
+  broadcastSettingsToTabsInState,
+  injectRuntimeIntoTab,
+  tabNeedsAdaptiveRuntime,
+} from './tab-injection';
+import {
+  enrichPageDiagnosticsInState,
+  updateTitleForTabInState,
+} from './tab-titles';
 import {
   handleClearWarmCache,
   handleGetWarmCache,

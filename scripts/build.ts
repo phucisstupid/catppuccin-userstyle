@@ -3,7 +3,7 @@
  *
  * Flags:
  *   --dev             Build unminified bundles with linked sourcemaps.
- *   --strict          Fail if any optional Phase 2/3 entrypoint or UI asset is missing.
+ *   --strict          Fail if any optional entrypoint, generated asset, or UI asset is missing.
  *   --zip             Create dist/catppuccin-chrome.zip and dist/catppuccin-firefox.xpi.
  *   --target=<name>   Build only `chrome` or `firefox` (default: both).
  */
@@ -304,7 +304,7 @@ function copyUiAssets(
       if (isStrict) {
         missingStrict.push(group.srcDir);
       } else {
-        logs.push(`  [skip] ${group.name} (${group.srcDir} not present yet)`);
+        logs.push(`  [skip] ${group.name} (${group.srcDir} missing)`);
       }
       continue;
     }
@@ -509,7 +509,7 @@ async function buildTarget(
         missingEntries.push(entry.src);
       } else {
         logs.push(
-          `  [skip] entrypoint "${entry.name}" (${entry.src} not present yet)`,
+          `  [skip] entrypoint "${entry.name}" (${entry.src} missing)`,
         );
       }
       continue;

@@ -20,8 +20,11 @@ import type {
   FlavorId,
 } from '../shared/types';
 import {
+  FileIconsMutationScheduler,
+  MAX_DIRTY_TARGETS,
+} from './file-icons/mutation-scheduler';
+import {
   CSS_SELECTOR_SELF,
-  elementMatchesProviderHintShallow,
   extractTailFilename,
   FILE_ICONS_ATTR,
   FILE_ICONS_OPEN_ATTR,
@@ -35,7 +38,6 @@ import {
   safeQuerySelectorAll,
   scanGithubDocumentRows,
   stripLrmAndTrim,
-  subtreeMatchesProviderHintFast,
   type ProviderMutationHints,
   type ReplacementSelectorSet,
 } from './file-icons/providers';
@@ -45,11 +47,12 @@ import {
   FILE_ICONS_STYLE_ID,
   FileIconsStyleSheetManager,
 } from './file-icons/styles';
-import { STYLE_ELEMENT_ID } from './injector';
 import {
   createRuntimeLivenessGuard,
   type RuntimeLivenessCheck,
 } from './runtime-liveness';
+
+export { MAX_DIRTY_TARGETS };
 
 export {
   FILE_ICONS_ATTR,
@@ -65,20 +68,6 @@ export {
   ICON_CSS_VAR,
   OPEN_ICON_CSS_VAR,
 } from './file-icons/styles';
-
-/**
- * Hard cap on queued incremental mutation targets (`dirtyRows.size + dirtyRoots.size`)
- * before promoting to `needsFullScan` and clearing both Sets so backgrounded
- * tabs with paused `requestAnimationFrame` cannot retain unbounded DOM nodes.
- */
-export const MAX_DIRTY_TARGETS = 256;
-
-const OBSERVED_ATTRIBUTES = [
-  'class',
-  'aria-expanded',
-  'aria-label',
-  'data-kind',
-];
 
 const ownHas = Object.prototype.hasOwnProperty;
 
@@ -164,11 +153,10 @@ async function loadSharedFileIconsPack(): Promise<FileIconsPack | null> {
 
 export class FileExplorerIconsEngine {
   private readonly doc: Document;
-  private readonly win: Window;
   private readonly customFetchPackFn?: FileIconsPackFetcher;
-  private readonly disableObserver: boolean;
   private readonly isRuntimeAlive: RuntimeLivenessCheck;
   private readonly styles: FileIconsStyleSheetManager;
+  private readonly scheduler: FileIconsMutationScheduler;
 
   private instancePackCache: FileIconsPack | null = null;
   private activeProvider: FileExplorerProviderId | 'custom' | null = null;
@@ -181,30 +169,40 @@ export class FileExplorerIconsEngine {
 
   private usedIcons = new Set<string>();
   private rowCache = new WeakMap<Element, CachedRowState>();
-  private dirtyRows = new Set<Element>();
-  private dirtyRoots = new Set<Element>();
-  private needsFullScan = false;
 
   private syncGeneration = 0;
   private pendingSyncPromise: Promise<void> | null = null;
-
-  private observer: MutationObserver | null = null;
-  private observedBody: Element | null = null;
-  private rootBodyObserver: MutationObserver | null = null;
   private domReadyHandler: (() => void) | null = null;
-  private scheduledScanHandle: { kind: 'raf' | 'timeout'; id: number } | null =
-    null;
 
   constructor(options: FileExplorerIconsEngineOptions = {}) {
     this.doc = options.doc ?? document;
-    this.win = options.win ?? window;
+    const win = options.win ?? window;
     this.customFetchPackFn = options.fetchPackFn;
-    this.disableObserver = Boolean(options.disableObserver);
     this.isRuntimeAlive = createRuntimeLivenessGuard(options.isRuntimeAlive);
     this.styles = new FileIconsStyleSheetManager(
       this.doc,
       options.onCspFallbackCss,
     );
+    this.scheduler = new FileIconsMutationScheduler({
+      doc: this.doc,
+      win,
+      disableObserver: Boolean(options.disableObserver),
+      isRuntimeAlive: this.isRuntimeAlive,
+      getMutationHints: () => this.mutationHints,
+      hasActiveProvider: () => this.activeProvider !== null,
+      onOrphaned: () => this.detachAsOrphan(),
+      onScheduledScan: ({ needsFullScan, dirtyRows, dirtyRoots }) => {
+        const pack = this.getCachedPack();
+        if (!pack || !this.activeProvider) {
+          return;
+        }
+        if (needsFullScan) {
+          this.scanDocument(pack);
+        } else {
+          this.scanDirtyTargets(pack, dirtyRows, dirtyRoots);
+        }
+      },
+    });
   }
 
   /**
@@ -300,15 +298,13 @@ export class FileExplorerIconsEngine {
    * leveraging `WeakMap` row caching and incremental `sheet.insertRule()` append.
    */
   public rescanSync(): number {
-    this.cancelScheduledScan();
-    this.dirtyRows.clear();
-    this.dirtyRoots.clear();
-    this.needsFullScan = false;
+    this.scheduler.cancelScheduledScan();
+    this.scheduler.clearPendingTargets();
     const pack = this.getCachedPack();
     if (!pack || !this.activeProvider) {
       return 0;
     }
-    this.attachObserver();
+    this.scheduler.attachObserver();
     return this.scanDocument(pack);
   }
 
@@ -324,13 +320,12 @@ export class FileExplorerIconsEngine {
     if (!this.activeProvider) {
       return;
     }
-    this.attachObserver();
+    this.scheduler.attachObserver();
     if (!this.styles.getCurrentCss()) {
       return;
     }
     this.styles.ensureMounted();
-    this.needsFullScan = true;
-    this.scheduleScan();
+    this.scheduler.requestFullScan();
   }
 
   /**
@@ -340,16 +335,14 @@ export class FileExplorerIconsEngine {
   public detachAsOrphan(): void {
     this.syncGeneration++;
     this.pendingSyncPromise = null;
-    this.cancelScheduledScan();
-    this.disconnectObserver();
+    this.scheduler.cancelScheduledScan();
+    this.scheduler.disconnectObserver();
     if (this.domReadyHandler) {
       this.doc.removeEventListener('DOMContentLoaded', this.domReadyHandler);
       this.domReadyHandler = null;
     }
     this.activeProvider = null;
-    this.dirtyRows.clear();
-    this.dirtyRoots.clear();
-    this.needsFullScan = false;
+    this.scheduler.clearPendingTargets();
   }
 
   /**
@@ -359,8 +352,8 @@ export class FileExplorerIconsEngine {
   public teardown(): void {
     this.syncGeneration++;
     this.pendingSyncPromise = null;
-    this.cancelScheduledScan();
-    this.disconnectObserver();
+    this.scheduler.cancelScheduledScan();
+    this.scheduler.disconnectObserver();
 
     if (this.domReadyHandler) {
       this.doc.removeEventListener('DOMContentLoaded', this.domReadyHandler);
@@ -375,9 +368,7 @@ export class FileExplorerIconsEngine {
     this.mutationHints = null;
     this.usedIcons.clear();
     this.rowCache = new WeakMap<Element, CachedRowState>();
-    this.dirtyRows.clear();
-    this.dirtyRoots.clear();
-    this.needsFullScan = false;
+    this.scheduler.clearPendingTargets();
   }
 
   public getActiveProvider(): FileExplorerProviderId | 'custom' | null {
@@ -454,7 +445,7 @@ export class FileExplorerIconsEngine {
           const activePack = this.getCachedPack();
           if (activePack) {
             this.scanDocument(activePack, true);
-            this.attachObserver();
+            this.scheduler.attachObserver();
           }
         };
         this.doc.addEventListener('DOMContentLoaded', this.domReadyHandler, {
@@ -470,7 +461,7 @@ export class FileExplorerIconsEngine {
       this.styles.flush();
     }
 
-    this.attachObserver();
+    this.scheduler.attachObserver();
   }
 
   private rebuildIconRulesForCurrentFlavor(pack: FileIconsPack): void {
@@ -567,15 +558,14 @@ export class FileExplorerIconsEngine {
    * Run exact provider matching ONCE per animation frame on coalesced dirty rows/roots
    * (never inside `MutationObserver` microtasks!).
    */
-  private scanDirtyTargets(pack: FileIconsPack): void {
+  private scanDirtyTargets(
+    pack: FileIconsPack,
+    rowsToCheck: readonly Element[],
+    rootsToCheck: readonly Element[],
+  ): void {
     if (!this.activeProvider || this.replacements.length === 0) {
       return;
     }
-
-    const rowsToCheck = Array.from(this.dirtyRows);
-    const rootsToCheck = Array.from(this.dirtyRoots);
-    this.dirtyRows.clear();
-    this.dirtyRoots.clear();
 
     const newRules: string[] = [];
     const processedRows = new Set<Element>();
@@ -809,272 +799,6 @@ export class FileExplorerIconsEngine {
       if (!el) continue;
       el.removeAttribute(FILE_ICONS_ATTR);
       el.removeAttribute(FILE_ICONS_OPEN_ATTR);
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // O(1) Pre-Filtered Frame-Batched MutationObserver (Zero QSA in Microtasks!)
-  // -------------------------------------------------------------------------
-
-  private getMutationObserverCtor(): typeof MutationObserver | undefined {
-    if (typeof this.win.MutationObserver === 'function') {
-      return this.win.MutationObserver;
-    }
-    return typeof MutationObserver !== 'undefined'
-      ? MutationObserver
-      : undefined;
-  }
-
-  private markDirtyTarget(targetSet: Set<Element>, el: Element): boolean {
-    if (this.needsFullScan) {
-      return true;
-    }
-    targetSet.add(el);
-    if (this.dirtyRows.size + this.dirtyRoots.size >= MAX_DIRTY_TARGETS) {
-      this.needsFullScan = true;
-      this.dirtyRows.clear();
-      this.dirtyRoots.clear();
-      return true;
-    }
-    return false;
-  }
-
-  private attachObserver(): void {
-    const ObserverCtor = this.getMutationObserverCtor();
-    if (this.disableObserver || !ObserverCtor) {
-      return;
-    }
-    this.attachRootBodyWatcher();
-
-    const target = this.doc.body ?? this.doc.documentElement;
-    if (!target) {
-      return;
-    }
-    if (this.observer) {
-      if (this.observedBody === target && target.isConnected) {
-        return;
-      }
-      this.observer.disconnect();
-      this.observer = null;
-    }
-    this.observedBody = target;
-
-    this.observer = new ObserverCtor((records) => {
-      if (!this.isRuntimeAlive()) {
-        this.detachAsOrphan();
-        return;
-      }
-      const hints = this.mutationHints;
-      if (!this.activeProvider || !hints) {
-        return;
-      }
-      // Once promoted to a full scan (e.g. backgrounded tab with paused rAF or
-      // Turbo body swap), skip record traversal and avoid pinning more DOM nodes.
-      if (this.needsFullScan) {
-        this.scheduleScan();
-        return;
-      }
-
-      let foundDirty = false;
-      for (let i = 0; i < records.length; i++) {
-        const rec = records[i]!;
-
-        if (rec.type === 'characterData') {
-          const parent = rec.target.parentElement;
-          const taggedRow = parent?.closest(`[${FILE_ICONS_ATTR}]`);
-          if (taggedRow) {
-            if (this.markDirtyTarget(this.dirtyRows, taggedRow)) {
-              this.scheduleScan();
-              return;
-            }
-            foundDirty = true;
-          }
-          continue;
-        }
-
-        if (rec.type === 'attributes') {
-          const el = rec.target as Element;
-          if (
-            el.nodeType !== 1 ||
-            el.id === FILE_ICONS_STYLE_ID ||
-            el.id === STYLE_ELEMENT_ID
-          ) {
-            continue;
-          }
-          const taggedRow = el.closest(`[${FILE_ICONS_ATTR}]`);
-          if (taggedRow) {
-            if (this.markDirtyTarget(this.dirtyRows, taggedRow)) {
-              this.scheduleScan();
-              return;
-            }
-            foundDirty = true;
-          } else if (elementMatchesProviderHintShallow(el, hints)) {
-            // Defer exact selector matching to rAF (zero QSA / :has() in microtask!)
-            if (this.markDirtyTarget(this.dirtyRows, el)) {
-              this.scheduleScan();
-              return;
-            }
-            foundDirty = true;
-          }
-          continue;
-        }
-
-        // childList mutation
-        const targetEl = rec.target as Element;
-        if (
-          targetEl.nodeType === 1 &&
-          (targetEl.id === FILE_ICONS_STYLE_ID ||
-            targetEl.id === STYLE_ELEMENT_ID)
-        ) {
-          continue;
-        }
-
-        if (rec.removedNodes.length > 0 && targetEl.nodeType === 1) {
-          const taggedRow = targetEl.closest(`[${FILE_ICONS_ATTR}]`);
-          if (taggedRow) {
-            if (this.markDirtyTarget(this.dirtyRows, taggedRow)) {
-              this.scheduleScan();
-              return;
-            }
-            foundDirty = true;
-          }
-        }
-
-        const added = rec.addedNodes;
-        for (let j = 0; j < added.length; j++) {
-          const node = added[j];
-          if (!node || node.nodeType !== 1) {
-            continue;
-          }
-          const el = node as Element;
-          const tag = el.tagName.toUpperCase();
-          if (
-            tag === 'STYLE' ||
-            tag === 'SCRIPT' ||
-            el.id === FILE_ICONS_STYLE_ID ||
-            el.id === STYLE_ELEMENT_ID
-          ) {
-            continue;
-          }
-          const taggedRow = el.closest(`[${FILE_ICONS_ATTR}]`);
-          if (taggedRow) {
-            if (this.markDirtyTarget(this.dirtyRows, taggedRow)) {
-              this.scheduleScan();
-              return;
-            }
-            foundDirty = true;
-          } else if (subtreeMatchesProviderHintFast(el, hints)) {
-            if (this.markDirtyTarget(this.dirtyRoots, el)) {
-              this.scheduleScan();
-              return;
-            }
-            foundDirty = true;
-          }
-        }
-      }
-
-      if (foundDirty) {
-        this.scheduleScan();
-      }
-    });
-
-    this.observer.observe(target, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: OBSERVED_ATTRIBUTES,
-    });
-  }
-
-  private attachRootBodyWatcher(): void {
-    const ObserverCtor = this.getMutationObserverCtor();
-    if (this.disableObserver || this.rootBodyObserver || !ObserverCtor) {
-      return;
-    }
-    const root = this.doc.documentElement;
-    if (!root) {
-      return;
-    }
-    this.rootBodyObserver = new ObserverCtor(() => {
-      if (!this.isRuntimeAlive()) {
-        this.detachAsOrphan();
-        return;
-      }
-      if (!this.activeProvider) {
-        return;
-      }
-      const liveBody = this.doc.body;
-      if (liveBody && liveBody !== this.observedBody) {
-        this.attachObserver();
-        this.needsFullScan = true;
-        this.dirtyRows.clear();
-        this.dirtyRoots.clear();
-        this.scheduleScan();
-      }
-    });
-    this.rootBodyObserver.observe(root, { childList: true });
-  }
-
-  private disconnectObserver(): void {
-    if (this.observer) {
-      this.observer.disconnect();
-      this.observer = null;
-    }
-    if (this.rootBodyObserver) {
-      this.rootBodyObserver.disconnect();
-      this.rootBodyObserver = null;
-    }
-    this.observedBody = null;
-  }
-
-  private scheduleScan(): void {
-    if (!this.activeProvider || this.scheduledScanHandle !== null) {
-      return;
-    }
-
-    const run = () => {
-      this.scheduledScanHandle = null;
-      if (!this.isRuntimeAlive()) {
-        this.detachAsOrphan();
-        return;
-      }
-      const pack = this.getCachedPack();
-      if (!pack || !this.activeProvider) {
-        return;
-      }
-      if (this.needsFullScan) {
-        this.needsFullScan = false;
-        this.dirtyRows.clear();
-        this.dirtyRoots.clear();
-        this.scanDocument(pack);
-      } else {
-        this.scanDirtyTargets(pack);
-      }
-    };
-
-    if (typeof this.win.requestAnimationFrame === 'function') {
-      const id = this.win.requestAnimationFrame(run);
-      this.scheduledScanHandle = { kind: 'raf', id };
-    } else {
-      const id = this.win.setTimeout(run, 16);
-      this.scheduledScanHandle = { kind: 'timeout', id };
-    }
-  }
-
-  private cancelScheduledScan(): void {
-    if (!this.scheduledScanHandle) {
-      return;
-    }
-    const { kind, id } = this.scheduledScanHandle;
-    this.scheduledScanHandle = null;
-    if (
-      kind === 'raf' &&
-      typeof this.win.cancelAnimationFrame === 'function'
-    ) {
-      this.win.cancelAnimationFrame(id);
-    } else {
-      this.win.clearTimeout(id);
     }
   }
 }

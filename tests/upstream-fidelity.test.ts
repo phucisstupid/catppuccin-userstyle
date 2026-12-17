@@ -687,7 +687,7 @@ describe('Compiled style bundles structural audit (all 130 bundles: 128 upstream
     }
   });
 
-  it('verifies Round 3 shared string/rule-body pool (`s<idx>`) expansion & slot-level OLED equivalence across pooled bundles', () => {
+  it('verifies shared string/rule-body pool (`s<idx>`) expansion & slot-level OLED equivalence across pooled bundles', () => {
     for (const [id, url, host] of [
       ['wikipedia', 'https://en.wikipedia.org/wiki/Catppuccin', 'en.wikipedia.org'],
       ['stack-overflow', 'https://stackoverflow.com/questions/1', 'stackoverflow.com'],
@@ -829,7 +829,7 @@ describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () 
     30_000,
   );
 
-  it('audits ALL 130/130 compiled bundles x 4 flavors for 0 third-party external URLs (removing giscus.catppuccin.com from github.json, Round 13 P1 #1)', () => {
+  it('audits ALL 130/130 compiled bundles x 4 flavors for 0 third-party external URLs (removing giscus.catppuccin.com from github.json)', () => {
     const bundleFiles = fs
       .readdirSync(GENERATED_STYLES_DIR)
       .filter((f) => f.endsWith('.json'))
@@ -874,7 +874,7 @@ describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () 
     );
   }, 30_000);
 
-  it('detects and rejects quoted & unquoted WHATWG tab/LF/CR CSS hex-escaped URLs in extractExternalCssUrls() and auditBundleExternalUrls() (Round 14 #2)', () => {
+  it('detects and rejects quoted & unquoted WHATWG tab/LF/CR CSS hex-escaped URLs in extractExternalCssUrls() and auditBundleExternalUrls()', () => {
     const vectors = [
       String.raw`a{background:url("ht\09 tps://evil.test/x.png");}`,
       String.raw`a{background:url(ht\09 tps://evil.test/x.png);}`,
@@ -896,7 +896,7 @@ describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () 
     }
   });
 
-  it('catches CSS Syntax Level 3 unquoted <url-token>/<bad-url-token> and <bad-string-token> newline URL smuggling in extractExternalCssUrls() and auditBundleExternalUrls() (Round 19 #1 & #3)', () => {
+  it('catches CSS Syntax Level 3 unquoted <url-token>/<bad-url-token> and <bad-string-token> newline URL smuggling in extractExternalCssUrls() and auditBundleExternalUrls()', () => {
     const cases: ReadonlyArray<{ readonly label: string; readonly css: string; readonly expectedUrl: string }> = [
       {
         label: 'unquoted url( /* ) comment-smuggling vector',

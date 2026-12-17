@@ -156,6 +156,10 @@ const CHROMIUM_RESTRICTED_WEB_HOSTS = /*#__PURE__*/ new Set<string>([
 const FIREFOX_RESTRICTED_WEB_HOSTS = /*#__PURE__*/ new Set<string>([
   'addons.mozilla.org',
   'accounts.firefox.com',
+  'support.mozilla.org',
+  'discovery.addons.mozilla.org',
+  'sync.services.mozilla.com',
+  'install.mozilla.org',
 ]);
 
 /**
@@ -330,10 +334,14 @@ function coerceSiteRulesLight(raw: unknown): Record<string, SiteRule> {
 }
 
 /**
- * Validate and normalize already-sanitized persisted settings from `storage.local`
- * without pulling in the CSS lexical sanitizer (`css-sanitize.ts`).
+ * Shared 15-field `ExtensionSettings` coercion core parameterized by the
+ * site-rules parser so `storage.ts` (full CSS sanitization) and `storage-light.ts`
+ * (lean content-script reads) never drift on schema fields.
  */
-export function coerceContentSettings(raw: unknown): ExtensionSettings {
+export function coerceSettingsWithSiteRules(
+  raw: unknown,
+  parseSiteRules: (rawRules: unknown) => Record<string, SiteRule>,
+): ExtensionSettings {
   if (!isPlainRecord(raw)) {
     return createDefaultSettings();
   }
@@ -371,10 +379,18 @@ export function coerceContentSettings(raw: unknown): ExtensionSettings {
     ),
     preserveMedia: readBoolean(raw.preserveMedia, DEFAULT_SETTINGS.preserveMedia),
     disabledAdapters: sanitizeDisabledAdapters(raw.disabledAdapters),
-    siteRules: coerceSiteRulesLight(raw.siteRules),
+    siteRules: parseSiteRules(raw.siteRules),
     fileExplorerIcons: sanitizeFileExplorerIcons(raw.fileExplorerIcons),
     version: SETTINGS_VERSION,
   };
+}
+
+/**
+ * Validate and normalize already-sanitized persisted settings from `storage.local`
+ * without pulling in the CSS lexical sanitizer (`css-sanitize.ts`).
+ */
+export function coerceContentSettings(raw: unknown): ExtensionSettings {
+  return coerceSettingsWithSiteRules(raw, coerceSiteRulesLight);
 }
 
 export function cloneSettings(settings: ExtensionSettings): ExtensionSettings {

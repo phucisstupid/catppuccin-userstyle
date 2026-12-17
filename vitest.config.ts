@@ -9,6 +9,7 @@ export default defineConfig({
       exclude: [
         'src/**/testing.ts',
         'src/adapters/generated/**',
+        'src/shared/browser-types.ts',
         'src/shared/types.ts',
         'src/shared/index.ts',
         'src/ui/popup/preview-mock.ts',

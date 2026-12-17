@@ -12,10 +12,9 @@ import {
   isExtensionContext,
   requestHostPermissions,
   runtimeApi,
-  storageLocal,
   tabsApi,
 } from '../../shared/browser-api';
-import { createDefaultSettings, STORAGE_KEY } from '../../shared/defaults';
+import { createDefaultSettings } from '../../shared/defaults';
 import { requestSettings } from '../../shared/messaging';
 import { ACCENT_IDS, FLAVOR_IDS, PALETTES } from '../../shared/palette';
 import {
@@ -31,8 +30,14 @@ import type {
   AccentId,
   EngineMode,
   FlavorId,
+  FlavorPalette,
   PageDiagnostics,
 } from '../../shared/types';
+import {
+  createCheckmarkSvg,
+  resolveRovingIndex,
+  startFastPaintFromStorage,
+} from '../shared/dom-helpers';
 import {
   applySettingsTheme,
   applyStandaloneQueryOverrides,
@@ -41,9 +46,11 @@ import {
   watchSystemColorScheme,
 } from '../shared/ui-theme';
 import { computeMockDiagnostics } from './preview-mock';
-import { createPopupStore, type ReapplyOutcome } from './state';
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
+import {
+  createPopupStore,
+  type PopupState,
+  type ReapplyOutcome,
+} from './state';
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -68,21 +75,88 @@ function formatBuiltInStatus(diagnostics: PageDiagnostics): string {
   return 'Built-in theme';
 }
 
-function createCheckmarkSvg(): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
+interface SiteStatusDisplay {
+  readonly text: string;
+  readonly title: string;
+}
 
-  const path = document.createElementNS(SVG_NS, 'path');
-  path.setAttribute('d', 'M3.4 8.4 L6.5 11.4 L12.6 4.8');
-  path.setAttribute('fill', 'none');
-  path.setAttribute('stroke', 'currentColor');
-  path.setAttribute('stroke-width', '2.4');
-  path.setAttribute('stroke-linecap', 'round');
-  path.setAttribute('stroke-linejoin', 'round');
-  svg.appendChild(path);
-  return svg;
+function resolveSiteStatusDisplay(
+  state: Readonly<PopupState>,
+  inExtension: boolean,
+  siteRuleEnabled: boolean,
+  restrictedHost: boolean,
+  isNonThemeableDoc: boolean,
+  diagnostics: PageDiagnostics | null,
+  rawMode: EngineMode,
+): SiteStatusDisplay {
+  const { globalEnabled, adaptiveFallback } = state.settings;
+  const { hostPermissionsGranted, diagnosticsPending } = state;
+
+  if (isNonThemeableDoc) {
+    return {
+      text: 'Not themeable',
+      title: 'Browser media, PDF, and XML documents cannot be themed',
+    };
+  }
+  if (!globalEnabled) {
+    return { text: 'Paused globally', title: '' };
+  }
+  if (!siteRuleEnabled) {
+    return { text: 'Disabled', title: '' };
+  }
+  if (inExtension && !hostPermissionsGranted) {
+    return {
+      text: 'Site access needed',
+      title: 'Grant site access to theme pages automatically',
+    };
+  }
+  if (restrictedHost) {
+    return {
+      text: 'Not active on this page',
+      title: 'Browser policy prevents extensions from theming this page',
+    };
+  }
+  if (diagnosticsPending && !diagnostics) {
+    return {
+      text:
+        rawMode === 'curated'
+          ? 'Built-in theme'
+          : rawMode === 'adaptive'
+            ? 'Auto-theme'
+            : 'Checking…',
+      title: '',
+    };
+  }
+  if (inExtension && !diagnostics) {
+    return {
+      text: 'Reload tab to activate',
+      title: 'Click Reapply or reload the tab to apply Catppuccin',
+    };
+  }
+  if (!diagnostics || !diagnostics.enabled || diagnostics.activeEngine === 'off') {
+    if (rawMode === 'curated') {
+      return {
+        text: 'No built-in theme',
+        title: 'Switch to Auto-theme to style this website',
+      };
+    }
+    if (rawMode === 'auto' && !adaptiveFallback) {
+      return {
+        text: 'Auto-theme off',
+        title: 'Enable Auto-theme in Settings or select Auto-theme below',
+      };
+    }
+    return { text: 'Disabled', title: '' };
+  }
+  if (diagnostics.activeEngine === 'curated') {
+    return {
+      text: formatBuiltInStatus(diagnostics),
+      title: diagnostics.adapterUpstreamRef
+        ? `${diagnostics.adapterName ?? 'Built-in'} (${diagnostics.adapterUpstreamRef})`
+        : diagnostics.adapterName ?? '',
+    };
+  }
+  return { text: 'Auto-theme', title: '' };
 }
 
 async function initPopup(): Promise<void> {
@@ -174,37 +248,12 @@ async function initPopup(): Promise<void> {
   let lastAccentPaletteFlavor: FlavorId | null = null;
   let reapplyInFlight = false;
 
-  function render(): void {
-    const themeState = applySettingsTheme(state.settings, state.prefersDark);
-    const activePalette = themeState.palette;
-    const activeAccentDef = activePalette.colors[state.settings.accent];
-
-    // Header
-    globalToggle.checked = state.settings.globalEnabled;
-    popupBody.classList.toggle('is-global-disabled', !state.settings.globalEnabled);
-
-    // Current Site Group
-    const hasSite = Boolean(state.hostname);
-    const ruleMatch = hasSite
-      ? findMatchingSiteRule(state.settings.siteRules, state.hostname)
-      : null;
-    const diagnostics = inExtension
-      ? state.diagnostics
-      : (state.diagnostics ?? computeMockDiagnostics(state));
-
-    const siteRuleEnabled = ruleMatch
-      ? ruleMatch.rule.enabled && ruleMatch.rule.mode !== 'off'
-      : true;
-    const isNonThemeableDoc = Boolean(diagnostics?.nonThemeableDocument);
-    const missingPermissions = inExtension && !state.hostPermissionsGranted;
-    const pendingDiagnostics = inExtension && state.diagnosticsPending;
-    const restrictedHost =
-      inExtension &&
-      hasSite &&
-      !diagnostics &&
-      isRestrictedWebHost(state.hostname);
-    const siteActive = hasSite && state.settings.globalEnabled && siteRuleEnabled;
-
+  function renderCurrentSite(
+    hasSite: boolean,
+    diagnostics: PageDiagnostics | null,
+    isNonThemeableDoc: boolean,
+    restrictedHost: boolean,
+  ): void {
     if (!hasSite) {
       siteHostnameEl.textContent = 'Browser page';
       siteHostnameEl.title = 'Internal browser pages cannot be themed';
@@ -219,126 +268,91 @@ async function initPopup(): Promise<void> {
       siteIconsLink.hidden = true;
       siteCaveatNote.hidden = true;
       siteModeRow.hidden = true;
-    } else {
-      siteHostnameEl.textContent = state.hostname;
-      siteHostnameEl.title =
-        ruleMatch && ruleMatch.host !== state.hostname
-          ? `${state.hostname} (rule from ${ruleMatch.host})`
-          : state.hostname;
-      siteHostnameEl.classList.remove('is-non-themeable');
-
-      siteToggle.checked = siteActive && !restrictedHost;
-      siteToggle.disabled = !state.settings.globalEnabled || restrictedHost;
-      // Static aria-label avoids double state announcement ("Disable…, on");
-      // the switch's `checked` property conveys ON/OFF state to screen readers.
-      siteToggle.setAttribute(
-        'aria-label',
-        restrictedHost
-          ? `Unavailable on ${state.hostname}`
-          : `Theme on ${state.hostname}`,
-      );
-      siteToggleLabel.title = restrictedHost
-        ? 'Browser policy prevents theming this page'
-        : !state.settings.globalEnabled
-          ? 'Catppuccin is paused globally'
-          : `Toggle theme on ${state.hostname}`;
-
-      // Quiet single status line from enriched PageDiagnostics
-      const activeCaveat = diagnostics?.adapterCaveat ?? null;
-      const iconProvider = siteActive ? diagnostics?.fileIconsProvider ?? null : null;
-      const iconCount = diagnostics?.fileIconsCount ?? 0;
-      const rawMode: EngineMode = ruleMatch ? ruleMatch.rule.mode : 'auto';
-
-      if (isNonThemeableDoc) {
-        siteStatusText.textContent = 'Not themeable';
-        siteStatusText.title =
-          'Browser media, PDF, and XML documents cannot be themed';
-      } else if (!state.settings.globalEnabled) {
-        siteStatusText.textContent = 'Paused globally';
-        siteStatusText.title = '';
-      } else if (!siteRuleEnabled) {
-        siteStatusText.textContent = 'Disabled';
-        siteStatusText.title = '';
-      } else if (inExtension && !state.hostPermissionsGranted) {
-        siteStatusText.textContent = 'Site access needed';
-        siteStatusText.title = 'Grant site access to theme pages automatically';
-      } else if (restrictedHost) {
-        siteStatusText.textContent = 'Not active on this page';
-        siteStatusText.title =
-          'Browser policy prevents extensions from theming this page';
-      } else if (state.diagnosticsPending && !diagnostics) {
-        siteStatusText.textContent =
-          rawMode === 'curated'
-            ? 'Built-in theme'
-            : rawMode === 'adaptive'
-              ? 'Auto-theme'
-              : 'Checking…';
-        siteStatusText.title = '';
-      } else if (inExtension && !diagnostics) {
-        siteStatusText.textContent = 'Reload tab to activate';
-        siteStatusText.title =
-          'Click Reapply or reload the tab to apply Catppuccin';
-      } else if (
-        !diagnostics ||
-        !diagnostics.enabled ||
-        diagnostics.activeEngine === 'off'
-      ) {
-        if (rawMode === 'curated') {
-          siteStatusText.textContent = 'No built-in theme';
-          siteStatusText.title = 'Switch to Auto-theme to style this website';
-        } else if (rawMode === 'auto' && !state.settings.adaptiveFallback) {
-          siteStatusText.textContent = 'Auto-theme off';
-          siteStatusText.title =
-            'Enable Auto-theme in Settings or select Auto-theme below';
-        } else {
-          siteStatusText.textContent = 'Disabled';
-          siteStatusText.title = '';
-        }
-      } else if (diagnostics.activeEngine === 'curated') {
-        siteStatusText.textContent = formatBuiltInStatus(diagnostics);
-        siteStatusText.title = diagnostics.adapterUpstreamRef
-          ? `${diagnostics.adapterName ?? 'Built-in'} (${diagnostics.adapterUpstreamRef})`
-          : diagnostics.adapterName ?? '';
-      } else {
-        siteStatusText.textContent = 'Auto-theme';
-        siteStatusText.title = '';
-      }
-
-      if (iconProvider) {
-        siteIconsSep.hidden = false;
-        siteIconsLink.hidden = false;
-        siteIconsLink.title =
-          iconCount > 0
-            ? `${iconCount} file explorer icons active — open File Icons settings`
-            : 'File explorer icons enabled — open File Icons settings';
-      } else {
-        siteIconsSep.hidden = true;
-        siteIconsLink.hidden = true;
-      }
-
-      if (siteActive && diagnostics?.activeEngine === 'curated' && activeCaveat) {
-        siteCaveatNote.textContent = activeCaveat;
-        siteCaveatNote.title = activeCaveat;
-        siteCaveatNote.hidden = false;
-      } else {
-        siteCaveatNote.hidden = true;
-      }
-
-      // Show 3-way mode selector only when site theming is active on a themeable, non-restricted document
-      siteModeRow.hidden = !siteActive || isNonThemeableDoc || restrictedHost;
-      const activeMode: Exclude<EngineMode, 'off'> =
-        rawMode === 'curated' || rawMode === 'adaptive' ? rawMode : 'auto';
-
-      for (const btn of modeButtons) {
-        const btnMode = btn.dataset.mode as Exclude<EngineMode, 'off'>;
-        const isSelected = btnMode === activeMode;
-        btn.classList.toggle('is-active', isSelected);
-        btn.setAttribute('aria-checked', String(isSelected));
-        btn.tabIndex = isSelected ? 0 : -1;
-      }
+      return;
     }
 
-    // Footer Reapply availability
+    const ruleMatch = findMatchingSiteRule(state.settings.siteRules, state.hostname);
+    const siteRuleEnabled = ruleMatch
+      ? ruleMatch.rule.enabled && ruleMatch.rule.mode !== 'off'
+      : true;
+    const siteActive = state.settings.globalEnabled && siteRuleEnabled;
+    const rawMode: EngineMode = ruleMatch ? ruleMatch.rule.mode : 'auto';
+
+    siteHostnameEl.textContent = state.hostname;
+    siteHostnameEl.title =
+      ruleMatch && ruleMatch.host !== state.hostname
+        ? `${state.hostname} (rule from ${ruleMatch.host})`
+        : state.hostname;
+    siteHostnameEl.classList.remove('is-non-themeable');
+
+    siteToggle.checked = siteActive && !restrictedHost;
+    siteToggle.disabled = !state.settings.globalEnabled || restrictedHost;
+    // Static aria-label avoids double state announcement ("Disable…, on");
+    // the switch's `checked` property conveys ON/OFF state to screen readers.
+    siteToggle.setAttribute(
+      'aria-label',
+      restrictedHost
+        ? `Unavailable on ${state.hostname}`
+        : `Theme on ${state.hostname}`,
+    );
+    siteToggleLabel.title = restrictedHost
+      ? 'Browser policy prevents theming this page'
+      : !state.settings.globalEnabled
+        ? 'Catppuccin is paused globally'
+        : `Toggle theme on ${state.hostname}`;
+
+    const status = resolveSiteStatusDisplay(
+      state,
+      inExtension,
+      siteRuleEnabled,
+      restrictedHost,
+      isNonThemeableDoc,
+      diagnostics,
+      rawMode,
+    );
+    siteStatusText.textContent = status.text;
+    siteStatusText.title = status.title;
+
+    const iconProvider = siteActive ? diagnostics?.fileIconsProvider ?? null : null;
+    const iconCount = diagnostics?.fileIconsCount ?? 0;
+    siteIconsSep.hidden = !iconProvider;
+    siteIconsLink.hidden = !iconProvider;
+    if (iconProvider) {
+      siteIconsLink.title =
+        iconCount > 0
+          ? `${iconCount} file explorer icons active — open File Icons settings`
+          : 'File explorer icons enabled — open File Icons settings';
+    }
+
+    const activeCaveat = diagnostics?.adapterCaveat ?? null;
+    if (siteActive && diagnostics?.activeEngine === 'curated' && activeCaveat) {
+      siteCaveatNote.textContent = activeCaveat;
+      siteCaveatNote.title = activeCaveat;
+      siteCaveatNote.hidden = false;
+    } else {
+      siteCaveatNote.hidden = true;
+    }
+
+    // Show 3-way mode selector only when site theming is active on a themeable, non-restricted document
+    siteModeRow.hidden = !siteActive || isNonThemeableDoc || restrictedHost;
+    const activeMode: Exclude<EngineMode, 'off'> =
+      rawMode === 'curated' || rawMode === 'adaptive' ? rawMode : 'auto';
+    for (const btn of modeButtons) {
+      const btnMode = btn.dataset.mode as Exclude<EngineMode, 'off'>;
+      const isSelected = btnMode === activeMode;
+      btn.classList.toggle('is-active', isSelected);
+      btn.setAttribute('aria-checked', String(isSelected));
+      btn.tabIndex = isSelected ? 0 : -1;
+    }
+  }
+
+  function renderFooterReapply(
+    hasSite: boolean,
+    isNonThemeableDoc: boolean,
+    missingPermissions: boolean,
+    pendingDiagnostics: boolean,
+    restrictedHost: boolean,
+  ): void {
     const canReapply =
       hasSite &&
       !isNonThemeableDoc &&
@@ -360,8 +374,10 @@ async function initPopup(): Promise<void> {
               : pendingDiagnostics
                 ? 'Checking page status…'
                 : 'Reapply theme to current tab';
+  }
 
-    // Flavor 4-way segmented control
+  function renderThemeControls(activePalette: FlavorPalette): void {
+    const activeAccentDef = activePalette.colors[state.settings.accent];
     autoSystemToggle.checked = state.settings.autoSystemTheme;
     flavorAutoMeta.hidden = !state.settings.autoSystemTheme;
     const resolvedFlavor = resolveUiFlavor(state.settings, state.prefersDark);
@@ -377,7 +393,6 @@ async function initPopup(): Promise<void> {
         : PALETTES[flavorId].name;
     }
 
-    // Accent 7x2 dots + plain accent name (only repaint swatch colors when flavor changed)
     accentNameEl.textContent = activeAccentDef.name;
     const flavorChanged = lastAccentPaletteFlavor !== resolvedFlavor;
     lastAccentPaletteFlavor = resolvedFlavor;
@@ -396,6 +411,36 @@ async function initPopup(): Promise<void> {
       btn.setAttribute('aria-checked', String(isSelected));
       btn.tabIndex = isSelected ? 0 : -1;
     }
+  }
+
+  function render(): void {
+    const themeState = applySettingsTheme(state.settings, state.prefersDark);
+
+    globalToggle.checked = state.settings.globalEnabled;
+    popupBody.classList.toggle('is-global-disabled', !state.settings.globalEnabled);
+
+    const hasSite = Boolean(state.hostname);
+    const diagnostics = inExtension
+      ? state.diagnostics
+      : (state.diagnostics ?? computeMockDiagnostics(state));
+    const isNonThemeableDoc = Boolean(diagnostics?.nonThemeableDocument);
+    const missingPermissions = inExtension && !state.hostPermissionsGranted;
+    const pendingDiagnostics = inExtension && state.diagnosticsPending;
+    const restrictedHost =
+      inExtension &&
+      hasSite &&
+      !diagnostics &&
+      isRestrictedWebHost(state.hostname);
+
+    renderCurrentSite(hasSite, diagnostics, isNonThemeableDoc, restrictedHost);
+    renderFooterReapply(
+      hasSite,
+      isNonThemeableDoc,
+      missingPermissions,
+      pendingDiagnostics,
+      restrictedHost,
+    );
+    renderThemeControls(themeState.palette);
   }
 
   store.setRenderHandler(render);
@@ -435,17 +480,7 @@ async function initPopup(): Promise<void> {
       return;
     }
     const idx = modeButtons.indexOf(e.target as HTMLButtonElement);
-    if (idx === -1) return;
-    let nextIdx = -1;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-      nextIdx = (idx + 1) % modeButtons.length;
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-      nextIdx = (idx - 1 + modeButtons.length) % modeButtons.length;
-    } else if (e.key === 'Home') {
-      nextIdx = 0;
-    } else if (e.key === 'End') {
-      nextIdx = modeButtons.length - 1;
-    }
+    const nextIdx = resolveRovingIndex(e.key, idx, modeButtons.length);
     if (nextIdx === -1) return;
     e.preventDefault();
     const target = modeButtons[nextIdx]!;
@@ -467,17 +502,7 @@ async function initPopup(): Promise<void> {
 
   flavorGrid.addEventListener('keydown', (e) => {
     const idx = flavorButtonList.indexOf(e.target as HTMLButtonElement);
-    if (idx === -1) return;
-    let nextIdx = -1;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-      nextIdx = (idx + 1) % flavorButtonList.length;
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-      nextIdx = (idx - 1 + flavorButtonList.length) % flavorButtonList.length;
-    } else if (e.key === 'Home') {
-      nextIdx = 0;
-    } else if (e.key === 'End') {
-      nextIdx = flavorButtonList.length - 1;
-    }
+    const nextIdx = resolveRovingIndex(e.key, idx, flavorButtonList.length);
     if (nextIdx === -1) return;
     e.preventDefault();
     const target = flavorButtonList[nextIdx]!;
@@ -494,23 +519,7 @@ async function initPopup(): Promise<void> {
 
   accentGrid.addEventListener('keydown', (e) => {
     const idx = accentButtonList.indexOf(e.target as HTMLButtonElement);
-    if (idx === -1) return;
-    const total = accentButtonList.length;
-    const cols = 7;
-    let nextIdx = -1;
-    if (e.key === 'ArrowRight') {
-      nextIdx = (idx + 1) % total;
-    } else if (e.key === 'ArrowLeft') {
-      nextIdx = (idx - 1 + total) % total;
-    } else if (e.key === 'ArrowDown') {
-      nextIdx = (idx + cols) % total;
-    } else if (e.key === 'ArrowUp') {
-      nextIdx = (idx - cols + total) % total;
-    } else if (e.key === 'Home') {
-      nextIdx = 0;
-    } else if (e.key === 'End') {
-      nextIdx = total - 1;
-    }
+    const nextIdx = resolveRovingIndex(e.key, idx, accentButtonList.length, 7);
     if (nextIdx === -1) return;
     e.preventDefault();
     const target = accentButtonList[nextIdx]!;
@@ -662,19 +671,11 @@ async function initPopup(): Promise<void> {
 
     // Fast-paint persisted flavor/accent straight from storage.local (~1 ms,
     // zero Service Worker wake-up wait) to eliminate Mocha flash for Latte users.
-    const fastPaintPromise = storageLocal
-      .get<Record<string, unknown>>(STORAGE_KEY)
-      .then((rawMap) => {
-        if (!initialSettingsSettled && rawMap[STORAGE_KEY] !== undefined) {
-          applySettingsTheme(
-            coerceContentSettings(rawMap[STORAGE_KEY]),
-            state.prefersDark,
-          );
-        }
-      })
-      .catch(() => {
-        // Ignore storage read errors; requestSettings() / loadSettings() handles fallback.
-      });
+    const fastPaintPromise = startFastPaintFromStorage({
+      coerce: coerceContentSettings,
+      getPrefersDark: () => state.prefersDark,
+      isSettled: () => initialSettingsSettled,
+    });
 
     try {
       const [settingsRes, activeTab, permissionsGranted, commandShortcut] =

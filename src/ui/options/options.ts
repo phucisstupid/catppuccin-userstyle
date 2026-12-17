@@ -15,9 +15,8 @@ import {
   onPermissionsAdded,
   onPermissionsRemoved,
   requestHostPermissions,
-  storageLocal,
 } from '../../shared/browser-api';
-import { createDefaultSettings, STORAGE_KEY } from '../../shared/defaults';
+import { createDefaultSettings } from '../../shared/defaults';
 import { requestReapplyTheme, requestSettings } from '../../shared/messaging';
 import {
   loadSettings,
@@ -25,7 +24,10 @@ import {
   subscribeSettings,
 } from '../../shared/storage';
 import {
-  applySettingsTheme,
+  resolveRovingIndex,
+  startFastPaintFromStorage,
+} from '../shared/dom-helpers';
+import {
   applyStandaloneQueryOverrides,
   watchSystemColorScheme,
 } from '../shared/ui-theme';
@@ -121,17 +123,7 @@ async function initOptions(): Promise<void> {
 
   sidebarNav.addEventListener('keydown', (e) => {
     const idx = navButtons.indexOf(e.target as HTMLButtonElement);
-    if (idx === -1) return;
-    let nextIdx = -1;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-      nextIdx = (idx + 1) % navButtons.length;
-    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-      nextIdx = (idx - 1 + navButtons.length) % navButtons.length;
-    } else if (e.key === 'Home') {
-      nextIdx = 0;
-    } else if (e.key === 'End') {
-      nextIdx = navButtons.length - 1;
-    }
+    const nextIdx = resolveRovingIndex(e.key, idx, navButtons.length);
     if (nextIdx === -1) return;
     e.preventDefault();
     const targetBtn = navButtons[nextIdx]!;
@@ -253,19 +245,11 @@ async function initOptions(): Promise<void> {
     let initialSettingsSettled = false;
 
     // Fast-paint persisted theme directly from storage.local (~1 ms, zero SW wait)
-    const fastPaintPromise = storageLocal
-      .get<Record<string, unknown>>(STORAGE_KEY)
-      .then((rawMap) => {
-        if (!initialSettingsSettled && rawMap[STORAGE_KEY] !== undefined) {
-          applySettingsTheme(
-            migrateSettings(rawMap[STORAGE_KEY]),
-            state.prefersDark,
-          );
-        }
-      })
-      .catch(() => {
-        // Ignore storage read errors; requestSettings() / loadSettings() handles fallback.
-      });
+    const fastPaintPromise = startFastPaintFromStorage({
+      coerce: migrateSettings,
+      getPrefersDark: () => state.prefersDark,
+      isSettled: () => initialSettingsSettled,
+    });
 
     try {
       const initPermSeq = ++permSyncSeq;

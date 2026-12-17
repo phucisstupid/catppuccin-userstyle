@@ -1,18 +1,13 @@
 /**
  * Popup State Store — Monotonic Optimistic-Save, Rollback & Diagnostics Sequencing
  *
- * Coordinates `saveSeq`, `lastConfirmedSeq`, and `diagSeq` so:
- * - Out-of-order responses never overwrite newer UI edits or regress rollback state
- * - Once all in-flight writes drain (`inFlightSaves === 0`), UI always converges
- *   to `lastConfirmedSettings` (preventing desync when an older save succeeds
- *   after a newer save failed and rolled back)
- * - Slow diagnostics or reapply responses never clobber fresher diagnostics
+ * Composes `createOptimisticSettingsCoordinator` with Popup-specific debounced
+ * engine-mode commits and monotonic `diagSeq` diagnostics tracking.
  */
 
 import { createDefaultSettings, createDefaultSiteRule } from '../../shared/defaults';
 import {
   requestReapplyTheme,
-  requestSettings,
   requestTabDiagnostics,
   requestToggleSite,
   requestUpdateSettings,
@@ -29,6 +24,10 @@ import type {
   PageDiagnostics,
   SiteRule,
 } from '../../shared/types';
+import {
+  createOptimisticSettingsCoordinator,
+  type SettingsWriteResponse,
+} from '../shared/optimistic-store';
 import {
   detectSystemPrefersDark,
   type PreviewQueryOverrides,
@@ -85,160 +84,64 @@ export function createPopupStore(
 
   let renderHandler: (() => void) | null = null;
   let lastRenderedSettingsJson = '';
-  let lastConfirmedSettings: ExtensionSettings | null = null;
-  let saveSeq = 0;
-  let lastConfirmedSeq = 0;
   let diagSeq = 0;
-  let inFlightSaves = 0;
-  let pendingDebouncedPatch: Partial<ExtensionSettings> | null = null;
-  let debounceTimer: number | undefined;
   let pendingDebouncedMode: Exclude<EngineMode, 'off'> | null = null;
   let modeDebounceTimer: number | undefined;
-  let sawExternalChangeWhileBusy = false;
-  let reconcilingExternal = false;
-
-  const MAX_RECONCILE_PASSES = 5;
 
   function render(): void {
     renderHandler?.();
   }
 
-  function isBusy(): boolean {
-    return (
-      inFlightSaves > 0 ||
-      pendingDebouncedPatch !== null ||
-      pendingDebouncedMode !== null
-    );
-  }
-
-  function recordConfirmedSettings(
-    settings: ExtensionSettings,
-    seq: number,
+  function applySettingsSnapshot(
+    nextSettings: ExtensionSettings,
+    refreshIfActiveTab: boolean,
   ): void {
-    if (seq > lastConfirmedSeq) {
-      lastConfirmedSeq = seq;
-      lastConfirmedSettings = cloneSettings(settings);
-    }
-  }
-
-  async function fetchAuthoritativeSettings(): Promise<ExtensionSettings | null> {
-    try {
-      const res = await requestSettings();
-      if (res.ok) {
-        return res.settings;
-      }
-    } catch {
-      // Fall back to direct storage.local read below.
-    }
-    try {
-      return await loadContentSettings();
-    } catch {
-      return null;
-    }
-  }
-
-  function applyReconciledSettings(nextSettings: ExtensionSettings): void {
     const nextJson = JSON.stringify(nextSettings);
-    const nextSeq = ++saveSeq;
-    recordConfirmedSettings(nextSettings, nextSeq);
     if (nextJson === lastRenderedSettingsJson) {
       return;
     }
     lastRenderedSettingsJson = nextJson;
-    state.settings = cloneSettings(nextSettings);
+    state.settings = nextSettings;
     render();
-    if (state.hostname && state.activeTabId !== undefined) {
+    if (refreshIfActiveTab && state.hostname && state.activeTabId !== undefined) {
       void refreshDiagnostics();
     }
   }
 
-  async function reconcileExternalSettings(): Promise<void> {
-    if (!inExtension || !isMounted() || reconcilingExternal) {
-      return;
-    }
-    reconcilingExternal = true;
-    try {
-      let passes = 0;
-      while (sawExternalChangeWhileBusy && passes < MAX_RECONCILE_PASSES) {
-        if (!isMounted() || isBusy()) {
-          return;
-        }
-        passes++;
-        sawExternalChangeWhileBusy = false;
-        const seqBeforeReconcile = saveSeq;
-
-        const fetched = await fetchAuthoritativeSettings();
-        if (!isMounted()) {
-          return;
-        }
-        if (isBusy()) {
-          // A new local save or debounced edit started while reconciling;
-          // preserve the dirty flag so reconciliation runs once it drains.
-          sawExternalChangeWhileBusy = true;
-          return;
-        }
-        if (saveSeq !== seqBeforeReconcile) {
-          if (lastConfirmedSeq <= seqBeforeReconcile) {
-            // A local write started and failed while reconciling, rolling back
-            // to pre-reconcile state; re-fetch to converge with storage.local.
-            sawExternalChangeWhileBusy = true;
-            continue;
-          }
-          continue;
-        }
-        if (fetched !== null) {
-          applyReconciledSettings(fetched);
-        }
-      }
-      if (passes >= MAX_RECONCILE_PASSES) {
-        sawExternalChangeWhileBusy = false;
-      }
-    } finally {
-      reconcilingExternal = false;
-    }
-  }
-
-  function reconcileAfterDrain(): void {
-    if (isBusy()) {
-      return;
-    }
-    if (lastConfirmedSettings !== null) {
-      const confirmedJson = JSON.stringify(lastConfirmedSettings);
+  const coordinator = createOptimisticSettingsCoordinator({
+    inExtension,
+    isMounted,
+    getCurrentSettings: () => state.settings,
+    fallbackLoadSettings: () => loadContentSettings(),
+    hasExtraBusy: () => pendingDebouncedMode !== null,
+    shouldSkipExternal: (nextSettings) =>
+      JSON.stringify(nextSettings) === lastRenderedSettingsJson,
+    onExternalApplied: (nextSettings) => {
+      applySettingsSnapshot(nextSettings, true);
+    },
+    onReconciled: (nextSettings) => {
+      applySettingsSnapshot(nextSettings, true);
+    },
+    onDrainConfirmed: (confirmed) => {
+      const confirmedJson = JSON.stringify(confirmed);
       if (confirmedJson !== lastRenderedSettingsJson) {
-        state.settings = cloneSettings(lastConfirmedSettings);
+        state.settings = confirmed;
         lastRenderedSettingsJson = confirmedJson;
         state.diagnosticsPending = false;
         render();
         void refreshDiagnostics();
       }
-    }
-    if (sawExternalChangeWhileBusy) {
-      void reconcileExternalSettings();
-    }
-  }
+    },
+  });
 
   function initializeSettings(settings: ExtensionSettings): void {
     state.settings = cloneSettings(settings);
-    const initSeq = ++saveSeq;
-    recordConfirmedSettings(state.settings, initSeq);
+    coordinator.initialize(state.settings);
     lastRenderedSettingsJson = JSON.stringify(state.settings);
   }
 
   function applyExternalSettings(nextSettings: ExtensionSettings): void {
-    if (isBusy() || reconcilingExternal) {
-      sawExternalChangeWhileBusy = true;
-      return;
-    }
-    const nextJson = JSON.stringify(nextSettings);
-    if (nextJson === lastRenderedSettingsJson) return;
-    lastRenderedSettingsJson = nextJson;
-    const nextSeq = ++saveSeq;
-    recordConfirmedSettings(nextSettings, nextSeq);
-    state.settings = cloneSettings(nextSettings);
-    render();
-    if (state.hostname && state.activeTabId !== undefined) {
-      void refreshDiagnostics();
-    }
+    coordinator.applyExternalSettings(nextSettings);
   }
 
   async function refreshDiagnostics(): Promise<void> {
@@ -274,72 +177,39 @@ export function createPopupStore(
   async function commitWrite(
     optimistic: ExtensionSettings,
     applyOptimisticBeforeAwait: boolean,
-    execute: () => Promise<
-      { ok: true; settings?: ExtensionSettings } | { ok: false; error: string }
-    >,
+    execute: () => Promise<SettingsWriteResponse>,
   ): Promise<void> {
-    const prevSettings = cloneSettings(lastConfirmedSettings ?? state.settings);
-
-    if (!inExtension) {
-      state.settings = optimistic;
-      lastRenderedSettingsJson = JSON.stringify(optimistic);
-      const mySeq = ++saveSeq;
-      ++diagSeq;
-      recordConfirmedSettings(optimistic, mySeq);
-      state.diagnostics = computeMockDiagnostics(state);
-      render();
-      return;
-    }
-
-    const mySeq = ++saveSeq;
-    ++diagSeq;
-    if (applyOptimisticBeforeAwait) {
-      state.settings = optimistic;
-      lastRenderedSettingsJson = JSON.stringify(optimistic);
-      render();
-    }
-
-    inFlightSaves++;
-    try {
-      const res = await execute();
-      if (mySeq !== saveSeq) {
-        if (res.ok && res.settings) {
-          recordConfirmedSettings(res.settings, mySeq);
-        }
-        return;
-      }
-      if (res.ok) {
-        const confirmed = res.settings ?? optimistic;
+    await coordinator.runWrite({
+      optimistic,
+      applyOptimisticBeforeAwait,
+      execute,
+      onOfflineApply: (next) => {
+        state.settings = next;
+        lastRenderedSettingsJson = JSON.stringify(next);
+        ++diagSeq;
+        state.diagnostics = computeMockDiagnostics(state);
+        render();
+      },
+      onBeforeWrite: () => {
+        ++diagSeq;
+      },
+      onOptimisticApply: (next) => {
+        state.settings = next;
+        lastRenderedSettingsJson = JSON.stringify(next);
+        render();
+      },
+      onConfirmed: async (confirmed) => {
         state.settings = confirmed;
-        recordConfirmedSettings(confirmed, mySeq);
         lastRenderedSettingsJson = JSON.stringify(confirmed);
         await refreshDiagnostics();
-      } else {
-        const rollback = cloneSettings(lastConfirmedSettings ?? prevSettings);
+      },
+      onRollback: (rollback) => {
         state.settings = rollback;
         state.diagnosticsPending = false;
         lastRenderedSettingsJson = JSON.stringify(rollback);
         render();
-      }
-    } catch {
-      if (mySeq === saveSeq) {
-        const rollback = cloneSettings(lastConfirmedSettings ?? prevSettings);
-        state.settings = rollback;
-        state.diagnosticsPending = false;
-        lastRenderedSettingsJson = JSON.stringify(rollback);
-        render();
-      }
-    } finally {
-      inFlightSaves = Math.max(0, inFlightSaves - 1);
-      reconcileAfterDrain();
-    }
-  }
-
-  function clearDebounceTimer(): void {
-    if (debounceTimer !== undefined) {
-      window.clearTimeout(debounceTimer);
-      debounceTimer = undefined;
-    }
+      },
+    });
   }
 
   function clearModeDebounceTimer(): void {
@@ -349,22 +219,25 @@ export function createPopupStore(
     }
   }
 
-  async function commitPatch(patch: Partial<ExtensionSettings>): Promise<void> {
-    clearDebounceTimer();
-    const mergedPatch =
-      pendingDebouncedPatch !== null
-        ? { ...pendingDebouncedPatch, ...patch }
-        : patch;
-    pendingDebouncedPatch = null;
-
-    const optimistic: ExtensionSettings = {
+  function applyOptimisticPatch(patch: Partial<ExtensionSettings>): ExtensionSettings {
+    return {
       ...state.settings,
-      ...mergedPatch,
-      siteRules: mergedPatch.siteRules ?? state.settings.siteRules,
-      disabledAdapters:
-        mergedPatch.disabledAdapters ?? state.settings.disabledAdapters,
+      ...patch,
+      siteRules: patch.siteRules ?? state.settings.siteRules,
+      disabledAdapters: patch.disabledAdapters ?? state.settings.disabledAdapters,
     };
+  }
+
+  async function commitPatch(patch: Partial<ExtensionSettings>): Promise<void> {
+    const mergedPatch = coordinator.takeMergedPatch(patch, true);
+    const optimistic = applyOptimisticPatch(mergedPatch);
     await commitWrite(optimistic, true, () => requestUpdateSettings(mergedPatch));
+  }
+
+  function flushDebouncedPatchOnly(): void {
+    coordinator.flushDebouncedPatch((patch) => {
+      void commitPatch(patch);
+    });
   }
 
   function commitPatchDebounced(
@@ -375,37 +248,18 @@ export function createPopupStore(
       void commitPatch(patch);
       return;
     }
-    pendingDebouncedPatch =
-      pendingDebouncedPatch !== null
-        ? { ...pendingDebouncedPatch, ...patch }
-        : { ...patch };
-    state.settings = {
-      ...state.settings,
-      ...patch,
-      siteRules: patch.siteRules ?? state.settings.siteRules,
-      disabledAdapters: patch.disabledAdapters ?? state.settings.disabledAdapters,
-    };
-    lastRenderedSettingsJson = JSON.stringify(state.settings);
-    render();
-
-    clearDebounceTimer();
-    debounceTimer = window.setTimeout(() => {
-      debounceTimer = undefined;
-      flushDebouncedPatchOnly();
-    }, delayMs);
-  }
-
-  function flushDebouncedPatchOnly(): void {
-    clearDebounceTimer();
-    if (pendingDebouncedPatch === null) {
-      return;
-    }
-    const patch = pendingDebouncedPatch;
-    pendingDebouncedPatch = null;
-    if (!isMounted()) {
-      return;
-    }
-    void commitPatch(patch);
+    coordinator.queueDebouncedPatch(
+      patch,
+      delayMs,
+      (nextPatch) => {
+        state.settings = applyOptimisticPatch(nextPatch);
+        lastRenderedSettingsJson = JSON.stringify(state.settings);
+        render();
+      },
+      (flushedPatch) => {
+        void commitPatch(flushedPatch);
+      },
+    );
   }
 
   function flushDebouncedModeOnly(): void {
@@ -419,7 +273,7 @@ export function createPopupStore(
       return;
     }
     if (!state.hostname) {
-      reconcileAfterDrain();
+      coordinator.reconcileAfterDrain();
       return;
     }
     void commitModeSelection(mode);

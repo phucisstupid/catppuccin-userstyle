@@ -315,7 +315,7 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
         `[${browser}] content.js must NOT bundle AdaptiveHarmonizer (data-ctp-border-edges)`,
       ).not.toContain('data-ctp-border-edges');
 
-      // Lean production content.js budget & zero-dead-code checks (Round 11):
+      // Lean production content.js budget & zero-dead-code checks:
       // <= 85 KiB raw minified, 0 bytes of css-sanitize (`stripRemoteCssImports`) or test memory warm-cache backend
       const contentJsBytes = Buffer.byteLength(contentJsText, 'utf8');
       expect(
@@ -331,8 +331,7 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
         `[${browser}] content.js must NOT bundle test-only in-memory warm cache backend (readMemoryFastThemeCache)`,
       ).not.toContain('readMemoryFastThemeCache');
 
-      // Round 12 lean-bundle negative checks:
-      // 0 bytes of background-only message validators or test-only controller methods in content.js
+      // // 0 bytes of background-only message validators or test-only controller methods in content.js
       for (const forbidden of [
         'UPDATE_SETTINGS',
         'IMPORT_SETTINGS',
@@ -511,7 +510,7 @@ describe('MV3 built manifests (Chrome & Firefox)', () => {
       fs.appendFileSync(nestedStd, '\n/* cache-invalidation-probe */\n', 'utf8');
       expect(computeGlobalCompilerHash(tmpLibDir)).not.toBe(baseHash);
 
-      // Mutating transitive src/shared/storage-light.ts MUST also invalidate computeGlobalCompilerHash() (Round 12 P2 #7)
+      // Mutating transitive src/shared/storage-light.ts MUST also invalidate computeGlobalCompilerHash()
       const storageLightPath = path.join(ROOT, 'src', 'shared', 'storage-light.ts');
       const origReadFileSync = fs.readFileSync.bind(fs);
       const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((

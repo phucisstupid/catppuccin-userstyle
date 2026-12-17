@@ -9,8 +9,10 @@ import zlib from 'node:zlib';
 
 import {
   advanceCssEscape,
+  consumeCssIdent,
   consumeUnquotedUrlToken,
   decodeCssEscapes,
+  isCssIdentChar as isSharedCssIdentChar,
   normalizeDecodedCssUrl,
   readQuotedString,
   skipCssWhitespaceOnly,
@@ -93,33 +95,17 @@ const EXTERNAL_URL_SCHEME_RE = /^(?:https?:|[/\\]{2})/i;
 const REMOTE_IMPORT_SCHEME_RE = /^(?:https?:|[/\\]{2}|data:|blob:)/i;
 
 function isCssIdentChar(ch: string | undefined): boolean {
-  return ch !== undefined && /[a-zA-Z0-9_-]/.test(ch);
+  return ch !== undefined && isSharedCssIdentChar(ch);
 }
 
 function readCssIdent(
   css: string,
   start: number,
 ): { ident: string; nextIndex: number } {
-  let i = start;
-  while (i < css.length) {
-    const ch = css[i]!;
-    if (ch === '\\') {
-      const next = css[i + 1];
-      if (next === undefined || next === '\n' || next === '\r' || next === '\f') {
-        break;
-      }
-      i = advanceCssEscape(css, i);
-      continue;
-    }
-    if (isCssIdentChar(ch)) {
-      i++;
-      continue;
-    }
-    break;
-  }
+  const nextIndex = consumeCssIdent(css, start);
   return {
-    ident: decodeCssEscapes(css.slice(start, i)).toLowerCase(),
-    nextIndex: i,
+    ident: decodeCssEscapes(css.slice(start, nextIndex)).toLowerCase(),
+    nextIndex,
   };
 }
 

@@ -47,3 +47,21 @@ export function createRuntimeLivenessGuard(
   }
   return safeIsExtensionContext;
 }
+
+type WindowWithMutationObserver = Window & {
+  MutationObserver?: typeof MutationObserver;
+};
+
+/**
+ * Resolve the active `MutationObserver` constructor from a specific `Window`
+ * instance (supporting Happy DOM / iframe windows) with global fallback.
+ */
+export function getMutationObserverCtor(
+  win: Window,
+): typeof MutationObserver | undefined {
+  const winCtor = (win as WindowWithMutationObserver).MutationObserver;
+  if (typeof winCtor === 'function') {
+    return winCtor;
+  }
+  return typeof MutationObserver !== 'undefined' ? MutationObserver : undefined;
+}
