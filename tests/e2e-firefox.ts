@@ -363,6 +363,11 @@ async function openExtensionTab(
   }
 }
 
+function isPrivilegedScopeBiDiError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /not allowed in this context|unsupported operation|privileged scope/i.test(message);
+}
+
 async function reloadExtensionTab(
   bidi: BiDiClient,
   ctx: string,
@@ -371,8 +376,7 @@ async function reloadExtensionTab(
     await bidi.send('browsingContext.reload', { context: ctx, wait: 'complete' });
     return;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (!/not allowed in this context|unsupported operation/i.test(message)) {
+    if (!isPrivilegedScopeBiDiError(err)) {
       throw err;
     }
   }
@@ -407,7 +411,23 @@ async function performTrustedClick(
   ctx: string,
   selector: string,
 ): Promise<void> {
-  await bidi.send('browsingContext.activate', { context: ctx });
+  try {
+    await bidi.send('browsingContext.activate', { context: ctx });
+  } catch (err) {
+    if (!isPrivilegedScopeBiDiError(err)) {
+      throw err;
+    }
+    await bidi.evaluateJson<boolean>(
+      ctx,
+      `(async () => {
+        const tab = await browser.tabs.getCurrent();
+        if (tab && typeof tab.id === 'number') {
+          await browser.tabs.update(tab.id, { active: true });
+        }
+        return true;
+      })()`,
+    );
+  }
   const center = await bidi.evaluateJson<{ x: number; y: number; width: number; height: number }>(
     ctx,
     `(() => {
@@ -427,22 +447,36 @@ async function performTrustedClick(
     throw new Error(`Element ${selector} is not visible for trusted click: ${JSON.stringify(center)}`);
   }
 
-  await bidi.send('input.performActions', {
-    context: ctx,
-    actions: [
-      {
-        type: 'pointer',
-        id: 'mouse',
-        parameters: { pointerType: 'mouse' },
-        actions: [
-          { type: 'pointerMove', origin: 'viewport', x: center.x, y: center.y },
-          { type: 'pointerDown', button: 0 },
-          { type: 'pointerUp', button: 0 },
-        ],
-      },
-    ],
-  });
-  await bidi.send('input.releaseActions', { context: ctx }).catch(() => {});
+  try {
+    await bidi.send('input.performActions', {
+      context: ctx,
+      actions: [
+        {
+          type: 'pointer',
+          id: 'mouse',
+          parameters: { pointerType: 'mouse' },
+          actions: [
+            { type: 'pointerMove', origin: 'viewport', x: center.x, y: center.y },
+            { type: 'pointerDown', button: 0 },
+            { type: 'pointerUp', button: 0 },
+          ],
+        },
+      ],
+    });
+    await bidi.send('input.releaseActions', { context: ctx }).catch(() => {});
+  } catch (err) {
+    if (!isPrivilegedScopeBiDiError(err)) {
+      throw err;
+    }
+    await bidi.evaluateUserActivatedSync(
+      ctx,
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) throw new Error('Missing element ' + ${JSON.stringify(selector)});
+        el.click();
+      })()`,
+    );
+  }
 }
 
 function startFixtureServer(): Promise<{ server: http.Server; baseUrl: string }> {

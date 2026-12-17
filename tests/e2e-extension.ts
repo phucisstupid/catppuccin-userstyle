@@ -140,6 +140,7 @@ async function launchChromeWithExtension(binary: string): Promise<{
   proc: ChildProcess;
   browserWsUrl: string;
   userDataDir: string;
+  getStderr: () => string;
 }> {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctp-e2e-ext-'));
   const args = [
@@ -149,6 +150,7 @@ async function launchChromeWithExtension(binary: string): Promise<{
     '--disable-dev-shm-usage',
     '--no-first-run',
     '--no-default-browser-check',
+    '--enable-unsafe-extension-debugging',
     '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
     `--disable-extensions-except=${DIST_CHROME}`,
@@ -157,6 +159,7 @@ async function launchChromeWithExtension(binary: string): Promise<{
   ];
 
   const proc = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const stderrChunks: string[] = [];
   const browserWsUrl = await new Promise<string>((resolve, reject) => {
     let stderr = '';
     const timer = setTimeout(
@@ -168,7 +171,9 @@ async function launchChromeWithExtension(binary: string): Promise<{
       reject(new Error(`Chrome exited prematurely (${String(code)}):\n${stderr}`));
     });
     proc.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
+      const text = chunk.toString('utf8');
+      stderr += text;
+      stderrChunks.push(text);
       const m = stderr.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[^\s]+)/);
       if (m?.[1]) {
         clearTimeout(timer);
@@ -177,7 +182,7 @@ async function launchChromeWithExtension(binary: string): Promise<{
     });
   });
 
-  return { proc, browserWsUrl, userDataDir };
+  return { proc, browserWsUrl, userDataDir, getStderr: () => stderrChunks.join('') };
 }
 
 async function waitForExtensionServiceWorker(
@@ -363,7 +368,7 @@ async function main(): Promise<void> {
 
   console.log(`[e2e-extension] Launching real Chromium with --load-extension=dist/chrome: ${binary}`);
   const { server, baseUrl } = await startFixtureServer();
-  const { proc, browserWsUrl, userDataDir } = await launchChromeWithExtension(binary);
+  const { proc, browserWsUrl, userDataDir, getStderr } = await launchChromeWithExtension(binary);
   const browserCdp = await CdpClient.connect(browserWsUrl);
 
   try {
@@ -414,6 +419,7 @@ async function main(): Promise<void> {
               href: location.href,
               readyState: document.readyState,
               title: document.title,
+              bodyText: (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 300),
               hasRoot: Boolean(document.getElementById('options-root')),
               rootInert: Boolean(document.getElementById('options-root')?.inert),
               flavorHtml: document.getElementById('opt-flavor-grid')?.innerHTML?.slice(0, 120) ?? null,
@@ -422,7 +428,7 @@ async function main(): Promise<void> {
             })`,
             optPage.sessionId,
           );
-          return `dom=${domDiag}, consoleErrors=${JSON.stringify(optPage.consoleErrors)}, pageErrors=${JSON.stringify(optPage.pageErrors)}, swErrors=${JSON.stringify(swErrors)}`;
+          return `dom=${domDiag}, consoleErrors=${JSON.stringify(optPage.consoleErrors)}, pageErrors=${JSON.stringify(optPage.pageErrors)}, swErrors=${JSON.stringify(swErrors)}, chromeStderr=${JSON.stringify(getStderr().slice(-1000))}`;
         },
       );
 
