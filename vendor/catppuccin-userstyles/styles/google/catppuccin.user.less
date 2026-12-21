@@ -2,7 +2,7 @@
 @name Google Catppuccin
 @namespace github.com/catppuccin/userstyles/styles/google
 @homepageURL https://github.com/catppuccin/userstyles/tree/main/styles/google
-@version 2026.08.16
+@version 2026.12.20
 @updateURL https://github.com/catppuccin/userstyles/raw/main/styles/google/catppuccin.user.less
 @supportURL https://github.com/catppuccin/userstyles/issues?q=is%3Aopen+is%3Aissue+label%3Agoogle
 @description Soothing pastel theme for Google
@@ -31,6 +31,9 @@
     #lib.palette();
     #lib.defaults();
 
+    @on-accent: if(@flavor = latte, @base, @crust);
+    @on-yellow: if(@flavor = latte, @text, @crust);
+
     // Leave iframes on the browser's own scheme. The ogs.google.com section
     // below does the same, otherwise the browser paints an opaque (white)
     // backdrop behind the account menu iframe. It also keeps both sections
@@ -42,6 +45,7 @@
     &,
     body {
       background: @base !important;
+      color: @text;
       --uv-styles-color-surface: @crust;
       --uv-styles-color-tertiary: @surface0;
       --uv-styles-color-secondary: fade(@blue, 25%);
@@ -56,17 +60,81 @@
       --uv-styles-color-scrim: fade(@crust, 75%);
       --uv-styles-color-on-scrim: @text;
       --uv-styles-color-icon-on-scrim: @text;
-      --xhUGwc: @base;
-      --bbQxAb: @text;
-      --IXoxUe: @subtext0;
-      --COEmY: @text;
-      --YLNNHc: @text;
-      --JKqx2: @blue;
-      --gS5jXb: @surface0;
-      --mXZkqc: @surface0;
-      --EpFNW: @mantle;
-      --XKMDxc: @mantle;
-      --TSWZIb: @mantle;
+
+      /* 2026 Google Search Design System surface & neutral tokens */
+      --xhUGwc: @base !important;
+      --EoKObe: @base !important;
+      --V9ysqf: @base !important;
+      --ZXiaGf: @base !important;
+      --d5F9Lb: @base !important;
+      --todMNc: @base !important;
+      --CwQ7J: @base !important;
+      --EpFNW: @mantle !important;
+      --cIehld: @mantle !important;
+      --YaIeMb: @mantle !important;
+      --XKMDxc: @surface0 !important;
+      --aYn2S: @surface0 !important;
+      --MV2sG: @surface0 !important;
+      --Lm570b: @surface1 !important;
+      --gS5jXb: @surface2 !important;
+      --mXZkqc: @surface2 !important;
+      --Yi4Nb: @surface2 !important;
+      --kloG3: @surface2 !important;
+      --D9aNi: fade(@text, 10%) !important;
+      --gVUKcd: fade(@crust, 70%) !important;
+      --qdHZF: fade(@crust, 70%) !important;
+
+      /* Typography & ink tokens */
+      --COEmY: @text !important;
+      --YLNNHc: @text !important;
+      --bbQxAb: @text !important;
+      --bcxd3b: @text !important;
+      --Xqboce: @text !important;
+      --PBxOKe: @text !important;
+      --NoaQW: @text !important;
+      --jINu6c: @text !important;
+      --VeLyLc: @text !important;
+      --VuZXBd: @text !important;
+      --xPpiM: @text !important;
+      --y01ou: @text !important;
+      --IXoxUe: @subtext0 !important;
+      --amnPwe: @subtext0 !important;
+      --uLz37c: @subtext1 !important;
+      --pEa0Bc: @subtext1 !important;
+
+      /* Link, action & semantic status tokens */
+      --JKqx2: @blue !important;
+      --Nsm0ce: @blue !important;
+      --TMYS9: @blue !important;
+      --Pa8Wlb: @blue !important;
+      --izGsqb: @blue !important;
+      --TyVYld: @blue !important;
+      --Wmwad: @blue !important;
+      --fuvksc: @blue !important;
+      --gJjJk: @blue !important;
+      --lv6yU: @blue !important;
+      --p9J9c: @blue !important;
+      --rrJJUc: @blue !important;
+      --ngPXTb: @blue !important;
+      --MoaHse: @blue !important;
+      --XPCkhb: @green !important;
+      --yTtsEf: @green !important;
+      --baJkQc: @red !important;
+      --ywz01c: @yellow !important;
+
+      /* Selected containers, tints & AI Mode pill */
+      --BRLwE: fade(@accent, 22%) !important;
+      --DEeStf: fade(@accent, 12%) !important;
+      --Ijc2tf: fade(@accent, 18%) !important;
+      --TSWZIb: fade(@accent, 18%) !important;
+      --jwFC2e: fade(@accent, 22%) !important;
+      --KIZPne: fade(@accent, 35%) !important;
+      --ZEpPmd: fade(@accent, 35%) !important;
+      --vZe0jb: fade(@accent, 35%) !important;
+      --vdwxpe: @accent !important;
+      --aim-button-gradient-start: @surface0 !important;
+      --aim-button-gradient-end: @surface1 !important;
+
       --tefdc5886c2f04483: @text;
       --te8f1ea4d4928be48: @text !important;
       --ta884a309a24f44f4: @subtext0 !important;
@@ -86,7 +154,64 @@
       --uv-styles-color-review-stars: @yellow !important;
       --gm3-sys-color-primary: @surface0;
       --gm3-sys-color-on-primary: @blue;
-      --Nsm0ce: @blue;
+      --gm3-sys-color-secondary-fixed: fade(@accent, 25%) !important;
+      --gm3-sys-color-secondary-fixed-rgb: red(@accent), green(@accent), blue(@accent) !important;
+      --gm3-sys-color-on-secondary-fixed: @text !important;
+      --gm3-sys-color-on-secondary-fixed-rgb: red(@text), green(@text), blue(@text) !important;
+      --gm3-sys-color-on-surface-variant: @subtext1 !important;
+      --gm3-sys-color-on-surface-variant-rgb: red(@subtext1), green(@subtext1), blue(@subtext1) !important;
+    }
+
+    /* 2026 homepage & semantic footer */
+    [role="contentinfo"],
+    .Ij8KCd {
+      background-color: @mantle !important;
+      color: @subtext1 !important;
+      border-top-color: @surface0 !important;
+    }
+    [role="contentinfo"] .O3yKUb,
+    .O3yKUb {
+      color: @subtext1 !important;
+      border-bottom-color: @surface0 !important;
+    }
+    [role="contentinfo"] a,
+    .eQtdDf {
+      color: @subtext1 !important;
+      &:hover {
+        color: @text !important;
+      }
+    }
+
+    /* AI chat gradient & container normalization (upstream PR #2260) */
+    .Zze5V,
+    .RdNMvc,
+    .LrrQLb,
+    .Jkzafd,
+    .zNsLfb {
+      background: none !important;
+    }
+    .RdNMvc,
+    .inVh0e,
+    .oOpie,
+    .FR7ZSc {
+      background-color: @base !important;
+    }
+    .in7vHe:not(.BgrTif) {
+      border-color: @overlay0 !important;
+      background-color: @mantle !important;
+      &:hover {
+        background-color: @surface0 !important;
+      }
+    }
+    .in7vHe.BgrTif {
+      background-color: fade(@crust, 35%) !important;
+    }
+    .RDmXvc {
+      background-image: linear-gradient(
+        transparent 0px,
+        fade(@base, 90%) 52px,
+        @base 80px
+      ) !important;
     }
 
     /* header background */
@@ -196,28 +321,28 @@
 
     .NIzGle {
       background-color: @yellow;
-      color: @crust;
+      color: @on-yellow;
     }
 
     /* periodic table */
     .DJ3Gm {
       background-color: @peach;
-      color: @crust;
+      color: @on-yellow;
     }
 
     .nA1S9d {
       background-color: @mauve;
-      color: @crust;
+      color: @on-accent;
     }
 
     .qY66Od {
       background-color: @blue;
-      color: @crust;
+      color: @on-accent;
     }
 
     .IJR6Te {
       background-color: @sky;
-      color: @crust;
+      color: @on-yellow;
     }
 
     .asrVsb {
@@ -226,27 +351,27 @@
 
     .VCIyZb {
       background-color: @red;
-      color: @crust;
+      color: @on-accent;
     }
 
     .QRbwTb {
       background-color: @teal;
-      color: @crust;
+      color: @on-accent;
     }
 
     .tASb2d {
       background-color: darken(@red, 5%);
-      color: @crust;
+      color: @on-accent;
     }
 
     .Fm9Me {
       background-color: @yellow;
-      color: @crust;
+      color: @on-yellow;
     }
 
     .wo1y7c {
       background-color: @green;
-      color: @crust;
+      color: @on-accent;
     }
 
     /* search bar right beneath websites */
@@ -264,7 +389,7 @@
     .fxvhbc,
     .pGGGle {
       background-color: @accent;
-      color: @crust;
+      color: @on-accent;
     }
 
     /* calculator senpai~ */
@@ -299,7 +424,7 @@
     }
     .UUhRt {
       background-color: @blue;
-      color: @mantle;
+      color: @on-accent;
       border-color: @blue;
       &:hover {
         background-color: @sky;
@@ -342,7 +467,7 @@
     .PPjCfd,
     .lr-imso-fix {
       background-color: @accent !important;
-      color: @crust !important;
+      color: @on-accent !important;
     }
 
     .liveresults-sports-immersive__match-grid-bottom-border,
@@ -628,9 +753,14 @@
     .K4VNlb,
     .Sl6fgd.A7Yvie,
     .Sl6fgd .zGVn2e,
-    .UUbT9 {
-      background-color: @surface0;
-      border-color: @surface0 !important;
+    .UUbT9,
+    .erkvQe,
+    .OBMEnb {
+      background-color: @surface0 !important;
+      border-color: @surface1 !important;
+    }
+    [role="listbox"] [role="option"] {
+      color: @text;
     }
     .sb43 {
       @svg: escape(
@@ -702,18 +832,18 @@
       color: @blue;
     }
     .RNNXgb {
-      background: @surface0;
-      border-color: @surface1;
+      background: @surface0 !important;
+      border-color: @surface1 !important;
     }
     .RNNXgb:hover,
     .sbfc .RNNXgb {
       background: @surface0 !important;
-      border-color: @surface0;
+      border-color: @surface0 !important;
       box-shadow: 0 1px 6px 0 @crust;
     }
     .minidiv .RNNXgb {
-      background: @surface0;
-      border-color: @surface1;
+      background: @surface0 !important;
+      border-color: @surface1 !important;
       &:hover {
         box-shadow: 0 4px 12px @crust;
       }
@@ -723,11 +853,11 @@
     }
     .emcav .RNNXgb {
       box-shadow: 0 1px 6px 0 @crust;
-      background: @surface0;
-      border-color: @surface0;
+      background: @surface0 !important;
+      border-color: @surface0 !important;
     }
     .aajZCb {
-      background: @surface0;
+      background: @surface0 !important;
       box-shadow: 0 4px 6px 0 @crust;
     }
     .xtSCL {
@@ -799,8 +929,12 @@
     .gb_0c .gb_id {
       color: @text;
     }
-    .gLFyf {
-      color: @text;
+    .gLFyf,
+    textarea[name="q"],
+    input[name="q"] {
+      color: @text !important;
+      caret-color: @text !important;
+      background-color: transparent !important;
     }
     .QCzoEc {
       color: @overlay2;
@@ -1835,7 +1969,8 @@
     .h3L8Ub .yMAEcf.sbhl {
       background-color: @surface1;
     }
-    .sbhl {
+    .sbct.sbhl,
+    [role="option"].sbhl {
       background: @surface1;
     }
     .CjiZvb,
@@ -1849,7 +1984,7 @@
       color: @overlay2 !important;
     }
     .NQyKp {
-      color: @surface0 !important;
+      color: @on-accent !important;
       background: @accent !important;
     }
     .b0Xfjd {
@@ -2290,7 +2425,7 @@
     .NQyKp.Hyaw8c.h4wEae.Maj6Tc {
       border-color: @text !important;
     }
-    color: @subtext0;
+    color: @text;
   }
   @media (prefers-color-scheme: light) {
     body {
