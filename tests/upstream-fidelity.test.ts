@@ -635,6 +635,132 @@ describe('Compiled style bundles structural audit (all 130 bundles: 128 upstream
     expect(mochaCss).toContain('#4c4f69');
   });
 
+  it('verifies Chess.com 2026 Design System Fix bundle covers tokens, boards, pieces, logo polarity, clocks, eval bar, and Latte contrast', () => {
+    const meta = getAdapterMetadataById('chess.com');
+    expect(meta?.upstreamRef).toBe('2026 Design System Fix');
+    expect(meta?.caveat).toBeUndefined();
+
+    const chessBundle = readBundle('chess.com');
+    const url = 'https://www.chess.com/play/online';
+    const mochaCss = instantiateStyleBundle(chessBundle, 'mocha', 'mauve', url, 'www.chess.com');
+    const latteCss = instantiateStyleBundle(chessBundle, 'latte', 'blue', url, 'www.chess.com');
+    const oledCss = instantiateStyleBundle(
+      chessBundle,
+      'mocha',
+      'mauve',
+      url,
+      'www.chess.com',
+      true,
+    );
+
+    expect(mochaCss.length).toBeGreaterThan(200_000);
+    expect(latteCss.length).toBeGreaterThan(200_000);
+
+    // 2026 Design System semantic tokens & cross-polarity coverage (:root, .light-mode, .dark-mode)
+    expect(mochaCss).toContain('--color-bg-primary:#1e1e2e');
+    expect(mochaCss).toContain('--color-bg-surface:#1e1e2e');
+    expect(mochaCss).toContain('--theme-background-color:#1e1e2e !important');
+    expect(mochaCss).toContain('--color-green-300:#cba6f7');
+    expect(mochaCss).toContain('--color-blue-200:#74c7ec');
+    expect(mochaCss).toContain('--color-bg-white-eval:#cdd6f4');
+    expect(mochaCss).toContain('.dark-mode');
+    expect(mochaCss).toContain('.light-mode');
+
+    // Latte surface separation on White clock/eval bar & WCAG-legible monetization blue gradient
+    expect(latteCss).toContain('--color-bg-primary:#eff1f5');
+    expect(latteCss).toContain('--color-bg-surface:#eff1f5');
+    expect(latteCss).toContain('--color-bg-white-eval:#ccd0da');
+    expect(latteCss).toContain('--color-text-draw-eval:#eff1f5');
+    expect(latteCss).toContain('--color-blue-200:#1e66f5');
+    expect(latteCss).toContain('--color-blue-300:#0b57ef');
+    expect(latteCss).toContain('--color-blue-400:#0a4ed6');
+    expect(latteCss).toContain('--color-green-300:#1e66f5');
+
+    // OLED deepening exactness on surface tokens
+    expect(oledCss).toContain('--color-bg-primary:#09090f');
+    expect(oledCss).toContain('--color-bg-opaque:#050508');
+
+    // Logo polarity swap (same-origin relative URLs only; 0 external URLs)
+    expect(mochaCss).toContain('--logo-image:url(/bundles/web/images/logo/logo.svg) !important');
+    expect(mochaCss).not.toContain('logo-black.svg');
+    expect(latteCss).toContain(
+      '--logo-image:url(/bundles/web/images/logo/logo-black.svg) !important',
+    );
+    expect(latteCss).not.toContain('/bundles/web/images/logo/logo.svg');
+
+    // Modern boards, pieces, coordinates, hints, buttons, clocks & eval bar
+    expect(mochaCss).toContain('wc-chess-board.board');
+    expect(mochaCss).toContain('[id^="board-"].board');
+    expect(mochaCss).toContain(':is(.piece, .promotion-piece, .vfx .element)');
+    expect(mochaCss).toContain('.coordinate-light');
+    expect(mochaCss).toContain('.coordinate-dark');
+    expect(mochaCss).toContain('.dynamic.hint');
+    expect(mochaCss).toContain('.dynamic.capture-hint');
+    expect(mochaCss).toContain('[class*="cc-button-primary"]');
+    expect(mochaCss).toContain('[class*="cc-button-secondary"]');
+    expect(mochaCss).toContain('.clock-component.clock-white');
+    expect(mochaCss).toContain('.evaluation-bar-white');
+
+    // Theme-only discipline (AGENTS.md): no invented left side highlight bars
+    expect(mochaCss).not.toMatch(/inset\s+[1-9]\d*px\s+0\s+0\s+0/i);
+    expect(latteCss).not.toMatch(/inset\s+[1-9]\d*px\s+0\s+0\s+0/i);
+  });
+
+  it('verifies Google 2026 Tokens Fix bundle covers 2026 tokens, semantic footer, search bar, suggestions, AI Mode pill, and preserves PR #2365 iframe scheme', () => {
+    const meta = getAdapterMetadataById('google');
+    expect(meta?.upstreamRef).toBe('PR #2365 + 2026 Tokens Fix');
+    expect(meta?.caveat).toBeTruthy();
+
+    const googleBundle = readBundle('google');
+    const url = 'https://www.google.com/search?q=catppuccin';
+    const mochaCss = instantiateStyleBundle(googleBundle, 'mocha', 'mauve', url, 'www.google.com');
+    const latteCss = instantiateStyleBundle(googleBundle, 'latte', 'blue', url, 'www.google.com');
+    const oledCss = instantiateStyleBundle(
+      googleBundle,
+      'mocha',
+      'mauve',
+      url,
+      'www.google.com',
+      true,
+    );
+    const ogsCss = instantiateStyleBundle(
+      googleBundle,
+      'mocha',
+      'mauve',
+      'https://ogs.google.com/',
+      'ogs.google.com',
+    );
+
+    expect(mochaCss).toContain('--xhUGwc:#1e1e2e !important');
+    expect(mochaCss).toContain('--EoKObe:#1e1e2e !important');
+    expect(mochaCss).toContain('--XKMDxc:#313244 !important');
+    expect(mochaCss).toContain('--YLNNHc:#cdd6f4 !important');
+    expect(mochaCss).toContain('--JKqx2:#89b4fa !important');
+    expect(mochaCss).toContain('--Nsm0ce:#89b4fa !important');
+    expect(mochaCss).toContain('--aim-button-gradient-start:#313244 !important');
+    expect(mochaCss).toContain('--gm3-sys-color-secondary-fixed-rgb:203, 166, 247 !important');
+
+    expect(latteCss).toContain('--xhUGwc:#eff1f5 !important');
+    expect(latteCss).toContain('--XKMDxc:#ccd0da !important');
+    expect(latteCss).toContain('--YLNNHc:#4c4f69 !important');
+    expect(latteCss).toContain('--JKqx2:#1e66f5 !important');
+    expect(latteCss).toContain('--gm3-sys-color-secondary-fixed-rgb:30, 102, 245 !important');
+
+    expect(oledCss).toContain('--xhUGwc:#09090f !important');
+    expect(oledCss).toContain('--EpFNW:#050508 !important');
+
+    // 2026 semantic footer, search input, suggestions scoping (#2045), and AI chat normalization (PR #2260)
+    expect(mochaCss).toContain('[role="contentinfo"]');
+    expect(mochaCss).toContain('.Ij8KCd');
+    expect(mochaCss).toContain('textarea[name="q"]');
+    expect(mochaCss).toContain('.sbct.sbhl');
+    expect(mochaCss).toContain('.in7vHe:not(.BgrTif)');
+
+    // PR #2365 account/apps menu iframe scheme preserved
+    expect(mochaCss).toContain('iframe{color-scheme:light dark !important}');
+    expect(ogsCss).toContain('color-scheme:light dark !important');
+  });
+
   it('verifies OLED crust deepening deepens dark base/mantle/crust cleanly without corrupting non-palette tokens', () => {
     const ghBundle = readBundle('github');
     const url = 'https://github.com/catppuccin/userstyles';
@@ -789,6 +915,13 @@ describe('100.000% byte-for-byte LESS fidelity against fresh less.render()', () 
       url: 'https://mail.google.com/mail/u/0/#inbox',
       flavors: ['latte', 'frappe', 'macchiato', 'mocha'],
       accents: ['mauve', 'blue', 'peach'],
+    },
+    {
+      bundleId: 'chess.com',
+      vendorSlug: 'chess.com',
+      url: 'https://www.chess.com/play/online',
+      flavors: ['latte', 'frappe', 'macchiato', 'mocha'],
+      accents: ['mauve', 'blue', 'teal'],
     },
   ];
 

@@ -334,11 +334,11 @@
       "hosts": [
         "chess.com"
       ],
-      "version": "2026.08.16",
+      "version": "2026.12.18",
       "status": "working",
       "caveat": null,
       "note": null,
-      "upstreamRef": "main",
+      "upstreamRef": "2026 Design System Fix",
       "hasTwitchOverlaySplit": false
     },
     {
@@ -781,11 +781,11 @@
       "hosts": [
         "google.com"
       ],
-      "version": "2026.08.16",
+      "version": "2026.12.20",
       "status": "working_with_caveats",
       "caveat": "Frozen upstream (#2262) due to obfuscated Google Search classes; core Search & account/apps menu iframe (PR #2365) theme well, some Hotels/AI Overview widgets may vary.",
       "note": null,
-      "upstreamRef": "PR #2365",
+      "upstreamRef": "PR #2365 + 2026 Tokens Fix",
       "hasTwitchOverlaySplit": false
     },
     {

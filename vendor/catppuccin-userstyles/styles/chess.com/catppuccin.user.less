@@ -2,7 +2,7 @@
 @name Chess.com Catppuccin
 @namespace github.com/catppuccin/userstyles/styles/chess.com
 @homepageURL https://github.com/catppuccin/userstyles/tree/main/styles/chess.com
-@version 2026.08.16
+@version 2026.12.18
 @updateURL https://github.com/catppuccin/userstyles/raw/main/styles/chess.com/catppuccin.user.less
 @supportURL https://github.com/catppuccin/userstyles/issues?q=is%3Aopen+is%3Aissue+label%3Achess.com
 @description Soothing pastel theme for Chess.com
@@ -24,6 +24,7 @@
 @import "https://userstyles.catppuccin.com/lib/std/v1.less";
 
 @-moz-document domain("chess.com") {
+  :root,
   .light-mode {
     #catppuccin(@lightFlavor);
   }
@@ -41,48 +42,184 @@
     @highlight3: @catppuccin[@@flavor][@@highlightColor3];
     @highlight4: @catppuccin[@@flavor][@@highlightColor4];
 
+    @on-accent: if(@flavor = latte, @base, @crust);
+    @on-semantic: if(@flavor = latte, @base, @crust);
+    @eval-light-bg: if(@flavor = latte, @surface0, @text);
+    @eval-light-fg: if(@flavor = latte, @text, @crust);
+    @eval-dark-bg: if(@flavor = latte, @text, @surface1);
+    @eval-dark-fg: if(@flavor = latte, @base, @text);
+    @logo-url: if(
+      @flavor = latte,
+      url(/bundles/web/images/logo/logo-black.svg),
+      url(/bundles/web/images/logo/logo.svg)
+    );
+
+    /* Theme canvas & background overrides */
+    --theme-background-color: @base !important;
+    --theme-background-image: none !important;
+    --theme-background-url: none !important;
+
+    /* Surfaces & backgrounds (monotonic Catppuccin hierarchy) */
+    --color-bg-primary: @base;
+    --color-bg-surface: @base;
     --color-bg-opaque: @mantle;
     --color-bg-opaque-lighter: @base;
-    --color-bg-subtle: @surface1;
+    --color-bg-secondary: @mantle;
+    --color-bg-secondary-alt: @mantle;
+    --color-bg-tertiary: @crust;
+    --color-bg-quaternary: @surface1;
+    --color-bg-container-dark: @mantle;
+    --color-bg-container-light: @surface0;
+    --color-bg-subtlest: fade(@surface0, 45%);
     --color-bg-subtler: @surface0;
-    --color-bg-input: @mantle;
+    --color-bg-subtle: @surface0;
+    --color-bg-subtle-hovered: @surface1;
+    --color-bg-input: @base;
     --color-bg-speech: @surface0;
-    --color-bg-secondary: @surface0;
-    --color-bg-tertiary: @surface1;
-    --color-bg-quaternary: @surface2;
-    --color-gray-100: @overlay1;
+    --color-bg-toaster: @surface0;
+    --color-bg-tooltip: @surface0;
+    --color-bg-panel: fade(@mantle, 88%);
+    --color-bg-overlay: if(@flavor = latte, fade(@text, 55%), fade(@crust, 77%));
+    --color-bg-overlay-subtle: if(@flavor = latte, fade(@text, 35%), fade(@crust, 50%));
+    --color-bg-overlay-board: fade(@base, 65%);
+    --color-bg-neutral: @subtext0;
+    --color-bg-selected: @surface1;
+    --color-bg-item-hovered: @surface0;
+    --color-bg-item-highlighted: fade(@accent, 18%);
+    --color-bg-item-new: fade(@blue, 18%);
+    --color-bg-progress-track: @surface0;
+    --color-bg-progress-current: @surface2;
+    --color-bg-progress-completed: @accent;
+    --color-bg-gradient-modal: linear-gradient(180deg, @mantle 0%, @crust 100%);
+    --color-bg-gradient-top: fade(@crust, 35%);
+    --color-bg-gradient-bottom: fade(@crust, 0%);
+    --color-bg-success: @accent;
+    --color-bg-danger: @red;
+    --color-bg-warning: @yellow;
+    --color-bg-info: @blue;
+    --color-bg-streaming: @mauve;
+    --color-bg-black-eval: @eval-dark-bg;
+    --color-bg-black-eval-opaque: @eval-dark-bg;
+    --color-bg-draw-eval: @overlay1;
+    --color-bg-white-eval: @eval-light-bg;
+    --color-bg-white-eval-opaque: @eval-light-bg;
+
+    /* Flavor-aware monotonic light-to-dark gray ramp */
+    --color-gray-75: if(@flavor = latte, @base, @text);
+    --color-gray-100: if(@flavor = latte, @base, @subtext1);
+    --color-gray-200: if(@flavor = latte, @mantle, @subtext0);
+    --color-gray-300: if(@flavor = latte, @crust, @overlay2);
+    --color-gray-400: if(@flavor = latte, @surface1, @overlay1);
+    --color-gray-500: @overlay1;
+    --color-gray-600: if(@flavor = latte, @subtext0, @overlay0);
+    --color-gray-700: if(@flavor = latte, @subtext1, @surface1);
+    --color-gray-800: if(@flavor = latte, @text, @base);
+    --color-gray-900: if(@flavor = latte, @text, @mantle);
+
     --color-text-speech: @text;
 
-    --color-icon-default: @subtext0;
-    --color-icon-default-hovered: @subtext1;
-    --color-icon-bolder: @subtext1;
+    /* Icons */
     --color-icon-boldest: @text;
+    --color-icon-bolder: @subtext1;
+    --color-icon-default: @subtext0;
+    --color-icon-default-hovered: @text;
+    --color-icon-subtle: @overlay2;
+    --color-icon-inverse: @on-accent;
+    --color-icon-brand: @accent;
+    --color-icon-success: @green;
+    --color-icon-danger: @red;
+    --color-icon-warning: @yellow;
+    --color-icon-info: @blue;
+    --color-icon-info-hovered: @sky;
 
+    /* Typography */
     --color-text-boldest: @text;
     --color-text-bolder: @text;
     --color-text-default: @text;
     --color-text-default-hovered: @subtext1;
     --color-text-subtle: @subtext1;
     --color-text-placeholder: @subtext0;
-    --color-text-inverse: @crust;
+    --color-text-inverse: @on-accent;
     --color-text-link: @blue;
     --color-text-link-hovered: @sky;
+    --color-text-brand: @accent;
+    --color-text-success: @green;
+    --color-text-danger: @red;
+    --color-text-warning: @yellow;
+    --color-text-info: @blue;
+    --color-text-black-eval: @eval-dark-fg;
+    --color-text-draw-eval: if(@flavor = latte, @base, @eval-light-bg);
+    --color-text-white-eval: @eval-light-fg;
 
+    /* Borders */
+    --color-border-bold: @overlay1;
+    --color-border-subtle: @overlay0;
+    --color-border-subtler: @surface2;
+    --color-border-subtlest: @surface0;
+    --color-border-opaque: @surface1;
     --color-border-default: @surface1;
-    --color-border-subtle: @overlay2;
+    --color-border-default-hovered: @surface2;
+    --color-border-active: @overlay0;
     --color-border-selected: @accent;
+    --color-border-success: @green;
+    --color-border-danger: @red;
+    --color-border-warning: @yellow;
+    --color-border-info: @blue;
 
+    /* Primary accent scale (Chess.com green tokens drive primary CTAs & gradients) */
+    --color-green-100: lighten(@accent, 10%);
     --color-green-200: lighten(@accent, 5%);
     --color-green-300: @accent;
     --color-green-400: darken(@accent, 5%);
+    --color-green-500: darken(@accent, 10%);
+    --color-green-600: darken(@accent, 16%);
 
+    /* Danger / red scale */
+    --color-red-75: lighten(@red, 12%);
+    --color-red-100: lighten(@red, 8%);
+    --color-red-200: lighten(@red, 4%);
     --color-red-300: @red; /* Danger */
-    --color-red-400: @red; /* Danger */
+    --color-red-400: darken(@red, 5%); /* Danger */
+    --color-red-500: darken(@red, 10%);
+    --color-red-600: darken(@red, 15%);
+    --color-red-700: darken(@red, 20%);
 
-    /* Links */
-    --color-blue-200: @sapphire;
-    --color-blue-300: @sky;
-    --color-blue-400: @blue;
+    /* Links & monetization blue scale */
+    --color-blue-50: lighten(@sky, 10%);
+    --color-blue-75: lighten(@sky, 5%);
+    --color-blue-100: @sky;
+    --color-blue-200: if(@flavor = latte, @blue, @sapphire);
+    --color-blue-300: if(@flavor = latte, darken(@blue, 5%), @blue);
+    --color-blue-400: if(@flavor = latte, darken(@blue, 10%), darken(@blue, 5%));
+    --color-blue-500: if(@flavor = latte, darken(@blue, 15%), darken(@blue, 10%));
+    --color-blue-600: if(@flavor = latte, darken(@blue, 20%), darken(@blue, 15%));
+
+    /* Semantic & component color scales */
+    --color-aqua-25: lighten(@teal, 14%);
+    --color-aqua-50: lighten(@teal, 10%);
+    --color-aqua-200: lighten(@teal, 5%);
+    --color-aqua-300: @teal;
+    --color-aqua-400: darken(@teal, 5%);
+    --color-aqua-500: darken(@teal, 10%);
+    --color-aqua-600: darken(@teal, 15%);
+
+    --color-purple-50: lighten(@mauve, 10%);
+    --color-purple-100: lighten(@mauve, 6%);
+    --color-purple-200: lighten(@mauve, 3%);
+    --color-purple-300: @mauve;
+    --color-purple-400: darken(@mauve, 5%);
+    --color-purple-500: darken(@mauve, 10%);
+
+    --color-gold-75: fade(@yellow, 28%);
+    --color-gold-100: lighten(@yellow, 5%);
+    --color-gold-200: @yellow;
+    --color-gold-300: darken(@yellow, 4%);
+    --color-gold-400: darken(@yellow, 8%);
+    --color-gold-500: darken(@yellow, 14%);
+
+    --color-orange-200: lighten(@peach, 4%);
+    --color-orange-300: @peach;
+    --color-orange-400: darken(@peach, 6%);
 
     --color-classification-blunder: @red;
     --color-classification-miss: @maroon;
@@ -94,23 +231,69 @@
     --color-classification-great: @blue;
     --color-classification-brilliant: @sapphire;
     --color-classification-book: @rosewater;
+    --color-classification-forced: @green;
+    --color-classification-skill: @blue;
+    --color-classification-tricky: @mauve;
+
+    --color-board-arrow-red: fade(@highlight1, 80%);
+    --color-board-arrow-green: fade(@highlight2, 80%);
+    --color-board-arrow-orange: fade(@highlight3, 80%);
+    --color-board-arrow-blue: fade(@highlight4, 80%);
+    --color-board-arrow-default: fade(@highlight3, 80%);
+    --color-board-arrow-threat: fade(@red, 80%);
+    --color-board-square-red: fade(@highlight1, 65%);
+    --color-board-square-green: fade(@highlight2, 65%);
+    --color-board-square-orange: fade(@highlight3, 65%);
+    --color-board-square-blue: fade(@highlight4, 65%);
+    --color-board-square-teal: fade(@teal, 65%);
+    --color-board-square-yellow: fade(@yellow, 55%);
+    --color-board-square-selected: fade(@yellow, 55%);
 
     --color-icon-win: @green;
     --color-text-win: @green;
+    --color-bg-win: @green;
+    --color-border-win: @green;
     --color-icon-draw: @subtext0;
     --color-text-draw: @subtext0;
     --color-bg-draw: @subtext0;
-    --color-border-draw: var(--color-transparent-white-10);
+    --color-border-draw: @surface1;
     --color-icon-loss: @red;
     --color-text-loss: @red;
+    --color-bg-loss: @red;
     --color-border-loss: @red;
 
     --color-icon-bullet: @peach;
     --color-icon-blitz: @yellow;
+    --color-icon-rapid: @green;
+    --color-icon-daily: @yellow;
+    --color-icon-puzzles: @peach;
+    --color-icon-lessons: @blue;
+    --color-icon-coach: @sapphire;
+    --color-icon-premium: @sapphire;
+
+    --nodeColor: @text;
+    --nodeColorSelected: @text;
+    --nodeNumber: @subtext0;
+    --nodeLimit: @text;
+    --nodeBackground: fade(@accent, 25%);
+    --nodeBorder: @accent;
+
+    --evaluationScoreBackground: @eval-light-bg;
+    --evaluationScoreColor: @eval-light-fg;
+    --evaluationScoreNegativeBackground: @eval-dark-bg;
+    --evaluationScoreNegativeColor: @eval-dark-fg;
+
+    &.cc-ds-light-mode {
+      --theme-background-color: @base !important;
+      --theme-background-image: none !important;
+    }
 
     body {
+      background-color: @base !important;
+      color: @text;
       --theme-background-color: @base !important;
-      --theme-background-image: none;
+      --theme-background-image: none !important;
+      --theme-background-url: none !important;
 
       --globalBackground: @mantle !important;
       --globalBackgroundOpaque: @mantle !important;
@@ -119,15 +302,23 @@
       --globalAccentBackground: @accent !important;
       --globalSecondaryAccentBackground: @surface0 !important;
       --globalSiteBackground: @base !important;
-      --globalBorder: @surface0 !important;
+      --globalBorder: @surface1 !important;
       --globalColorThemeFull: @text !important;
-      --globalColorThemeHigh: @text;
-      --globalColorThemeMid: @overlay2 !important;
+      --globalColorThemeHigh: @text !important;
+      --globalColorThemeMid: @subtext0 !important;
       --globalColorThemeLow: @overlay0 !important;
       --globalColorThemeLower: @base !important;
-      --globalColorThemeLink: @sapphire !important;
-      --globalColorThemeBlueToMid: @text;
-      --globalOverlayBackground: @base !important;
+      --globalColorThemeLink: @blue !important;
+      --globalColorThemeBlueToWhite: @text !important;
+      --globalColorThemeBlueToMid: @subtext1 !important;
+      --globalColorThemeBlueToMidHover: @text !important;
+      --globalColorThemeBlueToHigh: @text !important;
+      --globalColorThemeBlueToHighHover: @subtext1 !important;
+      --globalColorNeutral50: @surface0 !important;
+      --globalColorNeutral100: @mantle !important;
+      --globalColorNeutral200: @crust !important;
+      --globalOverlayBackground: @mantle !important;
+      --subtleButtonBackground: @surface0 !important;
       --globalColorWin: @green !important;
       --globalColorDraw: @accent !important;
       --globalColorLoss: @red !important;
@@ -137,7 +328,11 @@
       --buttonBgColor: @text;
 
       --nodeColor: @text;
-      --nodeBackground: @yellow;
+      --nodeColorSelected: @text;
+      --nodeNumber: @subtext0;
+      --nodeLimit: @text;
+      --nodeBackground: fade(@accent, 25%);
+      --nodeBorder: @accent;
     }
 
     /* Home page */
@@ -234,7 +429,7 @@
       }
 
       &.ui_v5-button-primary {
-        color: @crust !important;
+        color: @on-accent !important;
         background-color: @accent;
 
         &:hover {
@@ -338,6 +533,46 @@
       background: @mantle;
     }
 
+    /* Modern Navigation Sidebar & Toolbar */
+
+    #sidebar-main-menu {
+      --navbar-backup-color: @mantle !important;
+      --sidebar-monetization-text-color: @blue !important;
+      background: @mantle !important;
+    }
+
+    @media (min-width: 78.125em) {
+      body:not(.nav-collapsed) #sidebar-main-menu {
+        --logo-image: @logo-url !important;
+      }
+    }
+
+    #mobile-toolbar {
+      background: @mantle !important;
+    }
+
+    @media (max-width: 59.999em) {
+      #mobile-toolbar {
+        --logo-image: @logo-url !important;
+      }
+    }
+
+    .sidebar-sub-menu-container,
+    body.theme-background
+      .sidebar-sub-menu-container.sidebar-sub-menu-custom-background-container {
+      background: @mantle !important;
+    }
+
+    .login-logo,
+    .login-modal-logo {
+      background-image: @logo-url !important;
+    }
+
+    .cc-page-header-title,
+    [class*="cc-page-header-title"] {
+      color: @text !important;
+    }
+
     /* Buttons */
 
     .selector-button-button,
@@ -355,40 +590,204 @@
       background-color: @surface1;
     }
 
-    .cc-button-component,
-    .cc-button-primary {
+    .cc-button-primary,
+    .cc-bg-primary,
+    [class*="cc-button-primary"],
+    [class*="cc-icon-button-primary"] {
       --bgColor: @accent;
       --bgColorHover: darken(@accent, 5%);
-      --textColor: @crust;
-      --textColorHover: @crust;
-      box-shadow: none;
-    }
-
-    .cc-button-primary,
-    .cc-button-monetization {
+      --textColor: @on-accent !important;
+      --textColorHover: @on-accent !important;
+      --iconColor: @on-accent !important;
+      --iconColorHover: @on-accent !important;
+      --cc-icon-button-color: @on-accent !important;
+      --cc-icon-button-color-hover: @on-accent !important;
+      --buttonTextShadow: none !important;
       --borderBottomLine: darken(@accent, 2%);
       --borderBottomLineHover: darken(@accent, 4%);
+      color: @on-accent !important;
     }
 
-    .cc-button-secondary {
+    .cc-button-monetization,
+    .cc-bg-monetization,
+    [class*="cc-button-monetization"] {
+      --textColor: @on-semantic !important;
+      --textColorHover: @on-semantic !important;
+      --iconColor: @on-semantic !important;
+      --iconColorHover: @on-semantic !important;
+      --buttonTextShadow: none !important;
+      --borderBottomLine: darken(@blue, 5%);
+      --borderBottomLineHover: darken(@blue, 10%);
+      color: @on-semantic !important;
+    }
+
+    .cc-button-danger,
+    .cc-bg-danger,
+    [class*="cc-button-danger"] {
+      --bgColor: @red;
+      --bgColorHover: darken(@red, 5%);
+      --textColor: @on-semantic !important;
+      --textColorHover: @on-semantic !important;
+      --iconColor: @on-semantic !important;
+      --iconColorHover: @on-semantic !important;
+      --buttonTextShadow: none !important;
+      color: @on-semantic !important;
+    }
+
+    .cc-button-aqua,
+    .cc-bg-aqua,
+    [class*="cc-button-aqua"],
+    .cc-button-streaming,
+    .cc-bg-streaming,
+    [class*="cc-button-streaming"] {
+      --textColor: @on-semantic !important;
+      --textColorHover: @on-semantic !important;
+      --iconColor: @on-semantic !important;
+      --iconColorHover: @on-semantic !important;
+      --buttonTextShadow: none !important;
+      color: @on-semantic !important;
+    }
+
+    .cc-button-secondary,
+    .cc-bg-secondary,
+    [class*="cc-button-secondary"]:not([class*="cc-button-secondary-danger"]),
+    [class*="cc-icon-button-secondary"],
+    [class*="cc-feature-button-component"] {
       --bgColor: @surface0;
-      --bgColorHover: darken(@surface0, 5%);
+      --bgColorHover: @surface1;
+      --cc-button-secondary-enabled-start: @surface0 !important;
+      --cc-button-secondary-enabled-end: @surface0 !important;
+      --cc-button-secondary-hovered-start: @surface1 !important;
+      --cc-button-secondary-hovered-end: @surface1 !important;
+      --cc-button-secondary-active-start: @surface2 !important;
+      --cc-button-secondary-active-end: @surface2 !important;
+      --cc-icon-button-secondary-enabled-start: @surface0 !important;
+      --cc-icon-button-secondary-enabled-end: @surface0 !important;
+      --cc-icon-button-secondary-hovered-start: @surface1 !important;
+      --cc-icon-button-secondary-hovered-end: @surface1 !important;
+      --cc-bg-box-shadow: inset 0 0 0 1px @surface1 !important;
+      --cc-bg-box-shadow-hover: inset 0 0 0 1px @surface2 !important;
       --iconColor: @text;
       --iconColorHover: @text;
       --textColor: @text;
       --textColorHover: @text;
+      --buttonTextShadow: none !important;
     }
 
-    .cc-button-danger {
-      --bgColor: @red;
-      --bgColorHover: darken(@red, 5%);
-      color: @crust;
+    .cc-button-secondary-danger,
+    .cc-bg-secondary-danger,
+    [class*="cc-button-secondary-danger"] {
+      --cc-button-secondary-enabled-start: @surface0 !important;
+      --cc-button-secondary-enabled-end: @surface0 !important;
+      --cc-button-secondary-hovered-start: @surface1 !important;
+      --cc-button-secondary-hovered-end: @surface1 !important;
+      --cc-bg-box-shadow: inset 0 0 0 1px @surface1 !important;
+      --cc-bg-box-shadow-hover: inset 0 0 0 1px @red !important;
+      --textColor: @red !important;
+      --textColorHover: @red !important;
+      --iconColor: @red !important;
+      --iconColorHover: @red !important;
+      --buttonTextShadow: none !important;
     }
 
     .v5-section-shadow,
-    .v5-section-shadow-hover {
-      --linkHoverBackground: @surface1;
-      --linkBoxShadow: 0 0.5rem 0 0 @surface2;
+    .v5-section-shadow-hover,
+    .cc-section-shadow,
+    .cc-section-shadow-hover {
+      --linkHoverBackground: @surface0 !important;
+      --linkBoxShadow: 0 0.5rem 0 0 @crust !important;
+    }
+
+    .cc-popover:not([data-no-custom-bg]):not(dialog *),
+    .cc-popover-lighter:not([data-no-custom-bg]):not(dialog *) {
+      background-image: none !important;
+    }
+
+    .board-modal-component {
+      background-color: @mantle;
+      color: @text;
+    }
+
+    .cc-select-component,
+    [class*="cc-select-component"] {
+      --optionBgColor: @mantle;
+      --optionTextColor: @text;
+      --cc-select-option-bg: @mantle;
+      --cc-select-option-text: @text;
+    }
+
+    .cc-input-component:-webkit-autofill,
+    .cc-input-component:autofill,
+    [class*="cc-input-component"]:-webkit-autofill,
+    [class*="cc-input-component"]:autofill {
+      caret-color: @text !important;
+      -webkit-text-fill-color: @text !important;
+      -webkit-box-shadow: 0 0 0 100rem @base inset !important;
+    }
+
+    .cc-tabs-list {
+      --borderColor: @surface1;
+      --tabTitleColor: @subtext0;
+      --tabHoverTitleColor: @subtext1;
+      --tabSelectedBorderColor: @accent;
+      --tabSelectedTitleColor: @text;
+    }
+
+    .cc-tooltip-component,
+    [class*="cc-tooltip-component"] {
+      --tooltipBackground: @surface0;
+      --tooltipTextColor: @text;
+      --cc-tooltip-background: @surface0;
+      --cc-tooltip-text-color: @text;
+    }
+
+    .cc-skeleton-grid-wrapper .cc-skeleton-grid-item,
+    [class*="cc-skeleton-component"],
+    .engine-line-thinking-score,
+    .engine-line-thinking-line {
+      --skeleton-shimmer-color: @surface1;
+      --cc-skeleton-shimmer-color: @surface1;
+    }
+
+    .cc-chip-component.cc-chip-opaque {
+      color: @on-semantic;
+      text-shadow: none;
+    }
+
+    .cc-chip-gray {
+      --chip-opaque-bg: @surface1;
+      --chip-translucent-bg: @surface0;
+      --chip-translucent-fg: @text;
+    }
+
+    [class*="cc-chip-component"] {
+      --color-component-chip-aqua-opaque-fg: @on-semantic;
+      --color-component-chip-aqua-translucent-fg: @teal;
+      --color-component-chip-blue-opaque-fg: @on-semantic;
+      --color-component-chip-blue-translucent-fg: @blue;
+      --color-component-chip-brown-opaque-fg: @on-semantic;
+      --color-component-chip-brown-translucent-fg: @peach;
+      --color-component-chip-fuchsia-opaque-fg: @on-semantic;
+      --color-component-chip-fuchsia-translucent-fg: @pink;
+      --color-component-chip-gold-opaque-fg: @on-semantic;
+      --color-component-chip-gold-translucent-fg: @yellow;
+      --color-component-chip-gray-opaque-bg: @surface1;
+      --color-component-chip-gray-opaque-fg: @text;
+      --color-component-chip-gray-translucent-bg: @surface0;
+      --color-component-chip-gray-translucent-fg: @text;
+      --color-component-chip-green-opaque-fg: @on-semantic;
+      --color-component-chip-green-translucent-fg: @green;
+      --color-component-chip-orange-opaque-fg: @on-semantic;
+      --color-component-chip-orange-translucent-fg: @peach;
+      --color-component-chip-purple-opaque-fg: @on-semantic;
+      --color-component-chip-purple-translucent-fg: @mauve;
+      --color-component-chip-red-opaque-fg: @on-semantic;
+      --color-component-chip-red-translucent-fg: @red;
+      --color-component-chip-skin-opaque-fg: @on-semantic;
+      --color-component-chip-skin-translucent-fg: @flamingo;
+      --color-component-chip-slate-opaque-fg: @on-semantic;
+      --color-component-chip-slate-translucent-fg: @subtext1;
+      --color-component-chip-chesstitle-opaque-fg: @on-accent;
     }
 
     /* Game */
@@ -401,64 +800,240 @@
     }
 
     .user-tagline-rating.user-tagline-white {
-      color: @overlay1;
+      color: @subtext0;
     }
 
-    .clock-component.clock-black {
-      background: @surface0;
+    .board-layout-icon,
+    .board-layout-icon.icon-font-chess {
+      color: @subtext0 !important;
+      text-shadow: none !important;
+
+      &:hover {
+        color: @text !important;
+      }
     }
-    .clock-component.clock-white {
-      background: @text;
+
+    .live-stats-component {
+      color: @subtext0 !important;
+    }
+
+    .captured-pieces-score,
+    .captured-pieces-placeholder-score {
+      color: @subtext0;
+    }
+
+    .arena-score-component,
+    .grudge-score-component {
+      background-color: @surface0;
+      color: @text;
+
+      .arena-score-place {
+        color: @subtext0;
+      }
+    }
+
+    .league-badge-component .league-badge-points,
+    .rating-score-rating {
+      color: @text;
+    }
+
+    .connection-component {
+      --signal-off: @surface2;
+      --signal-on: @text;
+    }
+
+    .bot-speech-content-botMessage {
+      &::before {
+        background: linear-gradient(to bottom, fade(@surface0, 85%), transparent);
+      }
+
+      &::after {
+        background: linear-gradient(to top, fade(@surface0, 85%), transparent);
+      }
+    }
+
+    .promotion-window,
+    .promotion-window .promotion-pieces,
+    .promotion-window.dynamic::before {
+      background-color: @surface0 !important;
+    }
+
+    .game-controls-primary-float {
+      background-color: @mantle !important;
+    }
+
+    .game-list-component {
+      background-color: @mantle;
+
+      .game-list-tab {
+        background-color: @crust;
+
+        &:hover:not(.game-list-active-tab) {
+          background-color: @surface0;
+        }
+
+        &.game-list-active-tab {
+          background-color: @mantle;
+        }
+      }
+    }
+
+    .clock-component {
+      &.clock-black {
+        background-color: if(@flavor = latte, @text, @mantle);
+        color: if(@flavor = latte, @base, @text);
+
+        span {
+          color: if(@flavor = latte, @base, @text);
+        }
+
+        svg {
+          fill: if(@flavor = latte, @base, @text);
+        }
+      }
+
+      &.clock-white {
+        background-color: @eval-light-bg;
+        color: @eval-light-fg;
+
+        span {
+          color: @eval-light-fg;
+        }
+
+        svg {
+          fill: @eval-light-fg;
+        }
+      }
+
+      &.clock-player-turn.clock-low-time {
+        background-color: @red;
+        color: @on-semantic;
+
+        span {
+          color: @on-semantic;
+        }
+
+        svg {
+          fill: @on-semantic;
+        }
+      }
+    }
+
+    .move-time-time {
+      background-color: @eval-light-bg;
+      color: @eval-light-fg;
+
+      &.move-time-dark {
+        background-color: @eval-dark-bg;
+        color: @eval-dark-fg;
+        fill: @eval-dark-fg;
+      }
     }
 
     .highlight {
+      &:not(.growing-circle) {
+        background-color: @yellow !important;
+      }
+
+      &.growing-circle {
+        --background-color: @yellow;
+      }
+
       &[style*="rgb(235, 97, 80)"] {
         background: fade(@highlight1, 80%) !important;
+        opacity: 1 !important;
       }
       &[style*="rgb(172, 206, 89)"] {
         background: fade(@highlight2, 80%) !important;
+        opacity: 1 !important;
       }
       &[style*="rgb(255, 170, 0)"] {
         background: fade(@highlight3, 80%) !important;
+        opacity: 1 !important;
       }
       &[style*="rgb(82, 176, 220)"] {
         background: fade(@highlight4, 80%) !important;
+        opacity: 1 !important;
       }
-      opacity: 1 !important;
     }
     .hover-square rect {
       stroke: @overlay1 !important;
     }
-    .hint {
-      background-color: @overlay1;
-      filter: drop-shadow(0 0 1px @crust);
+    .hint:not(.dynamic) {
+      background-color: fade(@catppuccin[@mocha][@crust], 28%);
     }
-    .capture-hint {
-      background-color: @overlay1;
-      filter: drop-shadow(0 0 1px @crust);
-      z-index: -1;
+    .capture-hint:not(.dynamic) {
+      border-color: fade(@catppuccin[@mocha][@crust], 32%);
+    }
+    .dynamic.hint,
+    .dynamic.capture-hint {
+      --hint-color: fade(@catppuccin[@mocha][@crust], 28%);
     }
 
     /* Review/evaluation */
 
     .evaluation-bar-bar {
       .evaluation-bar-black {
-        background-color: @surface2;
+        background-color: @eval-dark-bg;
       }
       .evaluation-bar-draw {
         background-color: @overlay1;
       }
       .evaluation-bar-white {
-        background-color: @text;
+        background-color: @eval-light-bg;
+      }
+      .evaluation-bar-score.evaluation-bar-dark,
+      .evaluation-bar-scoreAbbreviated.evaluation-bar-dark,
+      .evaluation-bar-scoreAbbreviated.evaluation-bar-draw {
+        color: @eval-light-fg;
+      }
+      .evaluation-bar-score.evaluation-bar-light,
+      .evaluation-bar-scoreAbbreviated.evaluation-bar-light,
+      .evaluation-bar-score.evaluation-bar-draw {
+        color: @eval-dark-fg;
+      }
+      &:hover {
+        .evaluation-bar-score.evaluation-bar-dark {
+          background-color: @eval-light-bg;
+          color: @eval-light-fg;
+        }
+        .evaluation-bar-score.evaluation-bar-light {
+          background-color: @eval-dark-bg;
+          color: @eval-dark-fg;
+        }
+      }
+    }
+
+    .wdl-evaluation-bar-bar {
+      .wdl-evaluation-bar-white {
+        background-color: @eval-light-bg;
+        color: @eval-light-fg;
+      }
+      .wdl-evaluation-bar-black {
+        background-color: @eval-dark-bg;
+        color: @eval-dark-fg;
+      }
+      .wdl-evaluation-bar-draw {
+        background-color: @overlay1;
+        color: @eval-dark-fg;
+      }
+      .wdl-evaluation-bar-scoreAbbreviated.wdl-evaluation-bar-dark,
+      .wdl-evaluation-bar-whiteLabel {
+        color: @eval-light-fg;
+      }
+      .wdl-evaluation-bar-scoreAbbreviated.wdl-evaluation-bar-light,
+      .wdl-evaluation-bar-blackLabel {
+        color: @eval-dark-fg;
       }
     }
 
     .review-rating-white {
-      background-color: @text;
+      background-color: @eval-light-bg;
+      color: @eval-light-fg;
     }
     .review-rating-black {
-      background-color: @surface0;
-      color: @text;
+      background-color: @eval-dark-bg;
+      color: @eval-dark-fg;
     }
 
     .overview-view-new-game-button {
@@ -499,7 +1074,7 @@
     }
 
     .game-over-review-button-label {
-      color: @crust;
+      color: @on-accent;
       text-shadow: none;
     }
 
@@ -509,7 +1084,7 @@
       background-color: @accent;
     }
     .placeholder-ad-link {
-      color: @crust;
+      color: @on-accent;
     }
 
     .modal-trial-component.modal-trial-special-offer {
@@ -523,7 +1098,7 @@
     }
 
     .ready-to-play-banner-component {
-      background-color: @mantle;
+      background-color: fade(@mantle, 94%) !important;
 
       .ready-to-play-banner-title,
       .ready-to-play-banner-list {
@@ -532,13 +1107,15 @@
     }
 
     .notifications-links-trial .nav-link-text {
-      color: @crust !important;
+      color: @on-accent !important;
     }
 
     /* Misc */
 
     /* GM/IM/etc badge */
     --color-bg-chesstitle: @accent;
+    .cc-user-title-component,
+    .post-preview-meta-title,
     .course-author-title,
     .course-header-author-title,
     .form-dropdown-short-title,
@@ -546,7 +1123,23 @@
     .leaderboard-index-chess-title,
     .player-header-title,
     .category-headline-chess-title {
-      color: @crust !important;
+      background-color: @accent;
+      color: @on-accent !important;
+    }
+
+    .login-two-factor-verification-title {
+      color: @text;
+    }
+    .login-two-factor-verification-paragraph,
+    .claim-form-why-verify-paragraph,
+    .why-verify-button-why-verify-paragraph,
+    .clubs-custom-sidebar-label {
+      color: @subtext1;
+    }
+
+    .modal-language-picker-link {
+      --backgroundHoverBorder: @surface1;
+      --backgroundSelectedBorder: @accent;
     }
 
     .tooltip-body {
@@ -570,7 +1163,7 @@
 
     /* Error banner */
     .alerts-alert {
-      color: @crust;
+      color: @on-semantic;
     }
 
     div.mode-selection-button-selected {
@@ -585,7 +1178,7 @@
 
     .status-component {
       background-color: @accent;
-      color: @crust;
+      color: @on-accent;
     }
 
     .navigation-footer-page-component,
@@ -595,38 +1188,43 @@
     }
 
     .download-button-button {
-      color: @crust !important;
+      color: @on-accent !important;
     }
 
     .table-hover tbody tr:hover {
-      background-color: @surface2;
+      background-color: @surface1;
     }
 
     /* Board */
     @light-cell: @catppuccin[@mocha][@text];
     @dark-cell: @catppuccin[@mocha][@@accentColor];
+    @coord-on-light: @catppuccin[@mocha][@surface0];
+    @coord-on-dark: @catppuccin[@mocha][@crust];
 
     @board: escape(
       '<svg width="1600" height="1600" viewBox="0 0 1600 1600" xmlns="http://www.w3.org/2000/svg"><path fill="@{dark-cell}" d="M200 0v200h200V0Zm200 200v200h200V200Zm200 0h200V0H600Zm200 0v200h200V200Zm200 0h200V0h-200Zm200 0v200h200V200Zm200 0h200V0h-200zm0 200v200h200V400zm0 200h-200v200h200zm0 200v200h200V800Zm0 200h-200v200h200zm0 200v200h200v-200zm0 200h-200v200h200zm-200 0v-200h-200v200zm-200 0H800v200h200zm-200 0v-200H600v200zm-200 0H400v200h200zm-200 0v-200H200v200zm-200 0H0v200h200zm0-200v-200H0v200zm0-200h200V800H200Zm0-200V600H0v200zm0-200h200V400H200Zm0-200V200H0v200zm200 200v200h200V600Zm200 0h200V400H600Zm200 0v200h200V600Zm200 0h200V400h-200Zm0 200v200h200V800Zm0 200H800v200h200zm-200 0V800H600v200zm-200 0H400v200h200z"/><path fill="@{light-cell}" d="M0 0v200h200V0Zm200 200v200h200V200Zm200 0h200V0H400zm200 0v200h200V200Zm200 0h200V0H800Zm200 0v200h200V200Zm200 0h200V0h-200zm200 0v200h200V200Zm0 200h-200v200h200zm0 200v200h200V600Zm0 200h-200v200h200zm0 200v200h200v-200Zm0 200h-200v200h200zm0 200v200h200v-200zm-200 0h-200v200h200zm-200 0v-200H800v200zm-200 0H600v200h200zm-200 0v-200H400v200zm-200 0H200v200h200zm-200 0v-200H0v200zm0-200h200v-200H200Zm0-200V800H0v200zm0-200h200V600H200Zm0-200V400H0v200zm200 0h200V400H400zm200 0v200h200V600Zm200 0h200V400H800Zm200 0v200h200V600Zm0 200H800v200h200zm0 200v200h200v-200Zm-200 0H600v200h200zm-200 0V800H400v200z"/></svg>'
     );
 
     & when (@styleBoardAndPieces = 1) {
+      wc-chess-board.board,
+      chess-board.board,
+      [id^="board-"].board,
       #board-play-computer,
       .board.theme-selector-preview-board,
       .fade-in-overlay {
         background-image: url("data:image/svg+xml,@{board}") !important;
       }
 
-      /* Coordinates - Inside */
+      /* Coordinates - Inside (high-contrast Mocha ink on light & pastel dark squares) */
       .coordinate-light {
-        fill: @dark-cell;
+        fill: @coord-on-light !important;
       }
       .coordinate-dark {
-        fill: @light-cell;
+        fill: @coord-on-dark !important;
       }
       /* Coordinates - Outside */
       .coordinate-grey {
-        fill: @subtext0;
+        fill: @subtext0 !important;
       }
     }
 
@@ -674,23 +1272,29 @@
     }
 
     & when (@styleBoardAndPieces = 1) {
-      --theme-board-style-image: url("data:image/svg+xml,@{board}");
-      --theme-board-style-highlight-color: @highlight1;
+      --theme-board-style-image: url("data:image/svg+xml,@{board}") !important;
+      --fallback-theme-board-style-image: url("data:image/svg+xml,@{board}") !important;
+      --theme-board-style-highlight-color: @yellow !important;
+      --fallback-theme-board-style-highlight-color: @yellow !important;
+      --theme-board-style-coordinate-color-light: @coord-on-light !important;
+      --theme-board-style-coordinate-color-dark: @coord-on-dark !important;
+      --fallback-theme-board-style-coordinate-color-light: @coord-on-light !important;
+      --fallback-theme-board-style-coordinate-color-dark: @coord-on-dark !important;
 
-      --theme-piece-set-wp: #piece(pawn, white)[];
-      --theme-piece-set-wn: #piece(knight, white)[];
-      --theme-piece-set-wr: #piece(rook, white)[];
-      --theme-piece-set-wb: #piece(bishop, white)[];
-      --theme-piece-set-wq: #piece(queen, white)[];
-      --theme-piece-set-wk: #piece(king, white)[];
-      --theme-piece-set-bp: #piece(pawn, black)[];
-      --theme-piece-set-bn: #piece(knight, black)[];
-      --theme-piece-set-bb: #piece(bishop, black)[];
-      --theme-piece-set-br: #piece(rook, black)[];
-      --theme-piece-set-bq: #piece(queen, black)[];
-      --theme-piece-set-bk: #piece(king, black)[];
+      --theme-piece-set-wp: #piece(pawn, white)[] !important;
+      --theme-piece-set-wn: #piece(knight, white)[] !important;
+      --theme-piece-set-wr: #piece(rook, white)[] !important;
+      --theme-piece-set-wb: #piece(bishop, white)[] !important;
+      --theme-piece-set-wq: #piece(queen, white)[] !important;
+      --theme-piece-set-wk: #piece(king, white)[] !important;
+      --theme-piece-set-bp: #piece(pawn, black)[] !important;
+      --theme-piece-set-bn: #piece(knight, black)[] !important;
+      --theme-piece-set-bb: #piece(bishop, black)[] !important;
+      --theme-piece-set-br: #piece(rook, black)[] !important;
+      --theme-piece-set-bq: #piece(queen, black)[] !important;
+      --theme-piece-set-bk: #piece(king, black)[] !important;
 
-      .piece {
+      :is(.piece, .promotion-piece, .vfx .element) {
         /* Black */
         &.bp {
           background-image: #piece(pawn, black)[] !important;
@@ -733,8 +1337,92 @@
       }
     }
 
-    .chessboard-pkg-move-list-component .dark-row {
-      background-color: @surface1;
+    /* Move list & variations (cross-polarity safe) */
+    .chessboard-pkg-move-list-component {
+      .dark-row {
+        background-color: fade(@surface0, 50%) !important;
+      }
+
+      .node .node-highlight-content.selected {
+        background-color: fade(@accent, 25%) !important;
+        border-color: @accent !important;
+        color: @text !important;
+      }
+
+      &.movelist-colored .node {
+        color: var(--nodeCustomColor, @text);
+      }
+
+      .time-white::after {
+        background-color: @eval-light-bg !important;
+      }
+
+      .time-black::after {
+        background-color: @eval-dark-bg !important;
+      }
+    }
+
+    .vertical-move-list {
+      .move {
+        color: @subtext0;
+
+        &:nth-child(2n) {
+          background-color: fade(@surface0, 50%) !important;
+        }
+      }
+
+      .white,
+      .black {
+        color: @text;
+
+        &.selected {
+          background-color: fade(@accent, 25%) !important;
+          border-color: @accent !important;
+        }
+      }
+
+      &.movelist-colored .node {
+        color: var(--nodeCustomColor, @text);
+      }
+
+      .time-white::after {
+        background-color: @eval-light-bg !important;
+      }
+
+      .time-black::after {
+        background-color: @eval-dark-bg !important;
+      }
+    }
+
+    .toggle-timestamps > .main-line-row:hover,
+    .toggle-timestamps > .move:hover {
+      .time-white,
+      .time-black {
+        color: @subtext0;
+      }
+    }
+
+    .move-san-component.move-san-highlighted .move-san-highlight {
+      &::after {
+        background-color: fade(@accent, 22%) !important;
+      }
+
+      &::before {
+        background: @accent !important;
+      }
+    }
+
+    .variation.main {
+      background-color: @mantle;
+    }
+
+    .variation::before,
+    .variation::after {
+      color: @subtext0;
+    }
+
+    .variation-row-indent .vertical-line {
+      border-color: @surface2 !important;
     }
   }
 }
