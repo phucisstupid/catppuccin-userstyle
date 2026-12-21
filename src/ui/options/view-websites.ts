@@ -112,6 +112,7 @@ export function createWebsitesView(store: OptionsStore): WebsitesViewHandle {
   const rulesList = byId<HTMLDivElement>('rules-list');
   const rulesEmpty = byId<HTMLDivElement>('rules-empty');
 
+  const optAdaptiveFallback = byId<HTMLInputElement>('opt-adaptive-fallback');
   const websitesCountMeta = byId<HTMLSpanElement>('websites-count-meta');
   const enableAllAdaptersBtn = byId<HTMLButtonElement>('enable-all-adapters-btn');
   const adapterSearchInput = byId<HTMLInputElement>('adapter-search');
@@ -285,6 +286,7 @@ export function createWebsitesView(store: OptionsStore): WebsitesViewHandle {
 
   function renderWebsites(): void {
     ensureWebsiteRowsMounted();
+    optAdaptiveFallback.checked = state.settings.adaptiveFallback;
 
     const disabledSet = new Set(state.settings.disabledAdapters);
     const totalCount = websiteRows.length;
@@ -585,6 +587,11 @@ export function createWebsitesView(store: OptionsStore): WebsitesViewHandle {
       }
     }
   }
+
+  // All-websites auto-theme toggle (off by default — list-only theming)
+  optAdaptiveFallback.addEventListener('change', () => {
+    void store.commitPatch({ adaptiveFallback: optAdaptiveFallback.checked });
+  });
 
   // Single delegated listener for all built-in website switches
   adaptersGrid.addEventListener('change', (e) => {

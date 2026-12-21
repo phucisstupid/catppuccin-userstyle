@@ -933,7 +933,10 @@ describe('background runtime message routing, auth & titles', () => {
         adaptiveNodesStyled: 0,
         nonThemeableDocument: true,
       };
-      const mochaSettings = createDefaultSettings();
+      const mochaSettings: ExtensionSettings = {
+        ...createDefaultSettings(),
+        adaptiveFallback: true,
+      };
       const latteSettings: ExtensionSettings = { ...mochaSettings, flavor: 'latte' };
 
       await updateTitleForTabInState(bg, pdfTab, mochaSettings, pdfDiag);
@@ -971,6 +974,7 @@ describe('background runtime message routing, auth & titles', () => {
     const prevBrowser = (globalThis as Record<string, unknown>).browser;
     const settings: ExtensionSettings = {
       ...createDefaultSettings(),
+      adaptiveFallback: true,
       flavor: 'mocha',
       accent: 'mauve',
       autoSystemTheme: false,

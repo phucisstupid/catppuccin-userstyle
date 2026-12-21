@@ -48,7 +48,7 @@ export const DEFAULT_SETTINGS: DeepReadonly<ExtensionSettings> = Object.freeze({
   oledCrust: false,
   customScrollbars: true,
   customSelection: true,
-  adaptiveFallback: true,
+  adaptiveFallback: false,
   adaptiveContrastBoost: true,
   preserveMedia: true,
   disabledAdapters: Object.freeze([]),

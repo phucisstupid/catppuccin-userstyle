@@ -485,6 +485,54 @@ async function main(): Promise<void> {
         'Latte + Blue persisted in chrome.storage.local',
       );
 
+      // Verify "Enable theme for all websites" lives in Websites tab and defaults to OFF
+      await browserCdp.evaluate(
+        `document.getElementById('tab-websites').click()`,
+        optPage.sessionId,
+      );
+      await waitUntil(
+        async () =>
+          browserCdp.evaluate<boolean>(
+            `(async () => {
+              const toggle = document.getElementById('opt-adaptive-fallback');
+              const view = document.getElementById('view-websites');
+              const s = (await chrome.storage.local.get('catppuccin_settings')).catppuccin_settings;
+              const scripts = await chrome.scripting.getRegisteredContentScripts();
+              return Boolean(
+                toggle && view && view.contains(toggle) && toggle.checked === false &&
+                (!s || s.adaptiveFallback === false) &&
+                !scripts.some((sc) => sc.id === 'ctp-adaptive')
+              );
+            })()`,
+            optPage.sessionId,
+          ),
+        5000,
+        'Default list-only mode: #opt-adaptive-fallback OFF in Websites tab and ctp-adaptive unregistered',
+      );
+
+      // Verify Check 1 finishes with Websites toggle enabling all-website theming for Checks 2–7
+      await browserCdp.evaluate(
+        `document.getElementById('opt-adaptive-fallback').click()`,
+        optPage.sessionId,
+      );
+      await waitUntil(
+        async () =>
+          browserCdp.evaluate<boolean>(
+            `(async () => {
+              const s = (await chrome.storage.local.get('catppuccin_settings')).catppuccin_settings;
+              const scripts = await chrome.scripting.getRegisteredContentScripts();
+              return Boolean(s && s.adaptiveFallback === true && scripts.some((sc) => sc.id === 'ctp-adaptive'));
+            })()`,
+            swSessionId,
+          ),
+        5000,
+        'Enabling #opt-adaptive-fallback persisted adaptiveFallback=true and registered ctp-adaptive',
+      );
+      await browserCdp.evaluate(
+        `document.getElementById('tab-theme').click()`,
+        optPage.sessionId,
+      );
+
       // Confirm zero error toast shown on Options page
       const errorToast = await browserCdp.evaluate<string>(
         `(() => {
@@ -1304,7 +1352,7 @@ async function main(): Promise<void> {
           .evaluate(
             `(async () => {
               await chrome.runtime.sendMessage({ type: 'REMOVE_SITE_RULE', hostname: '127.0.0.1' });
-              await chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', patch: { adaptiveFallback: true } });
+              await chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', patch: { adaptiveFallback: false } });
             })()`,
             popupPage.sessionId,
           )

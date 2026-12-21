@@ -30,7 +30,6 @@ export function createAdvancedView(
 ): AdvancedViewHandle {
   const { state, inExtension } = store;
 
-  const optAdaptiveFallback = byId<HTMLInputElement>('opt-adaptive-fallback');
   const optContrastBoost = byId<HTMLInputElement>('opt-contrast-boost');
   const optPreserveMedia = byId<HTMLInputElement>('opt-preserve-media');
   const exportCopyBtn = byId<HTMLButtonElement>('export-copy-btn');
@@ -76,7 +75,6 @@ export function createAdvancedView(
   }
 
   function render(): void {
-    optAdaptiveFallback.checked = state.settings.adaptiveFallback;
     optContrastBoost.checked = state.settings.adaptiveContrastBoost;
     optPreserveMedia.checked = state.settings.preserveMedia;
   }
@@ -140,10 +138,6 @@ export function createAdvancedView(
   }
 
   // Event wiring
-  optAdaptiveFallback.addEventListener('change', () => {
-    void store.commitPatch({ adaptiveFallback: optAdaptiveFallback.checked });
-  });
-
   optContrastBoost.addEventListener('change', () => {
     void store.commitPatch({
       adaptiveContrastBoost: optContrastBoost.checked,
