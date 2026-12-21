@@ -263,7 +263,10 @@ describe('background trusted warm cache', () => {
   it('rejects mismatched-flavor and stale in-flight SET_WARM_CACHE writes', async () => {
     const prevChrome = (globalThis as Record<string, unknown>).chrome;
     resetSettingsCache();
-    const activeSettings = createDefaultSettings(); // flavor: 'mocha', accent: 'mauve'
+    const activeSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+    }; // flavor: 'mocha', accent: 'mauve'
     const localStore: Record<string, unknown> = { [STORAGE_KEY]: activeSettings };
     const sessionStore = new Map<string, unknown>();
 
@@ -389,7 +392,10 @@ describe('background trusted warm cache', () => {
   it('preserves warm cache across SW restarts on unrelated setting changes', async () => {
     const prevChrome = (globalThis as Record<string, unknown>).chrome;
     resetSettingsCache();
-    const activeSettings = createDefaultSettings();
+    const activeSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+    };
     const localStore: Record<string, unknown> = { [STORAGE_KEY]: activeSettings };
     const sessionStore = new Map<string, unknown>();
 
@@ -495,7 +501,10 @@ describe('background trusted warm cache', () => {
 
   it('prevents warm-cache subframe fallback to top-frame sender.tab.url and keeps tab titles accurate across adaptiveFallback/disabledAdapters toggles', async () => {
     const extId = 'r23-iso-title-ext';
-    let storedSettings: ExtensionSettings = createDefaultSettings();
+    let storedSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+    };
     const sessionStore = new Map<string, unknown>();
     const titleHistory: Array<{ tabId: number; title: string }> = [];
     const registeredScripts = new Map<string, Record<string, unknown>>();

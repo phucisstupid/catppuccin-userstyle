@@ -63,7 +63,17 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
 
   it('resolves engine modes accurately (curated, adaptive, auto, off)', () => {
     const baseSettings = createDefaultSettings();
-    const enabledCfg = resolveEffectiveConfig(baseSettings, 'mockcode.dev', true);
+    // Default (adaptiveFallback: false): only curated/listed sites are themed
+    const defaultCfg = resolveEffectiveConfig(baseSettings, 'unknown.dev', true);
+    expect(baseSettings.adaptiveFallback).toBe(false);
+    expect(resolveActiveEngine(defaultCfg, null).activeEngine).toBe('off');
+    expect(resolveActiveEngine(defaultCfg, mockAdapter).activeEngine).toBe('curated');
+
+    const enabledCfg = resolveEffectiveConfig(
+      { ...baseSettings, adaptiveFallback: true },
+      'mockcode.dev',
+      true,
+    );
     expect(resolveActiveEngine(enabledCfg, mockAdapter).activeEngine).toBe('curated');
     expect(resolveActiveEngine(enabledCfg, null).activeEngine).toBe('adaptive');
 
@@ -146,10 +156,11 @@ describe('ContentThemeController orchestration & sub-5ms injection benchmark', (
     expect(diagRes).toMatchObject({ ok: true, diagnostics: { adapterId: 'mock-code' } });
     expect(controller.handleMessage({ type: 'GET_SETTINGS' })).toBeUndefined();
 
-    // Live hot-swap via settings subscription to Latte + Adaptive (disabling adapter)
+    // Live hot-swap via settings subscription to Latte + Adaptive (disabling adapter with adaptiveFallback enabled)
     expect(settingsListener).not.toBeNull();
     settingsListener!({
       ...initial,
+      adaptiveFallback: true,
       flavor: 'latte',
       accent: 'blue',
       disabledAdapters: ['mock-code'],

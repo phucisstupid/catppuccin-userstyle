@@ -663,6 +663,60 @@ async function main(): Promise<void> {
         10_000,
         'Firefox Options UI mounted',
       );
+
+      // Verify "Enable theme for all websites" lives in Websites tab and defaults to OFF,
+      // then enable it so Checks 1–4 can exercise live auto-theming on 127.0.0.1.
+      await bidi.evaluateJson<boolean>(
+        optCtx,
+        `(() => {
+          document.getElementById('tab-websites').click();
+          return true;
+        })()`,
+      );
+      await waitUntil(
+        () =>
+          bidi.evaluateJson<boolean>(
+            optCtx,
+            `(async () => {
+              const toggle = document.getElementById('opt-adaptive-fallback');
+              const view = document.getElementById('view-websites');
+              const s = (await browser.storage.local.get('catppuccin_settings')).catppuccin_settings;
+              return Boolean(
+                toggle && view && view.contains(toggle) && toggle.checked === false &&
+                (!s || s.adaptiveFallback === false)
+              );
+            })()`,
+          ),
+        8_000,
+        'Firefox Options #opt-adaptive-fallback defaults OFF in Websites tab',
+      );
+      await bidi.evaluateJson<boolean>(
+        optCtx,
+        `(() => {
+          document.getElementById('opt-adaptive-fallback').click();
+          return true;
+        })()`,
+      );
+      await waitUntil(
+        () =>
+          bidi.evaluateJson<boolean>(
+            optCtx,
+            `(async () => {
+              const s = (await browser.storage.local.get('catppuccin_settings')).catppuccin_settings;
+              return Boolean(s && s.adaptiveFallback === true);
+            })()`,
+          ),
+        8_000,
+        'Firefox Options #opt-adaptive-fallback saved adaptiveFallback=true',
+      );
+      await bidi.evaluateJson<boolean>(
+        optCtx,
+        `(() => {
+          document.getElementById('tab-theme').click();
+          return true;
+        })()`,
+      );
+
       await bidi.evaluateJson<boolean>(
         optCtx,
         `(async () => {

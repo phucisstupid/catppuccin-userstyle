@@ -103,6 +103,20 @@ describe('Options UI Controller — Modular Views, Rules, Import & Optimistic St
       expect(mock.sentMessages.some((m) => m.type === 'GET_ADAPTERS')).toBe(false);
       expect(mock.sentMessages.some((m) => m.type === 'GET_FILE_ICONS_PACK')).toBe(false);
 
+      // All-websites toggle lives in Websites view and defaults to OFF (list-only theming)
+      const allSitesToggle = document.getElementById('opt-adaptive-fallback') as HTMLInputElement;
+      expect(document.getElementById('view-websites')!.contains(allSitesToggle)).toBe(true);
+      expect(allSitesToggle.checked).toBe(false);
+      expect(mock.getCurrentSettings().adaptiveFallback).toBe(false);
+      allSitesToggle.checked = true;
+      allSitesToggle.dispatchEvent(new Event('change'));
+      await flushUi();
+      expect(mock.getCurrentSettings().adaptiveFallback).toBe(true);
+      allSitesToggle.checked = false;
+      allSitesToggle.dispatchEvent(new Event('change'));
+      await flushUi();
+      expect(mock.getCurrentSettings().adaptiveFallback).toBe(false);
+
       // Consistent 129 primary-site denominator when disabling 1 site
       const countMeta = document.getElementById('websites-count-meta')!;
       const primaryCount = ADAPTER_METADATA.filter((a) => !a.overlayOnly).length;

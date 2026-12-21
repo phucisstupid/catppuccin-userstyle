@@ -235,7 +235,6 @@ function themeSettingsEqual(a: ExtensionSettings, b: ExtensionSettings): boolean
 
 function advancedSettingsEqual(a: ExtensionSettings, b: ExtensionSettings): boolean {
   return (
-    a.adaptiveFallback === b.adaptiveFallback &&
     a.adaptiveContrastBoost === b.adaptiveContrastBoost &&
     a.preserveMedia === b.preserveMedia
   );
@@ -314,6 +313,7 @@ export function createOptionsStore(
       prev !== null &&
       prevDark === state.prefersDark &&
       themeSettingsEqual(prev, nextSettings) &&
+      prev.adaptiveFallback === nextSettings.adaptiveFallback &&
       stringArraysEqual(prev.disabledAdapters, nextSettings.disabledAdapters) &&
       siteRulesEqual(prev.siteRules, nextSettings.siteRules) &&
       fileIconsEqual(prev.fileExplorerIcons, nextSettings.fileExplorerIcons) &&
@@ -329,6 +329,7 @@ export function createOptionsStore(
     const rules = prev === null || !siteRulesEqual(prev.siteRules, nextSettings.siteRules);
     const websites =
       prev === null ||
+      prev.adaptiveFallback !== nextSettings.adaptiveFallback ||
       !stringArraysEqual(prev.disabledAdapters, nextSettings.disabledAdapters);
     const resolvedFlavorChanged =
       prev === null ||

@@ -375,6 +375,7 @@ describe('MV3 Pre-Paint CSS & Dynamic Content Script Registration (#70)', () => 
     const enabledSettings: ExtensionSettings = {
       ...createDefaultSettings(),
       globalEnabled: true,
+      adaptiveFallback: true,
       flavor: 'frappe',
       oledCrust: true,
       siteRules: {
@@ -559,7 +560,10 @@ describe('MV3 Pre-Paint CSS & Dynamic Content Script Registration (#70)', () => 
     }
     expect(scoped).not.toContain('*://*.google.com/*');
 
-    const adaptiveExcludes = computeAdaptiveExcludeMatches(defaults, ADAPTER_METADATA);
+    const adaptiveExcludes = computeAdaptiveExcludeMatches(
+      { ...defaults, adaptiveFallback: true },
+      ADAPTER_METADATA,
+    );
     for (const pattern of [
       '*://google.com/*',
       '*://www.google.com/*',
@@ -621,7 +625,10 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
       }),
     ).toBe('1|mocha|mauve|0|curated|youtube|default|');
 
-    const harness = createBackgroundWarmCacheHarness();
+    const harness = createBackgroundWarmCacheHarness({
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+    });
     try {
       const transport = harness.makeTransport();
       const now = Date.now();
@@ -884,6 +891,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
   it('purges background warm cache on flavor change (Mocha -> Latte) with zero stale flash', async () => {
     const base: ExtensionSettings = {
       ...createDefaultSettings(),
+      adaptiveFallback: true,
       customScrollbars: false,
       customSelection: false,
     };
@@ -966,6 +974,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
   it('inherits origin :default disabled warm-cache marker across non-default path buckets before loadSettings resolves', async () => {
     const base: ExtensionSettings = {
       ...createDefaultSettings(),
+      adaptiveFallback: true,
       customScrollbars: false,
       customSelection: false,
     };
@@ -1039,6 +1048,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
   it('normalizes disabled curated navigations to a single :default warm-cache key with 0 duplicate LRU entries', async () => {
     const base: ExtensionSettings = {
       ...createDefaultSettings(),
+      adaptiveFallback: true,
       customScrollbars: false,
       customSelection: false,
     };
@@ -1157,6 +1167,7 @@ describe('Synchronous 0.1ms Fast Theme Cache & Zero-Flash Controller (#69)', () 
   it('never blocks disabled or adaptive cold loads on a stalled warm-cache SW transport', async () => {
     const base: ExtensionSettings = {
       ...createDefaultSettings(),
+      adaptiveFallback: true,
       customScrollbars: false,
       customSelection: false,
     };
@@ -1395,6 +1406,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
   it('recovers immediately (0ms) on turbo:render, yt-navigate-finish, and popstate SPA events', async () => {
     const base: ExtensionSettings = {
       ...createDefaultSettings(),
+      adaptiveFallback: true,
       customScrollbars: false,
       customSelection: false,
     };
@@ -1476,12 +1488,18 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
   });
 
   it('invalidates fast-cache on extVersion & 4-bit adaptiveFlags changes, ignores hostile host storage, avoids beforeunload, and re-syncs on bfcache pageshow', async () => {
-    const harness = createBackgroundWarmCacheHarness();
+    const harness = createBackgroundWarmCacheHarness({
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+    });
     try {
       const transport = harness.makeTransport();
 
       // 1. extVersion mismatch invalidates cached entry immediately
-      const baseSettings = createDefaultSettings();
+      const baseSettings: ExtensionSettings = {
+        ...createDefaultSettings(),
+        adaptiveFallback: true,
+      };
       const cfg = resolveEffectiveConfig(baseSettings, 'example.com', true);
       const adaptiveFlags = computeAdaptiveCacheFlags(cfg, 'adaptive');
       expect(adaptiveFlags).toBe(0b1111); // all 4 flags enabled by default
@@ -1880,7 +1898,11 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
   it('respects parent-domain mode=adaptive inheritance, exact-host regexp scoping, and stricter child overrides in computeAdaptiveExcludeMatches()', () => {
     // Baseline sanity: exact-host regexp adapters (github.com, crowdin.com, status.cafe, mail.proton.me)
     // MUST NOT emit spurious *://*.<host>/* wildcards, while exact hosts & domain: subdomains ARE excluded!
-    const baseline = computeAdaptiveExcludeMatches(createDefaultSettings(), ADAPTER_METADATA);
+    const allWebsitesDefaults: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+    };
+    const baseline = computeAdaptiveExcludeMatches(allWebsitesDefaults, ADAPTER_METADATA);
     expect(baseline).toContain('*://github.com/*');
     expect(baseline).toContain('*://gist.github.com/*');
     expect(baseline).toContain('*://docs.github.com/*');
@@ -1908,7 +1930,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     // 1. github.com -> mode='adaptive': neither github.com, *.github.com, gist.github.com, nor docs.github.com excluded!
     const ghAdaptive = computeAdaptiveExcludeMatches(
       {
-        ...createDefaultSettings(),
+        ...allWebsitesDefaults,
         siteRules: {
           'github.com': createDefaultSiteRule('github.com', { enabled: true, mode: 'adaptive' }),
         },
@@ -1923,7 +1945,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     // 2. google.com -> mode='adaptive': mail.google.com & drive.google.com inherit adaptive (not excluded)
     const googleAdaptive = computeAdaptiveExcludeMatches(
       {
-        ...createDefaultSettings(),
+        ...allWebsitesDefaults,
         siteRules: {
           'google.com': createDefaultSiteRule('google.com', { enabled: true, mode: 'adaptive' }),
         },
@@ -1939,7 +1961,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
     //    mail.google.com IS still excluded while drive.google.com remains included for document_start adaptive.js!
     const mixedGoogle = computeAdaptiveExcludeMatches(
       {
-        ...createDefaultSettings(),
+        ...allWebsitesDefaults,
         siteRules: {
           'google.com': createDefaultSiteRule('google.com', { enabled: true, mode: 'adaptive' }),
           'mail.google.com': createDefaultSiteRule('mail.google.com', {
@@ -1961,7 +1983,7 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
       ADAPTER_METADATA,
     );
     const adaptiveExcludes = computeAdaptiveExcludeMatches(
-      createDefaultSettings(),
+      { ...createDefaultSettings(), adaptiveFallback: true },
       ADAPTER_METADATA,
     );
 
@@ -2011,7 +2033,10 @@ describe('Zero-Debounce (0ms Microtask) Style Order Guard, SPA Recovery & Adapti
 
   it('does not exclude localhost/127.0.0.1/0.0.0.0 from ctp-adaptive due to port-scoped adapters while retaining prepaint and explicit disable rules', () => {
     const defaultSettings = createDefaultSettings();
-    const adaptiveExcludes = computeAdaptiveExcludeMatches(defaultSettings, ADAPTER_METADATA);
+    const adaptiveExcludes = computeAdaptiveExcludeMatches(
+      { ...defaultSettings, adaptiveFallback: true },
+      ADAPTER_METADATA,
+    );
 
     // Port-scoped adapters (syncthing :8384, invokeai :9090) MUST NOT exclude all ports of loopback hosts
     expect(adaptiveExcludes).not.toContain('*://localhost/*');

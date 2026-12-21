@@ -230,7 +230,9 @@ describe('background script sync, lifecycle & tab injection', () => {
       },
       storage: {
         local: {
-          get: async () => ({ [STORAGE_KEY]: createDefaultSettings() }),
+          get: async () => ({
+            [STORAGE_KEY]: { ...createDefaultSettings(), adaptiveFallback: true },
+          }),
           set: async () => {},
           remove: async () => {},
         },
@@ -370,7 +372,10 @@ describe('background script sync, lifecycle & tab injection', () => {
   it('supports UPSERT_SITE_RULE/REMOVE_SITE_RULE deltas, subframe topFrameHostname, per-origin CLEAR_WARM_CACHE epochs, and deferred lastSyncedKey retries', async () => {
     const prevChrome = (globalThis as Record<string, unknown>).chrome;
     resetSettingsCache();
-    const initial = createDefaultSettings();
+    const initial: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+    };
     const localStore: Record<string, unknown> = { [STORAGE_KEY]: initial };
     const sessionStore = new Map<string, unknown>();
     let failPrepaintRegister = false;
@@ -620,7 +625,9 @@ describe('background script sync, lifecycle & tab injection', () => {
       },
       storage: {
         local: {
-          get: async () => ({ [STORAGE_KEY]: createDefaultSettings() }),
+          get: async () => ({
+            [STORAGE_KEY]: { ...createDefaultSettings(), adaptiveFallback: true },
+          }),
           set: async () => {},
           remove: async () => {},
         },
@@ -690,9 +697,12 @@ describe('background script sync, lifecycle & tab injection', () => {
 
     try {
       const defaults = createDefaultSettings();
-
-      // 1. syncAdaptiveContentScript: registers adaptive.js excluding curated hosts unless overridden to mode='adaptive'
+      // By default (adaptiveFallback: false, no adaptive siteRules), ctp-adaptive is unregistered!
       await syncAdaptiveContentScript(defaults);
+      expect(registeredScripts.has(ADAPTIVE_SCRIPT_ID)).toBe(false);
+
+      // 1. When adaptiveFallback=true, registers adaptive.js excluding curated hosts unless overridden to mode='adaptive'
+      await syncAdaptiveContentScript({ ...defaults, adaptiveFallback: true });
       const regDefault = registeredScripts.get(ADAPTIVE_SCRIPT_ID);
       expect(regDefault).toBeDefined();
       expect(regDefault?.js).toEqual(['adaptive.js']);
@@ -810,7 +820,10 @@ describe('background script sync, lifecycle & tab injection', () => {
 
   it('supports ENSURE_ADAPTIVE_RUNTIME { fallback: true }, Chrome documentIds CSP targeting with navigated-doc propagation, and SYNC_KEYS_SESSION_KEY persistence across SW restarts', async () => {
     const extId = 'r13-ext-id';
-    let storedSettings: ExtensionSettings = createDefaultSettings();
+    let storedSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+    };
     const sessionStore = new Map<string, unknown>();
     const executeScriptCalls: Array<Record<string, unknown>> = [];
     const insertTargets: Array<Record<string, unknown>> = [];
@@ -1057,7 +1070,10 @@ describe('background script sync, lifecycle & tab injection', () => {
 
   it('serializes overlapping A->B->A syncSettingsSideEffects() cleanly with coalesced hydration and suppresses curated subframe warm-cache on disabled top-frame sites', async () => {
     const extId = 'r16-ext-id';
-    let storedSettings: ExtensionSettings = createDefaultSettings();
+    let storedSettings: ExtensionSettings = {
+      ...createDefaultSettings(),
+      adaptiveFallback: true,
+    };
     const sessionStore = new Map<string, unknown>();
     let sessionGetCount = 0;
     let releaseHydrateGet: (() => void) | null = null;
